@@ -424,8 +424,12 @@ watch(
   }
 );
 
+// A group card carries one of its cues only so the page can tell it apart; the group is what
+// the card is about, so its cue is whichever one the group has now.
 const targetCue = computed<Cue | null>(() => {
-  if (!cardHere.value || openCueId.value == null) return null;
+  if (!cardHere.value) return null;
+  if (props.activeCard?.groupId != null) return targetGroup.value?.cues[0] ?? null;
+  if (openCueId.value == null) return null;
   return scriptStore.cuesForLine(props.line.id).find((c) => c.id === openCueId.value) ?? null;
 });
 
@@ -457,8 +461,9 @@ watch(
 );
 
 /**
- * The cue that replaced the one being edited: a new cue of the same type in the same place. A
- * replacement keeps both, so an unrelated cue added at the same time is not mistaken for it.
+ * The cue that replaced the one being edited: a new cue in the same place on the line. A
+ * replacement keeps its position (even when its type was changed), and a cue added at the same
+ * time gets the next free one, so only a replacement can match.
  */
 function findReplacementCue(): number | null {
   const before = new Set(previousCues.map((c) => c.id));
@@ -466,10 +471,7 @@ function findReplacementCue(): number | null {
   const candidates = scriptStore
     .cuesForLine(props.line.id)
     .filter(
-      (c) =>
-        !before.has(c.id) &&
-        c.cue_type_id === open?.cue_type_id &&
-        c.line_position === open?.line_position
+      (c) => !before.has(c.id) && c.group_id == null && c.line_position === open?.line_position
     );
   return candidates.length === 1 ? candidates[0].id : null;
 }
@@ -489,18 +491,18 @@ function findReplacementGroup(): number | null {
 
 /** Follow a replacement id. Returns whether the card's target still exists. */
 function followReplacement(): boolean {
-  if (props.activeCard?.cueId != null && !targetCue.value) {
-    const id = findReplacementCue();
-    if (id == null) return false;
-    followedCueId.value = id;
-    emit('follow', { cueId: id });
-  }
-  if (props.activeCard?.groupId != null && !targetGroup.value) {
+  // A group card is about its group (it also carries a cue, which a forked group replaces).
+  if (props.activeCard?.groupId != null) {
     const id = findReplacementGroup();
     if (id == null) return false;
     followedGroupId.value = id;
     emit('follow', { groupId: id });
+    return true;
   }
+  const id = findReplacementCue();
+  if (id == null) return false;
+  followedCueId.value = id;
+  emit('follow', { cueId: id });
   return true;
 }
 
@@ -553,8 +555,9 @@ watch(
   () =>
     cardHere.value &&
     !cardBusy.value &&
-    ((props.activeCard?.cueId != null && !targetCue.value) ||
-      (props.activeCard?.groupId != null && !targetGroup.value)),
+    (props.activeCard?.groupId != null
+      ? !targetGroup.value
+      : props.activeCard?.cueId != null && !targetCue.value),
   (gone) => {
     if (gone && !followReplacement()) emit('target-gone');
   }

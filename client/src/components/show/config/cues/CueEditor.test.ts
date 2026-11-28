@@ -332,6 +332,51 @@ describe('CueEditor', () => {
     expect(line.props('activeCard')).toBeNull();
   });
 
+  it('forgets the ids a card followed once another card is opened', async () => {
+    setup();
+    const w = await mountEditor();
+    const lines = w.findAllComponents(ScriptLineCueEditor);
+    lines[0].vm.$emit('open', { lineId: 1, kind: 'edit-group', groupId: 9, cueId: 7 }, null);
+    await flushPromises();
+    lines[0].vm.$emit('follow', { groupId: 12 });
+    await flushPromises();
+    const other = { lineId: 2, kind: 'edit-group', groupId: 5, cueId: 1 };
+    lines[1].vm.$emit('open', other, null);
+    await flushPromises();
+    expect(lines[1].props('activeCard')).toEqual(other);
+
+    // Clicking that second card again closes it, as the first card's followed id is gone.
+    lines[1].vm.$emit('open', other, null);
+    await flushPromises();
+
+    expect(lines[1].props('activeCard')).toBeNull();
+  });
+
+  it('names a followed cue as it is now if it later goes away', async () => {
+    const { scriptStore } = setup();
+    const cueOn = (id: number, ident: string) => ({
+      id,
+      cue_type_id: 1,
+      ident,
+      group_id: null,
+      sort_order: null,
+      line_position: 1,
+    });
+    scriptStore.cues = { '1': [cueOn(5, '14')] };
+    const w = await mountEditor();
+    firstLine(w).vm.$emit('open', { lineId: 1, kind: 'edit-cue', cueId: 5 }, null);
+    await flushPromises();
+    // Someone else renumbers it, which gives it a new id, and the card follows.
+    scriptStore.cues = { '1': [cueOn(6, '15')] };
+    firstLine(w).vm.$emit('follow', { cueId: 6 });
+    await flushPromises();
+
+    firstLine(w).vm.$emit('target-gone');
+    await flushPromises();
+
+    expect(w.text()).toContain('LX 15 was changed or removed by someone else');
+  });
+
   it('asks before cancelling a changed group card, but not an unchanged one', async () => {
     setup();
     const w = await mountEditor();

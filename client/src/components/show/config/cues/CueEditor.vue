@@ -261,6 +261,9 @@ const followed = ref<{ cueId?: number; groupId?: number }>({});
 
 function onFollow(ids: { cueId?: number; groupId?: number }): void {
   followed.value = { ...followed.value, ...ids };
+  const card = currentCard();
+  // If what it follows later goes, the notice should name it as it is now.
+  if (card) activeLabel = labelFor(card);
 }
 
 function currentCard(): ActiveCueCard | null {
@@ -274,9 +277,9 @@ function currentCard(): ActiveCueCard | null {
 }
 
 function sameCard(a: ActiveCueCard | null, b: ActiveCueCard): boolean {
-  return (
-    a?.lineId === b.lineId && a?.kind === b.kind && a?.cueId === b.cueId && a?.groupId === b.groupId
-  );
+  if (a?.lineId !== b.lineId || a?.kind !== b.kind || a?.groupId !== b.groupId) return false;
+  // A group card also carries one of its cues, which a forked group replaces.
+  return b.groupId != null || a?.cueId === b.cueId;
 }
 
 /**

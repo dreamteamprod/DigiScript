@@ -697,7 +697,7 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     expect(order).toEqual(['11', '10']);
   });
 
-  it('does not mistake an unrelated new cue for the replacement of a deleted one', async () => {
+  it('does not mistake a cue added elsewhere on the line for the replacement of a deleted one', async () => {
     const d = dialogue();
     useScriptStore().cues = { '1': [cueOn(5, 1, '14', { line_position: 1 })] };
     const w = mountLine(d, {
@@ -706,12 +706,99 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     });
     await flushPromises();
 
-    // The open cue is deleted while a cue of another type is added to the same line.
-    useScriptStore().cues = { '1': [cueOn(6, 2, '3', { line_position: 1 })] };
+    // The open cue is deleted while another of the same type is added, which takes the next position.
+    useScriptStore().cues = { '1': [cueOn(6, 1, '3', { line_position: 2 })] };
     await flushPromises();
 
     expect(w.emitted('target-gone')).toHaveLength(1);
     expect(w.emitted('follow')).toBeUndefined();
+  });
+
+  it('follows a cue whose type was changed by someone else, as it keeps its position', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14', { line_position: 1 })] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+    await w.find('input.cue-number-input').setValue('99');
+
+    useScriptStore().cues = { '1': [cueOn(6, 2, '14', { line_position: 1 })] };
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
+    expect((w.find('input.cue-number-input').element as HTMLInputElement).value).toBe('99');
+  });
+
+  it('follows a replacement group that holds none of the old cues, if it is new and of the same type', async () => {
+    groupOnLine();
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-group', groupId: 9, cueId: 7 },
+    });
+    await flushPromises();
+
+    const store = useScriptStore();
+    store.cues = {
+      '1': [
+        cueOn(20, 2, '10', { group_id: 12, sort_order: 0 }),
+        cueOn(21, 2, '11', { group_id: 12, sort_order: 1 }),
+      ],
+    };
+    store.cueGroups = [{ id: 12, cue_type_id: 2, label_override: 'Storm' }];
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.emitted('follow')).toEqual([[{ groupId: 12 }]]);
+  });
+
+  it('does not follow a new group of a different type when none of the old cues remain', async () => {
+    groupOnLine();
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-group', groupId: 9, cueId: 7 },
+    });
+    await flushPromises();
+
+    const store = useScriptStore();
+    store.cues = {
+      '1': [
+        cueOn(20, 1, '10', { group_id: 12, sort_order: 0 }),
+        cueOn(21, 1, '11', { group_id: 12, sort_order: 1 }),
+      ],
+    };
+    store.cueGroups = [{ id: 12, cue_type_id: 1, label_override: null }];
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(w.emitted('follow')).toBeUndefined();
+  });
+
+  it('follows a view-only group that was forked, though every cue in it is new', async () => {
+    groupOnLine();
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      admin: false,
+      writable: [1],
+      activeCard: { lineId: 1, kind: 'view', groupId: 9, cueId: 7 },
+    });
+    await flushPromises();
+
+    const store = useScriptStore();
+    store.cues = {
+      '1': [
+        cueOn(20, 2, '10', { group_id: 12, sort_order: 0 }),
+        cueOn(21, 2, '11', { group_id: 12, sort_order: 1 }),
+      ],
+    };
+    store.cueGroups = [{ id: 12, cue_type_id: 2, label_override: 'Storm' }];
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.emitted('follow')).toEqual([[{ groupId: 12 }]]);
+    expect(w.find('[role="note"]').text()).toContain('SND - Storm');
   });
 
   it('tells the page which ids the card moved to', async () => {
