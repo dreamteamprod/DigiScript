@@ -25,7 +25,7 @@ export function isNumericIdent(value: string | null | undefined): value is strin
 
 function trimTrailingZeros(text: string): string {
   let end = text.length;
-  while (end > 0 && text.charCodeAt(end - 1) === 48) end -= 1;
+  while (end > 0 && text[end - 1] === '0') end -= 1;
   return text.slice(0, end);
 }
 

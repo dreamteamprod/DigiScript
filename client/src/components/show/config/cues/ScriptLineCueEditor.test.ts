@@ -652,6 +652,66 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     expect((w.find('input.cue-number-input').element as HTMLInputElement).value).toBe('99');
   });
 
+  it('follows a cue that someone else edited into a new id (shared with another revision), keeping the edits', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14')] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+    await w.find('input.cue-number-input').setValue('99');
+
+    // The first remote edit of a shared cue replaces it with a new one in the same place.
+    useScriptStore().cues = { '1': [cueOn(6, 1, '15')] };
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.find('output').text()).toContain('changed by someone else');
+    expect((w.find('input.cue-number-input').element as HTMLInputElement).value).toBe('99');
+  });
+
+  it('follows a group that someone else edited into a new id, keeping the edits', async () => {
+    groupOnLine();
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-group', groupId: 9, cueId: 7 },
+    });
+    await flushPromises();
+    await w.find('[aria-label="Move cue 10 later"]').trigger('click');
+
+    const store = useScriptStore();
+    store.cues = {
+      '1': [
+        cueOn(7, 2, '10', { group_id: 12, sort_order: 0 }),
+        cueOn(8, 2, '11', { group_id: 12, sort_order: 1 }),
+      ],
+    };
+    store.cueGroups = [{ id: 12, cue_type_id: 2, label_override: 'Storm' }];
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.find('.cue-group-btn').classes()).toContain('cue-selected');
+    // The reordering typed before the replacement is still on the card.
+    const order = w.findAll('.member-input').map((i) => (i.element as HTMLInputElement).value);
+    expect(order).toEqual(['11', '10']);
+  });
+
+  it('still closes the card when the cue is deleted and nothing replaces it', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14')] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    useScriptStore().cues = { '1': [] };
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+  });
+
   it('a card that went away mid-request does not leave the next one thinking it is busy', async () => {
     const d = dialogue();
     useScriptStore().cues = { '1': [cueOn(5, 1, '14')] };

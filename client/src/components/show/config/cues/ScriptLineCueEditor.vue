@@ -183,7 +183,7 @@
           />
           <CueCard
             v-else-if="cardKind === 'edit-cue' && shownCue"
-            :key="`edit_${shownCue.id}`"
+            :key="`edit_${props.activeCard?.cueId}`"
             mode="edit"
             :line="line"
             :line-label="lineLabel"
@@ -204,7 +204,7 @@
           />
           <CueGroupCard
             v-else-if="cardKind === 'edit-group' && shownGroup"
-            :key="`group_${shownGroup.group.id}`"
+            :key="`group_${props.activeCard?.groupId}`"
             mode="edit"
             :line="line"
             :line-label="lineLabel"
@@ -408,21 +408,86 @@ watch(
   { immediate: true }
 );
 
+// A cue or group shared with another revision gets a new id the first time anyone edits it, so
+// the open card follows its replacement (see the watcher below) rather than the id it opened on.
+const followedCueId = ref<number | null>(null);
+const followedGroupId = ref<number | null>(null);
+const openCueId = computed(() => followedCueId.value ?? props.activeCard?.cueId ?? null);
+const openGroupId = computed(() => followedGroupId.value ?? props.activeCard?.groupId ?? null);
+watch(
+  () => [cardHere.value, props.activeCard?.cueId, props.activeCard?.groupId],
+  () => {
+    followedCueId.value = null;
+    followedGroupId.value = null;
+  }
+);
+
 const targetCue = computed<Cue | null>(() => {
-  if (!cardHere.value || props.activeCard?.cueId == null) return null;
-  return (
-    scriptStore.cuesForLine(props.line.id).find((c) => c.id === props.activeCard!.cueId) ?? null
-  );
+  if (!cardHere.value || openCueId.value == null) return null;
+  return scriptStore.cuesForLine(props.line.id).find((c) => c.id === openCueId.value) ?? null;
 });
 
 const targetGroup = computed(() => {
-  if (!cardHere.value || props.activeCard?.groupId == null) return null;
+  if (!cardHere.value || openGroupId.value == null) return null;
   return (
     scriptStore
       .groupedCuesForLine(props.line.id)
-      .groups.find((g) => g.group.id === props.activeCard!.groupId) ?? null
+      .groups.find((g) => g.group.id === openGroupId.value) ?? null
   );
 });
+
+// What the line held just before its latest reload, to tell a replacement from a deletion.
+let previousCues: Cue[] = [];
+let previousGroupIds = new Set<number>();
+watch(
+  () => scriptStore.cuesForLine(props.line.id),
+  (_now, before) => {
+    previousCues = before ?? [];
+  },
+  { flush: 'sync' }
+);
+watch(
+  () => scriptStore.groupedCuesForLine(props.line.id).groups.map((g) => g.group.id),
+  (_now, before) => {
+    previousGroupIds = new Set(before ?? []);
+  },
+  { flush: 'sync' }
+);
+
+/** The cue that replaced the one being edited: the only new cue, or the new one in its place. */
+function findReplacementCue(): number | null {
+  const before = new Set(previousCues.map((c) => c.id));
+  const added = scriptStore.cuesForLine(props.line.id).filter((c) => !before.has(c.id));
+  if (added.length === 1) return added[0].id;
+  const position = cueSnapshot.value?.line_position;
+  const samePlace = added.filter((c) => c.line_position === position);
+  return samePlace.length === 1 ? samePlace[0].id : null;
+}
+
+/** The group that replaced the one being edited: the one now holding the cues it had. */
+function findReplacementGroup(): number | null {
+  const held = new Set((groupSnapshot.value?.cues ?? []).map((c) => c.id));
+  const groups = scriptStore.groupedCuesForLine(props.line.id).groups;
+  const sharing = groups.filter((g) => g.cues.some((c) => held.has(c.id)));
+  if (sharing.length === 1) return sharing[0].group.id;
+  const added = groups.filter((g) => !previousGroupIds.has(g.group.id));
+  return added.length === 1 ? added[0].group.id : null;
+}
+
+/** Follow a replacement id. Returns whether the card's target still exists. */
+function followReplacement(): boolean {
+  if (props.activeCard?.cueId != null && !targetCue.value) {
+    const id = findReplacementCue();
+    if (id == null) return false;
+    followedCueId.value = id;
+  }
+  if (props.activeCard?.groupId != null && !targetGroup.value) {
+    const id = findReplacementGroup();
+    if (id == null) return false;
+    followedGroupId.value = id;
+  }
+  return true;
+}
 
 // True while the open card is itself saving or deleting. The reload that follows removes or
 // replaces what it was showing, which is not "someone else" changing it.
@@ -467,7 +532,8 @@ const shownGroup = computed(
   () => targetGroup.value ?? (cardBusy.value ? groupSnapshot.value : null)
 );
 
-// If a reload removes the cue or group being edited, the page closes the card and says so.
+// If a reload removes the cue or group being edited (and nothing has replaced it), the page
+// closes the card and says so.
 watch(
   () =>
     cardHere.value &&
@@ -475,7 +541,7 @@ watch(
     ((props.activeCard?.cueId != null && !targetCue.value) ||
       (props.activeCard?.groupId != null && !targetGroup.value)),
   (gone) => {
-    if (gone) emit('target-gone');
+    if (gone && !followReplacement()) emit('target-gone');
   }
 );
 
@@ -486,10 +552,10 @@ function switchToSingle(): void {
 }
 
 function isOpenCue(cueId: number): boolean {
-  return cardHere.value && props.activeCard?.cueId === cueId;
+  return cardHere.value && openCueId.value === cueId;
 }
 function isOpenGroup(groupId: number): boolean {
-  return cardHere.value && props.activeCard?.groupId === groupId;
+  return cardHere.value && openGroupId.value === groupId;
 }
 
 function openAdd(event: Event): void {
