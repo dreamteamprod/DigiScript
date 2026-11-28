@@ -337,6 +337,112 @@ describe('script store cue loading and results', () => {
     expect(toast.warning).toHaveBeenCalledTimes(1);
   });
 
+  it('records the replacements in a LOAD_CUES payload before the reload lands', async () => {
+    const store = useScriptStore();
+    let seenDuringFetch: number | null = null;
+    stubFetch(() => {
+      // The old ids are dropped by this reload, so the mapping must already be known.
+      seenDuringFetch = store.replacementCueId(5);
+      return ok(cuesBody);
+    });
+
+    await store.loadCues({ replaced_cues: { '5': 6 }, replaced_groups: { '9': 12 } });
+
+    expect(seenDuringFetch).toBe(6);
+    expect(store.replacementGroupId(9)).toBe(12);
+  });
+
+  it('treats a plain reload, and an empty LOAD_CUES payload, as replacing nothing', async () => {
+    const store = useScriptStore();
+    stubFetch(() => ok(cuesBody));
+
+    await store.loadCues();
+    await store.loadCues({});
+
+    expect(store.replacementCueId(5)).toBe(5);
+    expect(store.replacementGroupId(9)).toBe(9);
+  });
+
+  it('follows a record through successive replacements', () => {
+    const store = useScriptStore();
+    store.recordCueReplacements({ replaced_cues: { '5': 6 } });
+    store.recordCueReplacements({ replaced_cues: { '6': 7 } });
+
+    expect(store.replacementCueId(5)).toBe(7);
+    expect(store.replacementCueId(6)).toBe(7);
+    expect(store.replacementCueId(7)).toBe(7);
+  });
+
+  it('ignores malformed replacements, and cannot loop on a cycle', () => {
+    const store = useScriptStore();
+    store.recordCueReplacements({
+      replaced_cues: { five: 6, '7': 'eight', '8': null, '1': 2, '2': 1 },
+    });
+    store.recordCueReplacements(null);
+    store.recordCueReplacements('nonsense');
+    store.recordCueReplacements({ replaced_cues: ['x'] });
+
+    expect(store.replacementCueId(7)).toBe(7);
+    expect(store.replacementCueId(8)).toBe(8);
+    expect([1, 2]).toContain(store.replacementCueId(1));
+  });
+
+  it.each([
+    [
+      'editCue',
+      (store: ReturnType<typeof useScriptStore>) =>
+        store.editCue({ cueId: 5, cueType: 1, ident: '2', lineId: 3 }),
+      { cue_id: 6, replaced_cues: { '5': 6 }, replaced_groups: {} },
+      [6, 9],
+    ],
+    [
+      'editCueGroup',
+      (store: ReturnType<typeof useScriptStore>) =>
+        store.editCueGroup({ groupId: 9, lineId: 3, cues: [{ id: 5, ident: '2', sortOrder: 0 }] }),
+      { group_id: 12, replaced_cues: { '5': 6 }, replaced_groups: { '9': 12 } },
+      [6, 12],
+    ],
+  ])(
+    '%s records what the server replaced from the response, before reloading',
+    async (_name, call, body, expected) => {
+      const store = useScriptStore();
+      let seenDuringFetch: number | null = null;
+      stubFetch((url, init) => {
+        if (isCuesRead(url, init)) {
+          seenDuringFetch = store.replacementCueId(5);
+          return ok(cuesBody);
+        }
+        return ok(body);
+      });
+
+      await expect(call(store)).resolves.toBe(true);
+
+      const [cueId, groupId] = expected;
+      expect(seenDuringFetch).toBe(6);
+      expect(store.replacementCueId(5)).toBe(cueId);
+      expect(store.replacementGroupId(9)).toBe(groupId);
+    }
+  );
+
+  it('still succeeds when a change response has no readable body', async () => {
+    const store = useScriptStore();
+    stubFetch((url, init) =>
+      isCuesRead(url, init)
+        ? ok(cuesBody)
+        : {
+            ok: true,
+            json: async () => {
+              throw new SyntaxError('Unexpected end of JSON input');
+            },
+          }
+    );
+
+    await expect(store.editCue({ cueId: 5, cueType: 1, ident: '2', lineId: 3 })).resolves.toBe(
+      true
+    );
+    expect(store.replacementCueId(5)).toBe(5);
+  });
+
   it('reloads cue positions when a script page changes, once cues have been loaded', async () => {
     const fetchMock = stubFetch((url) =>
       url.includes('/show/script?') ? ok({ page: 1, lines: [] }) : ok(cuesBody)

@@ -1,6 +1,6 @@
 import collections
 import difflib
-from typing import Iterable, List
+from typing import Dict, Iterable, List
 
 from sqlalchemy import func, select
 from tornado import escape
@@ -594,6 +594,9 @@ class CueController(BaseAPIController):
                     await self.finish({"message": "Unable to load cue line data"})
                     return
 
+                # Old id -> id of the record now standing in for it, for forks only.
+                replaced_cues: Dict[int, int] = {}
+                result_cue_id = cue.id
                 if len(cue.revision_associations) == 1:
                     if cue.revision_associations[0] == current_association:
                         cue.cue_type = cue_type
@@ -613,11 +616,24 @@ class CueController(BaseAPIController):
                     session.flush()
 
                     current_association.cue = new_cue
+                    replaced_cues[cue.id] = new_cue.id
+                    result_cue_id = new_cue.id
 
                 session.commit()
                 self.set_status(200)
-                await self.finish({"message": "Successfully edited cue"})
-                await self.application.ws_send_to_all("NOOP", "LOAD_CUES", {})
+                await self.finish(
+                    {
+                        "message": "Successfully edited cue",
+                        "cue_id": result_cue_id,
+                        "replaced_cues": replaced_cues,
+                        "replaced_groups": {},
+                    }
+                )
+                await self.application.ws_send_to_all(
+                    "NOOP",
+                    "LOAD_CUES",
+                    {"replaced_cues": replaced_cues, "replaced_groups": {}},
+                )
 
             else:
                 self.set_status(404)
@@ -1057,6 +1073,9 @@ class CueGroupController(BaseAPIController):
                     CueAssociation.revision_id != revision.id,
                 )
             )
+            # Old id -> id of the record now standing in for it, for forks only.
+            replaced_cues: Dict[int, int] = {}
+            replaced_groups: Dict[int, int] = {}
             if other_revision_refs:
                 new_group = CueGroup(
                     cue_type_id=group.cue_type_id,
@@ -1073,6 +1092,7 @@ class CueGroupController(BaseAPIController):
                 ).all()
                 for assoc in current_assocs:
                     assoc.group_id = new_group.id
+                replaced_groups[group.id] = new_group.id
                 group = new_group
             else:
                 group.label_override = data.get("labelOverride") or None
@@ -1124,6 +1144,7 @@ class CueGroupController(BaseAPIController):
                         session.add(new_cue)
                         session.flush()
                         assoc.cue = new_cue
+                        replaced_cues[cue_id_raw] = new_cue.id
                 else:
                     # New member cue
                     new_cue = Cue(cue_type_id=group.cue_type_id, ident=ident)
@@ -1154,8 +1175,19 @@ class CueGroupController(BaseAPIController):
 
             session.commit()
             self.set_status(200)
-            await self.finish({"message": "Successfully edited cue group"})
-            await self.application.ws_send_to_all("NOOP", "LOAD_CUES", {})
+            await self.finish(
+                {
+                    "message": "Successfully edited cue group",
+                    "group_id": group.id,
+                    "replaced_cues": replaced_cues,
+                    "replaced_groups": replaced_groups,
+                }
+            )
+            await self.application.ws_send_to_all(
+                "NOOP",
+                "LOAD_CUES",
+                {"replaced_cues": replaced_cues, "replaced_groups": replaced_groups},
+            )
 
     @requires_show
     @no_live_session

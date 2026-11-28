@@ -411,7 +411,8 @@ watch(
 );
 
 // A cue or group shared with another revision gets a new id the first time anyone edits it, so
-// the open card follows its replacement (see the watcher below) rather than the id it opened on.
+// the open card follows the replacement the server reports (see `followReplacement`) rather than
+// the id it opened on.
 const followedCueId = ref<number | null>(null);
 const followedGroupId = ref<number | null>(null);
 const openCueId = computed(() => followedCueId.value ?? props.activeCard?.cueId ?? null);
@@ -442,73 +443,25 @@ const targetGroup = computed(() => {
   );
 });
 
-// What the line held just before its latest reload, to tell a replacement from a deletion.
-let previousCues: Cue[] = [];
-let previousGroupIds = new Set<number>();
-watch(
-  () => scriptStore.cuesForLine(props.line.id),
-  (_now, before) => {
-    previousCues = before ?? [];
-  },
-  { flush: 'sync' }
-);
-watch(
-  () => scriptStore.groupedCuesForLine(props.line.id).groups.map((g) => g.group.id),
-  (_now, before) => {
-    previousGroupIds = new Set(before ?? []);
-  },
-  { flush: 'sync' }
-);
-
 /**
- * The cue that replaced the one being edited: a new cue in the same place on the line. A
- * replacement keeps its position (even when its type was changed), and a cue added at the same
- * time normally gets the next free one. The exception is the line's last cue: once it is deleted
- * its position is free again, so a cue added just then could land on it. In that case a
- * replacement must also keep the number or the type (a retype keeps the number, a renumber the
- * type), which an unrelated cue is unlikely to do.
+ * Follow the open card to the cue or group that replaced its target, if the server says one did.
+ * Returns whether the card's target still exists. A target that is gone with no replacement
+ * recorded, or one whose replacement is not on this line, was really deleted.
  */
-function findReplacementCue(): number | null {
-  const before = new Set(previousCues.map((c) => c.id));
-  const open = cueSnapshot.value;
-  const last = previousCues.every((c) => (c.line_position ?? 0) <= (open?.line_position ?? 0));
-  const candidates = scriptStore
-    .cuesForLine(props.line.id)
-    .filter(
-      (c) =>
-        !before.has(c.id) &&
-        c.group_id == null &&
-        c.line_position === open?.line_position &&
-        (!last || c.ident === open?.ident || c.cue_type_id === open?.cue_type_id)
-    );
-  return candidates.length === 1 ? candidates[0].id : null;
-}
-
-/** The group that replaced the one being edited: the one now holding the cues it had. */
-function findReplacementGroup(): number | null {
-  const held = new Set((groupSnapshot.value?.cues ?? []).map((c) => c.id));
-  const groups = scriptStore.groupedCuesForLine(props.line.id).groups;
-  const sharing = groups.filter((g) => g.cues.some((c) => held.has(c.id)));
-  if (sharing.length === 1) return sharing[0].group.id;
-  const typeId = groupSnapshot.value?.group.cue_type_id;
-  const added = groups.filter(
-    (g) => !previousGroupIds.has(g.group.id) && g.group.cue_type_id === typeId
-  );
-  return added.length === 1 ? added[0].group.id : null;
-}
-
-/** Follow a replacement id. Returns whether the card's target still exists. */
 function followReplacement(): boolean {
   // A group card is about its group (it also carries a cue, which a forked group replaces).
   if (props.activeCard?.groupId != null) {
-    const id = findReplacementGroup();
-    if (id == null) return false;
+    const id = scriptStore.replacementGroupId(openGroupId.value as number);
+    const onLine = scriptStore
+      .groupedCuesForLine(props.line.id)
+      .groups.some((g) => g.group.id === id);
+    if (!onLine) return false;
     followedGroupId.value = id;
     emit('follow', { groupId: id });
     return true;
   }
-  const id = findReplacementCue();
-  if (id == null) return false;
+  const id = scriptStore.replacementCueId(openCueId.value as number);
+  if (!scriptStore.cuesForLine(props.line.id).some((c) => c.id === id)) return false;
   followedCueId.value = id;
   emit('follow', { cueId: id });
   return true;

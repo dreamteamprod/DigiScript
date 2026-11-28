@@ -9,7 +9,29 @@ import type {
   CompiledScript,
   ScriptCut,
 } from '@/types/api/script';
-import type { Cue, CueGroup, LinePosition } from '@/types/api/cues';
+import type { Cue, CueGroup, CueReplacements, LinePosition } from '@/types/api/cues';
+
+/** Read `{ old_id: new_id }` pairs from a server payload, ignoring anything malformed. */
+function readIdMap(raw: unknown): Record<number, number> {
+  const result: Record<number, number> = {};
+  if (raw == null || typeof raw !== 'object') return result;
+  for (const [key, value] of Object.entries(raw)) {
+    const oldId = Number(key);
+    if (Number.isInteger(oldId) && Number.isInteger(value)) result[oldId] = value as number;
+  }
+  return result;
+}
+
+/** Follow `id` through `map` to the last record that replaced it (itself if none did). */
+function followIdMap(map: Record<number, number>, id: number): number {
+  const seen = new Set<number>();
+  let current = id;
+  while (Object.hasOwn(map, current) && !seen.has(current)) {
+    seen.add(current);
+    current = map[current];
+  }
+  return current;
+}
 
 export const useScriptStore = defineStore('script', {
   state: () => ({
@@ -23,6 +45,14 @@ export const useScriptStore = defineStore('script', {
     linePositions: {} as Record<string, LinePosition>,
     /** Whether `loadCues` has succeeded at least once (an empty result is still "loaded"). */
     cuesLoaded: false,
+    /**
+     * Cues and groups that were forked when a revision-shared record was first edited, as
+     * old id -> id of the record that now stands in for it. Recorded from the PATCH response
+     * and the `LOAD_CUES` message, which both arrive before the reload that drops the old id.
+     * Ids only grow, so entries never go stale; the maps stay small (one entry per fork).
+     */
+    replacedCueIds: {} as Record<number, number>,
+    replacedGroupIds: {} as Record<number, number>,
   }),
 
   getters: {
@@ -349,8 +379,31 @@ export const useScriptStore = defineStore('script', {
       this.script = {};
     },
 
-    /** Load the cues. Resolves `false` (never rejects) when they could not be loaded. */
-    async loadCues(): Promise<boolean> {
+    /** Remember which cues and groups were replaced by a fork (see `replacedCueIds`). */
+    recordCueReplacements(payload: unknown): void {
+      const { replaced_cues, replaced_groups } = (payload ?? {}) as CueReplacements;
+      Object.assign(this.replacedCueIds, readIdMap(replaced_cues));
+      Object.assign(this.replacedGroupIds, readIdMap(replaced_groups));
+    },
+
+    /** The id of the cue now standing in for `cueId`: itself unless it was forked. */
+    replacementCueId(cueId: number): number {
+      return followIdMap(this.replacedCueIds, cueId);
+    },
+
+    /** The id of the group now standing in for `groupId`: itself unless it was forked. */
+    replacementGroupId(groupId: number): number {
+      return followIdMap(this.replacedGroupIds, groupId);
+    },
+
+    /**
+     * Load the cues. Resolves `false` (never rejects) when they could not be loaded.
+     *
+     * Also the handler for the `LOAD_CUES` message, whose payload says which records an edit
+     * replaced. That is recorded first, so it is known by the time the reload drops the old ids.
+     */
+    async loadCues(replacements?: unknown): Promise<boolean> {
+      this.recordCueReplacements(replacements);
       try {
         const response = await fetch(makeURL('/api/v1/show/cues'));
         if (!response.ok) {
@@ -367,6 +420,15 @@ export const useScriptStore = defineStore('script', {
       } catch (error) {
         log.error('Unable to load cues', error);
         return false;
+      }
+    },
+
+    /** Record the replacements in a PATCH response. Never throws: the change itself succeeded. */
+    async recordReplacementsFrom(response: Response): Promise<void> {
+      try {
+        this.recordCueReplacements(await response.json());
+      } catch {
+        // No body, or not JSON: nothing was replaced that the reload will not also report.
       }
     },
 
@@ -387,6 +449,7 @@ export const useScriptStore = defineStore('script', {
           toast.error(messages.error);
           return false;
         }
+        await this.recordReplacementsFrom(response);
       } catch (error) {
         log.error(messages.error, error);
         toast.error(messages.error);

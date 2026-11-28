@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import tornado.escape
 from sqlalchemy import select, text
@@ -2051,6 +2052,206 @@ class TestCuePatchPermissions(DigiScriptTestCase):
         response = self._patch(self.admin_token, self.snd_cue_id, self.lx_id)
         self.assertEqual(200, response.code)
         self.assertEqual(self.lx_id, self._cue_type_of(self.snd_cue_id))
+
+
+class TestCueReplacementIds(DigiScriptTestCase):
+    """PATCH on a cue or cue group reports which record now stands in for the edited one.
+
+    A cue or group shared with another script revision is forked on first edit, so the
+    edited record gets a new id. The response and the LOAD_CUES message carry the mapping.
+    """
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            seeded = seed_show_with_dialogue_line(session)
+            self.show_id = seeded.show_id
+            self.line_id = seeded.line_id
+            self.revision_id = seeded.revision_id
+
+            script = session.scalars(
+                select(Script).where(Script.show_id == seeded.show_id)
+            ).first()
+            other = ScriptRevision(
+                script_id=script.id, revision=2, description="Other revision"
+            )
+            session.add(other)
+            session.flush()
+            self.other_revision_id = other.id
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=other.id, line_id=seeded.line_id
+                )
+            )
+
+            cue_type = CueType(show_id=seeded.show_id, prefix="LX", colour="#ff0000")
+            session.add(cue_type)
+            session.flush()
+            self.cue_type_id = cue_type.id
+            session.commit()
+
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+        self.token = self._create_and_login_admin()
+
+    def _add_cue(self, ident, *, shared, group_id=None, position=1):
+        """Associate a new cue with the current revision (and the other one if shared)."""
+        with self._app.get_db().sessionmaker() as session:
+            cue = Cue(cue_type_id=self.cue_type_id, ident=ident)
+            session.add(cue)
+            session.flush()
+            for revision_id in (
+                [self.revision_id, self.other_revision_id]
+                if shared
+                else [self.revision_id]
+            ):
+                session.add(
+                    CueAssociation(
+                        revision_id=revision_id,
+                        line_id=self.line_id,
+                        cue_id=cue.id,
+                        group_id=group_id,
+                        line_position=position,
+                        sort_order=int(ident),
+                    )
+                )
+            session.commit()
+            return cue.id
+
+    def _add_group(self, *, shared):
+        with self._app.get_db().sessionmaker() as session:
+            group = CueGroup(cue_type_id=self.cue_type_id)
+            session.add(group)
+            session.flush()
+            session.commit()
+            group_id = group.id
+        cue_ids = [
+            self._add_cue(str(i), shared=shared, group_id=group_id) for i in (1, 2)
+        ]
+        return group_id, cue_ids
+
+    def _patch_cue(self, cue_id, ident="9"):
+        return self._patch(
+            "/api/v1/show/cues",
+            {
+                "cueId": cue_id,
+                "cueType": self.cue_type_id,
+                "lineId": self.line_id,
+                "ident": ident,
+            },
+        )
+
+    def _patch_group(self, group_id, cue_ids):
+        return self._patch(
+            "/api/v1/show/cues/groups",
+            {
+                "groupId": group_id,
+                "lineId": self.line_id,
+                "labelOverride": "Edited",
+                "cues": [
+                    {"id": cue_id, "ident": str(i + 1), "sortOrder": i}
+                    for i, cue_id in enumerate(cue_ids)
+                ],
+            },
+        )
+
+    def _patch(self, url, body):
+        """PATCH and return the decoded body and the LOAD_CUES payload that was sent."""
+        with patch.object(self._app, "ws_send_to_all", new=AsyncMock()) as ws_send:
+            response = self.fetch(
+                url,
+                method="PATCH",
+                body=tornado.escape.json_encode(body),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+        self.assertEqual(200, response.code)
+        ws_send.assert_awaited_once()
+        op, action, data = ws_send.await_args.args
+        self.assertEqual(("NOOP", "LOAD_CUES"), (op, action))
+        return tornado.escape.json_decode(response.body), data
+
+    def test_cue_forked_when_shared_reports_new_id(self):
+        cue_id = self._add_cue("1", shared=True)
+
+        body, ws_data = self._patch_cue(cue_id)
+
+        new_id = body["cue_id"]
+        self.assertNotEqual(cue_id, new_id)
+        self.assertEqual(
+            {str(cue_id): new_id}, {str(k): v for k, v in body["replaced_cues"].items()}
+        )
+        self.assertEqual({cue_id: new_id}, ws_data["replaced_cues"])
+        self.assertEqual({}, body["replaced_groups"])
+        self.assertEqual({}, ws_data["replaced_groups"])
+        with self._app.get_db().sessionmaker() as session:
+            current = session.get(
+                CueAssociation,
+                {
+                    "revision_id": self.revision_id,
+                    "line_id": self.line_id,
+                    "cue_id": new_id,
+                },
+            )
+            self.assertIsNotNone(current)
+
+    def test_cue_edited_in_place_reports_same_id(self):
+        cue_id = self._add_cue("1", shared=False)
+
+        body, ws_data = self._patch_cue(cue_id)
+
+        self.assertEqual(cue_id, body["cue_id"])
+        self.assertEqual({}, body["replaced_cues"])
+        self.assertEqual({"replaced_cues": {}, "replaced_groups": {}}, ws_data)
+
+    def test_group_forked_when_shared_reports_group_and_member_ids(self):
+        group_id, cue_ids = self._add_group(shared=True)
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        new_group_id = body["group_id"]
+        self.assertNotEqual(group_id, new_group_id)
+        self.assertEqual({group_id: new_group_id}, ws_data["replaced_groups"])
+        self.assertEqual(
+            {str(group_id): new_group_id},
+            {str(k): v for k, v in body["replaced_groups"].items()},
+        )
+        # Every member was shared too, so each one got a new id as well.
+        self.assertEqual(set(cue_ids), set(ws_data["replaced_cues"]))
+        self.assertFalse(set(ws_data["replaced_cues"].values()) & set(cue_ids))
+        self.assertEqual(
+            {str(k): v for k, v in ws_data["replaced_cues"].items()},
+            {str(k): v for k, v in body["replaced_cues"].items()},
+        )
+
+    def test_group_edited_in_place_reports_same_group_id(self):
+        group_id, cue_ids = self._add_group(shared=False)
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        self.assertEqual(group_id, body["group_id"])
+        self.assertEqual({}, body["replaced_groups"])
+        self.assertEqual({}, body["replaced_cues"])
+        self.assertEqual({"replaced_cues": {}, "replaced_groups": {}}, ws_data)
+
+    def test_group_in_place_with_shared_member_reports_only_the_member(self):
+        """A group used by one revision can still hold a cue another revision shares."""
+        group_id, cue_ids = self._add_group(shared=False)
+        shared_cue_id = cue_ids[0]
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                CueAssociation(
+                    revision_id=self.other_revision_id,
+                    line_id=self.line_id,
+                    cue_id=shared_cue_id,
+                    line_position=1,
+                )
+            )
+            session.commit()
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        self.assertEqual(group_id, body["group_id"])
+        self.assertEqual({}, ws_data["replaced_groups"])
+        self.assertEqual({shared_cue_id}, set(ws_data["replaced_cues"]))
 
 
 class TestCueLinePositions(DigiScriptTestCase):
