@@ -663,7 +663,7 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     await w.find('input.cue-number-input').setValue('99');
 
     // The first remote edit of a shared cue replaces it with a new one in the same place.
-    useScriptStore().cues = { '1': [cueOn(6, 1, '15')] };
+    useScriptStore().cues = { '1': [cueOn(6, 1, '15', { line_position: 5 })] };
     await flushPromises();
 
     expect(w.emitted('target-gone')).toBeUndefined();
@@ -695,6 +695,38 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     // The reordering typed before the replacement is still on the card.
     const order = w.findAll('.member-input').map((i) => (i.element as HTMLInputElement).value);
     expect(order).toEqual(['11', '10']);
+  });
+
+  it('does not mistake an unrelated new cue for the replacement of a deleted one', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14', { line_position: 1 })] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    // The open cue is deleted while a cue of another type is added to the same line.
+    useScriptStore().cues = { '1': [cueOn(6, 2, '3', { line_position: 1 })] };
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(w.emitted('follow')).toBeUndefined();
+  });
+
+  it('tells the page which ids the card moved to', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14')] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    useScriptStore().cues = { '1': [cueOn(6, 1, '15', { line_position: 5 })] };
+    await flushPromises();
+
+    expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
   });
 
   it('still closes the card when the cue is deleted and nothing replaces it', async () => {

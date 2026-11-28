@@ -273,6 +273,8 @@ const emit = defineEmits<{
   dirty: [value: boolean];
   /** The cue or group being edited no longer exists. */
   'target-gone': [];
+  /** The cue or group being edited was replaced by a new one with these ids. */
+  follow: [ids: { cueId?: number; groupId?: number }];
 }>();
 
 const scriptStore = useScriptStore();
@@ -454,14 +456,22 @@ watch(
   { flush: 'sync' }
 );
 
-/** The cue that replaced the one being edited: the only new cue, or the new one in its place. */
+/**
+ * The cue that replaced the one being edited: a new cue of the same type in the same place. A
+ * replacement keeps both, so an unrelated cue added at the same time is not mistaken for it.
+ */
 function findReplacementCue(): number | null {
   const before = new Set(previousCues.map((c) => c.id));
-  const added = scriptStore.cuesForLine(props.line.id).filter((c) => !before.has(c.id));
-  if (added.length === 1) return added[0].id;
-  const position = cueSnapshot.value?.line_position;
-  const samePlace = added.filter((c) => c.line_position === position);
-  return samePlace.length === 1 ? samePlace[0].id : null;
+  const open = cueSnapshot.value;
+  const candidates = scriptStore
+    .cuesForLine(props.line.id)
+    .filter(
+      (c) =>
+        !before.has(c.id) &&
+        c.cue_type_id === open?.cue_type_id &&
+        c.line_position === open?.line_position
+    );
+  return candidates.length === 1 ? candidates[0].id : null;
 }
 
 /** The group that replaced the one being edited: the one now holding the cues it had. */
@@ -470,7 +480,10 @@ function findReplacementGroup(): number | null {
   const groups = scriptStore.groupedCuesForLine(props.line.id).groups;
   const sharing = groups.filter((g) => g.cues.some((c) => held.has(c.id)));
   if (sharing.length === 1) return sharing[0].group.id;
-  const added = groups.filter((g) => !previousGroupIds.has(g.group.id));
+  const typeId = groupSnapshot.value?.group.cue_type_id;
+  const added = groups.filter(
+    (g) => !previousGroupIds.has(g.group.id) && g.group.cue_type_id === typeId
+  );
   return added.length === 1 ? added[0].group.id : null;
 }
 
@@ -480,11 +493,13 @@ function followReplacement(): boolean {
     const id = findReplacementCue();
     if (id == null) return false;
     followedCueId.value = id;
+    emit('follow', { cueId: id });
   }
   if (props.activeCard?.groupId != null && !targetGroup.value) {
     const id = findReplacementGroup();
     if (id == null) return false;
     followedGroupId.value = id;
+    emit('follow', { groupId: id });
   }
   return true;
 }

@@ -67,6 +67,7 @@
               @added="onAdded"
               @dirty="(value) => (groupDirty = value)"
               @target-gone="onTargetGone"
+              @follow="onFollow"
             />
           </template>
         </BCol>
@@ -254,6 +255,24 @@ let openerElement: HTMLElement | null = null;
 let openerLineId: number | null = null;
 let activeLabel = '';
 
+// The ids the open card moved to when someone else replaced what it was editing, so that
+// clicking the highlighted cue or group still counts as clicking the open card.
+const followed = ref<{ cueId?: number; groupId?: number }>({});
+
+function onFollow(ids: { cueId?: number; groupId?: number }): void {
+  followed.value = { ...followed.value, ...ids };
+}
+
+function currentCard(): ActiveCueCard | null {
+  const card = activeCard.value;
+  if (!card) return null;
+  return {
+    ...card,
+    cueId: followed.value.cueId ?? card.cueId,
+    groupId: followed.value.groupId ?? card.groupId,
+  };
+}
+
 function sameCard(a: ActiveCueCard | null, b: ActiveCueCard): boolean {
   return (
     a?.lineId === b.lineId && a?.kind === b.kind && a?.cueId === b.cueId && a?.groupId === b.groupId
@@ -293,6 +312,7 @@ function closeCard(refocus = true): void {
   const opener = openerElement;
   const lineId = openerLineId;
   activeCard.value = null;
+  followed.value = {};
   groupDirty.value = false;
   openerElement = null;
   openerLineId = null;
@@ -310,7 +330,7 @@ function closeCard(refocus = true): void {
 }
 
 async function onOpen(card: ActiveCueCard, opener: HTMLElement | null): Promise<void> {
-  if (sameCard(activeCard.value, card)) {
+  if (sameCard(currentCard(), card)) {
     closeCard();
     return;
   }
@@ -318,6 +338,7 @@ async function onOpen(card: ActiveCueCard, opener: HTMLElement | null): Promise<
   notice.value = '';
   activeLabel = labelFor(card);
   activeCard.value = card;
+  followed.value = {};
   groupDirty.value = false;
   openerElement = opener;
   openerLineId = card.lineId;

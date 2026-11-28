@@ -314,6 +314,24 @@ describe('CueEditor', () => {
     expect(lines[0].props('activeCard')).toEqual({ lineId: 1, kind: 'add' });
   });
 
+  it('clicking the cue the card moved to closes the card, without asking or reopening it', async () => {
+    setup();
+    const w = await mountEditor();
+    const line = w.findAllComponents(ScriptLineCueEditor)[0];
+    line.vm.$emit('open', { lineId: 1, kind: 'edit-group', groupId: 9, cueId: 7 }, null);
+    await flushPromises();
+    line.vm.$emit('dirty', true);
+    // Someone else's edit gave the group a new id, and the card followed it.
+    line.vm.$emit('follow', { groupId: 12 });
+    await flushPromises();
+
+    line.vm.$emit('open', { lineId: 1, kind: 'edit-group', groupId: 12, cueId: 7 }, null);
+    await flushPromises();
+
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(line.props('activeCard')).toBeNull();
+  });
+
   it('asks before cancelling a changed group card, but not an unchanged one', async () => {
     setup();
     const w = await mountEditor();
