@@ -732,6 +732,74 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     expect((w.find('input.cue-number-input').element as HTMLInputElement).value).toBe('99');
   });
 
+  it('does not follow an unrelated cue that landed on the freed last position', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14', { line_position: 5 })] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    // The last cue is deleted and another, of a different type and number, takes its position.
+    useScriptStore().cues = { '1': [cueOn(6, 2, '3', { line_position: 5 })] };
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(w.emitted('follow')).toBeUndefined();
+  });
+
+  it('follows a renumbered last cue, which keeps its type', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14', { line_position: 5 })] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    useScriptStore().cues = { '1': [cueOn(6, 1, '15', { line_position: 5 })] };
+    await flushPromises();
+
+    expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
+  });
+
+  it('does not guess between two new cues in the same place', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14', { line_position: 1 })] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    useScriptStore().cues = {
+      '1': [cueOn(6, 1, '14', { line_position: 1 }), cueOn(7, 1, '14', { line_position: 1 })],
+    };
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(w.emitted('follow')).toBeUndefined();
+  });
+
+  it('does not follow a grouped cue as the replacement of a single one', async () => {
+    const d = dialogue();
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14', { line_position: 1 })] };
+    const w = mountLine(d, {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    const store = useScriptStore();
+    store.cues = { '1': [cueOn(6, 1, '14', { line_position: 1, group_id: 9, sort_order: 0 })] };
+    store.cueGroups = [{ id: 9, cue_type_id: 1, label_override: null }];
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(w.emitted('follow')).toBeUndefined();
+  });
+
   it('follows a replacement group that holds none of the old cues, if it is new and of the same type', async () => {
     groupOnLine();
     const w = mountLine(dialogue(), {

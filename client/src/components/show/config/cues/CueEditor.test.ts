@@ -325,7 +325,8 @@ describe('CueEditor', () => {
     line.vm.$emit('follow', { groupId: 12 });
     await flushPromises();
 
-    line.vm.$emit('open', { lineId: 1, kind: 'edit-group', groupId: 12, cueId: 7 }, null);
+    // The re-click carries a different sample cue, as a forked group's cues are all new.
+    line.vm.$emit('open', { lineId: 1, kind: 'edit-group', groupId: 12, cueId: 20 }, null);
     await flushPromises();
 
     expect(confirmMock).not.toHaveBeenCalled();

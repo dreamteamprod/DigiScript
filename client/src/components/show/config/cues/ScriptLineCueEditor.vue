@@ -463,15 +463,23 @@ watch(
 /**
  * The cue that replaced the one being edited: a new cue in the same place on the line. A
  * replacement keeps its position (even when its type was changed), and a cue added at the same
- * time gets the next free one, so only a replacement can match.
+ * time normally gets the next free one. The exception is the line's last cue: once it is deleted
+ * its position is free again, so a cue added just then could land on it. In that case a
+ * replacement must also keep the number or the type (a retype keeps the number, a renumber the
+ * type), which an unrelated cue is unlikely to do.
  */
 function findReplacementCue(): number | null {
   const before = new Set(previousCues.map((c) => c.id));
   const open = cueSnapshot.value;
+  const last = previousCues.every((c) => (c.line_position ?? 0) <= (open?.line_position ?? 0));
   const candidates = scriptStore
     .cuesForLine(props.line.id)
     .filter(
-      (c) => !before.has(c.id) && c.group_id == null && c.line_position === open?.line_position
+      (c) =>
+        !before.has(c.id) &&
+        c.group_id == null &&
+        c.line_position === open?.line_position &&
+        (!last || c.ident === open?.ident || c.cue_type_id === open?.cue_type_id)
     );
   return candidates.length === 1 ? candidates[0].id : null;
 }
