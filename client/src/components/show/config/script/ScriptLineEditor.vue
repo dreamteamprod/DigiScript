@@ -1,5 +1,12 @@
 <template>
-  <BRow class="line-editor-card" @keydown.esc="onEsc">
+  <BRow
+    ref="rowRef"
+    class="line-editor-card"
+    tabindex="-1"
+    @keydown.esc="onEsc"
+    @keydown.up.self.prevent="$emit('navigateUp')"
+    @keydown.down.self.prevent="$emit('navigateDown')"
+  >
     <!-- No previous line to inherit an act/scene from (the very first line of an
          empty script/page), or the inherited values were themselves null (the
          previous line was never given one either) — the only cases this card
@@ -115,13 +122,19 @@
           &middot; <kbd>&uarr;</kbd> <kbd>&darr;</kbd> move between lines. Nothing is kept until you
           press Save.
         </BCol>
+        <!-- Shown instead while the card itself (not a text input) has focus — Cue/Gap
+             lines — where Enter and Tab do nothing, so only list the keys that work. -->
+        <BCol class="keyboard-hint-row">
+          <kbd>Esc</kbd> done &middot; <kbd>&uarr;</kbd> <kbd>&darr;</kbd> move between lines.
+          Nothing is kept until you press Save.
+        </BCol>
       </BRow>
     </BCol>
   </BRow>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, nextTick, onMounted, watch } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { LINE_TYPES } from '@/constants/lineTypes';
@@ -183,6 +196,7 @@ const scriptMode = computed(() => systemStore.currentShow?.script_mode ?? 0);
 // is the one actually read by this component's own template so that switch is live
 // without the parent having to re-key/remount the editor.
 const lineType = computed(() => state.value.line_type);
+const rowRef = ref<{ $el: HTMLElement } | null>(null);
 
 /** Whether to show the Act/Scene selectors — decided once for the line this
  * editor opened on (there's no previous line to inherit from, or the
@@ -322,6 +336,14 @@ function onEsc(): void {
 
 onMounted(() => {
   v$.value.$touch();
+  // Cue and gap lines have no text input to take focus, so without this focus would
+  // fall to <body> when Up/Down lands here, killing Esc and further Up/Down (their
+  // handlers live on this row / the text input). The row itself is focusable
+  // (tabindex="-1") and handles Up/Down/Esc directly while it holds focus (.self
+  // keeps those from double-firing for events bubbling up from inner inputs).
+  if (lineType.value !== LINE_TYPES.DIALOGUE && lineType.value !== LINE_TYPES.STAGE_DIRECTION) {
+    nextTick(() => rowRef.value?.$el?.focus());
+  }
   if (
     state.value.line_parts.length === 0 &&
     (lineType.value === LINE_TYPES.DIALOGUE || lineType.value === LINE_TYPES.STAGE_DIRECTION)
@@ -355,6 +377,21 @@ onMounted(() => {
 }
 .line-editor-card:has(input[type='text']:focus) .keyboard-hint {
   display: block;
+}
+.keyboard-hint-row {
+  display: none;
+  margin-top: 10px;
+  font-size: 0.8125rem;
+  color: var(--bs-secondary-color);
+}
+.line-editor-card:focus .keyboard-hint-row {
+  display: block;
+}
+.keyboard-hint-row kbd {
+  font-size: 0.75rem;
+}
+.line-editor-card:focus {
+  outline: none;
 }
 .keyboard-hint kbd {
   font-size: 0.75rem;

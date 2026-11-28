@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
 import ScriptLineEditor from './ScriptLineEditor.vue';
 import { passthrough, SelectStub } from './testStubs';
@@ -50,9 +50,11 @@ function makeLine(overrides: Partial<ScriptLine> = {}): ScriptLine {
 }
 
 function mountEditor(
-  overrides: Partial<InstanceType<typeof ScriptLineEditor>['$props']> = {}
+  overrides: Partial<InstanceType<typeof ScriptLineEditor>['$props']> = {},
+  attach = false
 ): VueWrapper {
   return mount(ScriptLineEditor, {
+    attachTo: attach ? document.body : undefined,
     props: {
       lineIndex: 0,
       currentEditPage: 1,
@@ -126,6 +128,73 @@ describe('ScriptLineEditor', () => {
       await wrapper.vm.$nextTick();
       expect(wrapper.find('[data-testid="line-act-select"]').exists()).toBe(true);
     });
+  });
+
+  describe.each([
+    ['cue', LINE_TYPES.CUE_LINE],
+    ['spacing', LINE_TYPES.SPACING],
+  ])('a %s line, which has no text input to hold focus', (_name, lineType) => {
+    function mountAttached(): VueWrapper {
+      return mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true);
+    }
+
+    it('focuses the row itself, so Up/Down/Esc keep working', async () => {
+      wrapper = mountAttached();
+      await flushPromises();
+
+      const row = wrapper.find('.line-editor-card');
+      expect(document.activeElement).toBe(row.element);
+
+      await row.trigger('keydown.up');
+      await row.trigger('keydown.down');
+      expect(wrapper.emitted('navigateUp')).toHaveLength(1);
+      expect(wrapper.emitted('navigateDown')).toHaveLength(1);
+    });
+
+    it('closes on Esc from the focused row', async () => {
+      wrapper = mountAttached();
+      await flushPromises();
+
+      await wrapper.find('.line-editor-card').trigger('keydown.esc');
+
+      expect(wrapper.emitted('doneEditing')).toHaveLength(1);
+    });
+
+    it('prevents the arrow keys’ default scroll while navigating from the row', async () => {
+      wrapper = mountAttached();
+      await flushPromises();
+      const event = new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        cancelable: true,
+        bubbles: true,
+      });
+
+      wrapper.find('.line-editor-card').element.dispatchEvent(event);
+
+      expect(event.defaultPrevented).toBe(true);
+    });
+  });
+
+  it.each([
+    ['dialogue', LINE_TYPES.DIALOGUE],
+    ['stage direction', LINE_TYPES.STAGE_DIRECTION],
+  ])(
+    'does not focus the row for a %s line, whose text input takes focus instead',
+    async (_n, lineType) => {
+      wrapper = mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true);
+      await flushPromises();
+
+      expect(document.activeElement).not.toBe(wrapper.find('.line-editor-card').element);
+    }
+  );
+
+  it('ignores arrow keys bubbling up from an inner element (.self), leaving them to that element', async () => {
+    wrapper = mountEditor({ modelValue: makeLine({ line_type: LINE_TYPES.DIALOGUE }) }, true);
+    await flushPromises();
+
+    await wrapper.find('button').trigger('keydown.up');
+
+    expect(wrapper.emitted('navigateUp')).toBeUndefined();
   });
 
   describe('modelValue re-sync (reused row after an insert/bulk-apply)', () => {
