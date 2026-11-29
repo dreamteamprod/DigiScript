@@ -39,6 +39,7 @@ from services.password_service import PasswordService
 from test.conftest import DigiScriptTestCase
 from test.helpers.auth_fixtures import bump_token_version, craft_token, make_user
 from test.helpers.script_fixtures import create_show_script_revision
+from utils.event_log import EventLog
 from utils.script_room_manager import ScriptRoom
 from utils.web import app_metrics, ws_session_lifecycle
 from utils.web.pending_disconnects import (
@@ -4748,3 +4749,193 @@ class TestWSTokenValidation(DigiScriptTestCase):
         token = craft_token(self._app, make_user(self._app))
         await self._app.jwt_service.revoke_token(token)
         self.assertEqual("WS_AUTH_ERROR", (await self._auth_reply(token))["OP"])
+
+
+class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
+    """``ws_send_event`` envelope and the generic ``EVENTS_REPLAY`` op.
+
+    Uses made-up channels only: the framework knows nothing about any resource.
+    """
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            alice = User(username="alice", password="hashed", is_admin=False)
+            bob = User(username="bob", password="hashed", is_admin=False)
+            session.add_all([alice, bob])
+            session.flush()
+            self.alice_id = alice.id
+            self.bob_id = bob.id
+            session.commit()
+
+    async def _replay(self, ws, channel, since, epoch=None, request_id="r1"):
+        await ws.write_message(
+            json.dumps(
+                {
+                    "OP": "EVENTS_REPLAY",
+                    "DATA": {
+                        "channel": channel,
+                        "epoch": epoch or self._app.event_log.epoch,
+                        "since": since,
+                        "request_id": request_id,
+                    },
+                }
+            )
+        )
+        msg, _ = await self._read_until(ws, op="EVENTS_REPLAY")
+        self.assertEqual("NOOP", msg["ACTION"])
+        self.assertEqual(request_id, msg["DATA"]["request_id"])
+        return msg["DATA"]
+
+    @gen_test
+    async def test_event_envelope_sent_to_every_client_including_anonymous(self):
+        ws_anon, _ = await self._connect_and_auth()
+        ws_user, _ = await self._connect_and_auth(self.alice_id)
+        event = self._app.event_log.record("demo", "DO_IT", {"a": 1}, scope="s1")
+        await self._app.ws_send_event(event)
+        for ws in (ws_anon, ws_user):
+            msg, _ = await self._read_until(ws, action="DO_IT")
+            self.assertEqual(
+                {
+                    "OP": "NOOP",
+                    "ACTION": "DO_IT",
+                    "DATA": {"a": 1},
+                    "EVENT": {
+                        "channel": "demo",
+                        "epoch": self._app.event_log.epoch,
+                        "version": 1,
+                        "scope": "s1",
+                    },
+                },
+                msg,
+            )
+
+    @gen_test
+    async def test_user_audience_event_only_reaches_that_user(self):
+        ws_alice, _ = await self._connect_and_auth(self.alice_id)
+        ws_bob, _ = await self._connect_and_auth(self.bob_id)
+        ws_anon, _ = await self._connect_and_auth()
+        private = self._app.event_log.record(
+            "prefs", "PRIVATE", {}, audience_user=self.alice_id
+        )
+        self.assertEqual(f"prefs@user:{self.alice_id}", private.channel)
+        await self._app.ws_send_event(private)
+        marker = self._app.event_log.record("demo", "MARKER", {})
+        await self._app.ws_send_event(marker)
+
+        msg, _ = await self._read_until(ws_alice, action="PRIVATE")
+        self.assertEqual(private.channel, msg["EVENT"]["channel"])
+        for ws in (ws_bob, ws_anon):
+            _, skipped = await self._read_until(ws, action="MARKER")
+            self.assertNotIn("PRIVATE", [m.get("ACTION") for m in skipped])
+
+    @gen_test
+    async def test_replay_returns_events_after_since(self):
+        for i in range(3):
+            self._app.event_log.record("demo", "EV", {"i": i}, scope="s")
+        ws, _ = await self._connect_and_auth()  # unauthenticated is fine
+
+        reply = await self._replay(ws, "demo", 1)
+
+        self.assertFalse(reply["reset"])
+        self.assertEqual(3, reply["version"])
+        self.assertEqual(self._app.event_log.epoch, reply["epoch"])
+        self.assertEqual(
+            [
+                {"version": 2, "action": "EV", "data": {"i": 1}, "scope": "s"},
+                {"version": 3, "action": "EV", "data": {"i": 2}, "scope": "s"},
+            ],
+            reply["events"],
+        )
+        caught_up = await self._replay(ws, "demo", 3, request_id="r2")
+        self.assertFalse(caught_up["reset"])
+        self.assertEqual([], caught_up["events"])
+
+    @gen_test
+    async def test_replay_reset_cases(self):
+        for _ in range(5):
+            self._app.event_log.record("demo", "EV", {})
+        ws, _ = await self._connect_and_auth()
+
+        unknown = await self._replay(ws, "nope", 0)
+        self.assertEqual((True, []), (unknown["reset"], unknown["events"]))
+
+        wrong_epoch = await self._replay(ws, "demo", 0, epoch="stale")
+        self.assertEqual((True, []), (wrong_epoch["reset"], wrong_epoch["events"]))
+
+        self._app.event_log = EventLog(retention=2)
+        for _ in range(5):
+            self._app.event_log.record("demo", "EV", {})
+        aged = await self._replay(ws, "demo", 1)
+        self.assertEqual((True, []), (aged["reset"], aged["events"]))
+
+    @gen_test
+    async def test_replay_oversize_is_reset_not_truncated(self):
+        for _ in range(5):
+            self._app.event_log.record("demo", "EV", {"pad": "x" * 100})
+        ws, _ = await self._connect_and_auth()
+        with mock.patch.object(WebSocketController, "REPLAY_MAX_BYTES", 100):
+            reply = await self._replay(ws, "demo", 0)
+        self.assertEqual((True, []), (reply["reset"], reply["events"]))
+
+    @gen_test
+    async def test_replay_malformed_requests_are_ignored(self):
+        ws, _ = await self._connect_and_auth()
+        for data in (None, "x", {"channel": 5, "since": 0}, {"channel": "a"}):
+            await ws.write_message(json.dumps({"OP": "EVENTS_REPLAY", "DATA": data}))
+        self._app.event_log.record("demo", "EV", {})
+        reply = await self._replay(ws, "demo", 0)
+        self.assertFalse(reply["reset"])
+
+    @gen_test
+    async def test_per_user_channel_authorization(self):
+        self._app.event_log.record("prefs", "EV", {"n": 1}, audience_user=self.alice_id)
+        channel = f"prefs@user:{self.alice_id}"
+        ws_alice, _ = await self._connect_and_auth(self.alice_id)
+        ws_bob, _ = await self._connect_and_auth(self.bob_id)
+        ws_anon, _ = await self._connect_and_auth()
+
+        own = await self._replay(ws_alice, channel, 0)
+        self.assertFalse(own["reset"])
+        self.assertEqual([1], [e["version"] for e in own["events"]])
+
+        for ws in (ws_bob, ws_anon):
+            denied = await self._replay(ws, channel, 0)
+            self.assertEqual((True, []), (denied["reset"], denied["events"]))
+            self.assertEqual(0, denied["version"])
+
+        # A name that merely looks user-scoped but is not in the log.
+        crafted = await self._replay(ws_bob, f"prefs@user:{self.bob_id}", 0)
+        self.assertTrue(crafted["reset"])
+
+    @gen_test
+    async def test_replay_reply_goes_to_requester_only(self):
+        self._app.event_log.record("demo", "EV", {})
+        ws_a, _ = await self._connect_and_auth()
+        ws_b, _ = await self._connect_and_auth()
+        await self._replay(ws_a, "demo", 0)
+        await self._app.ws_send_event(self._app.event_log.record("demo", "MARKER", {}))
+        _, skipped = await self._read_until(ws_b, action="MARKER")
+        self.assertNotIn("EVENTS_REPLAY", [m.get("OP") for m in skipped])
+
+    def test_replay_op_is_a_known_metric_op(self):
+        self.assertIn("EVENTS_REPLAY", WebSocketController._KNOWN_OPS)
+
+    def test_deleting_a_user_clears_their_buffered_events(self):
+        self._app.event_log.record("prefs", "EV", {}, audience_user=self.alice_id)
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="root", password="hashed", is_admin=True)
+            session.add(admin)
+            session.flush()
+            admin_id = admin.id
+            session.commit()
+        token = self._app.jwt_service.create_access_token(data={"user_id": admin_id})
+        response = self.fetch(
+            f"/api/v2/users?id={self.alice_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(200, response.code)
+        channel = f"prefs@user:{self.alice_id}"
+        self.assertIsNone(self._app.event_log.since(channel, 0))
+        self.assertEqual(1, self._app.event_log.current(channel)[1])

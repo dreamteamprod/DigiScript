@@ -40,6 +40,7 @@ from services.login_throttle import LoginThrottle
 from services.telemetry_service import TelemetryService
 from services.user_service import UserService
 from utils.database import DigiSQLAlchemy
+from utils.event_log import Event, EventLog
 from utils.exceptions import DatabaseTypeException, DatabaseUpgradeRequired
 from utils.module_discovery import get_resource_path, is_frozen
 from utils.script_room_manager import RoomManager
@@ -78,6 +79,8 @@ class DigiScriptServer(PrometheusMixIn, Application):
         # Reconnect grace window: owns every timer that releases a disconnected WS
         # client's state, and the window length (issue #1419).
         self.pending_disconnects: PendingDisconnects = PendingDisconnects()
+        # Numbered, replayable broadcasts (issue #1573); one epoch per app start.
+        self.event_log: EventLog = EventLog()
 
         self._db: DigiSQLAlchemy = models.db
         self.jwt_service: JWTService = None
@@ -694,6 +697,32 @@ class DigiScriptServer(PrometheusMixIn, Application):
             await client.write_message(
                 {"OP": ws_op, "DATA": ws_data, "ACTION": ws_action}
             )
+
+    async def ws_send_event(self, event: Event) -> None:
+        """Broadcast a recorded event with its ``EVENT`` envelope.
+
+        Sent to everyone, or only to the owning user's sockets when the event's
+        channel has an audience. ``EVENT`` is a top-level key, outside ``DATA``.
+
+        :param event: Event returned by :meth:`EventLog.record`.
+        """
+        message = {
+            "OP": event.op,
+            "DATA": event.data,
+            "ACTION": event.action,
+            "EVENT": {
+                "channel": event.channel,
+                "epoch": event.epoch,
+                "version": event.version,
+                "scope": event.scope,
+            },
+        }
+        if event.audience_user_id is None:
+            targets = self.clients.copy()
+        else:
+            targets = self.get_all_ws(event.audience_user_id)
+        for client in targets:
+            await client.write_message(message)
 
     async def start_version_checker(self) -> None:
         """Start the version checker service."""

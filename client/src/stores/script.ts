@@ -10,6 +10,8 @@ import type {
   ScriptCut,
 } from '@/types/api/script';
 import type { Cue, CueGroup, CueReplacements, LinePosition } from '@/types/api/cues';
+import type { ChannelEvent } from '@/types/api/events';
+import { getEventChannel } from '@/js/eventChannel';
 
 /**
  * Read `{ old_id: new_id }` pairs from a server payload. Anything malformed is dropped, and
@@ -44,6 +46,14 @@ function followIdMap(map: Record<number, number>, id: number): number {
   return current;
 }
 
+/** Name of the numbered-event channel the cue endpoints and `LOAD_CUES` messages belong to. */
+const CUES_CHANNEL = 'cues';
+
+// One subscription to the cue channel, owned by whichever store instance used it last. The
+// channel is a module-level singleton, so a store must not leave a listener behind when a
+// different Pinia (a test, say) takes over.
+let cueSubscription: { owner: unknown; off: () => void } | null = null;
+
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
@@ -71,6 +81,8 @@ export const useScriptStore = defineStore('script', {
   }),
 
   getters: {
+    /** Whether the cue snapshot is missing events (`waiting`), or may have lost some (`unknown`). */
+    cueSyncState: () => getEventChannel(CUES_CHANNEL).state.value,
     getScriptPage:
       (state) =>
       (page: number | string): ScriptLine[] =>
@@ -401,7 +413,27 @@ export const useScriptStore = defineStore('script', {
       Object.assign(this.replacedGroupIds, readIdMap(replaced_groups));
     },
 
-    /** Forget every recorded replacement (the revision changed, or the editor was reopened). */
+    /**
+     * Feed the replacements of every cue event to `recordCueReplacements`, including replayed
+     * ones, which never arrive as `LOAD_CUES` messages. Events for another revision are dropped.
+     */
+    subscribeToCueEvents(): void {
+      if (cueSubscription?.owner === this) return;
+      cueSubscription?.off();
+      const channel = getEventChannel(CUES_CHANNEL);
+      const off = channel.onEvent((event: ChannelEvent) => {
+        if (event.action !== 'LOAD_CUES') return;
+        if (event.scope != null && event.scope !== channel.scope) return;
+        this.recordCueReplacements(event.data);
+      });
+      cueSubscription = { owner: this, off };
+    },
+
+    /**
+     * Forget every recorded replacement (the revision changed, or the editor was reopened).
+     * Deliberately leaves the event cursor alone: it tracks what has been received, which has
+     * nothing to do with how long a mapping is kept.
+     */
     clearCueReplacements(): void {
       this.replacedCueIds = {};
       this.replacedGroupIds = {};
@@ -424,6 +456,7 @@ export const useScriptStore = defineStore('script', {
      * replaced. That is recorded first, so it is known by the time the reload drops the old ids.
      */
     async loadCues(replacements?: unknown): Promise<boolean> {
+      this.subscribeToCueEvents();
       this.recordCueReplacements(replacements);
       try {
         const response = await fetch(makeURL('/api/v1/show/cues'));
@@ -437,6 +470,14 @@ export const useScriptStore = defineStore('script', {
         // Missing entries mean "position unknown", never "first line".
         this.linePositions = (data.line_positions ?? {}) as Record<string, LinePosition>;
         this.cuesLoaded = true;
+        // In the same tick as the assignment, so a watcher reacting to the new cues already
+        // sees whether the snapshot is ahead of the events received.
+        if (data.channel != null && data.epoch != null && typeof data.version === 'number') {
+          getEventChannel(data.channel).adoptSnapshot(
+            data,
+            data.revision_id != null ? String(data.revision_id) : null
+          );
+        }
         return true;
       } catch (error) {
         log.error('Unable to load cues', error);
@@ -456,6 +497,23 @@ export const useScriptStore = defineStore('script', {
         return;
       }
       this.recordCueReplacements(body);
+      const { channel, epoch, version, revision_id } = (body ?? {}) as {
+        channel?: string;
+        epoch?: string;
+        version?: number;
+        revision_id?: number;
+      };
+      if (channel != null && epoch != null && typeof version === 'number') {
+        this.subscribeToCueEvents();
+        const { replaced_cues, replaced_groups } = body as CueReplacements;
+        getEventChannel(channel).ingest({
+          epoch,
+          version,
+          action: 'LOAD_CUES',
+          data: { replaced_cues, replaced_groups },
+          scope: revision_id != null ? String(revision_id) : null,
+        });
+      }
     },
 
     /**

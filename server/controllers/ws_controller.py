@@ -102,7 +102,10 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         | _SESSION_OPS
         | frozenset(_LEADER_OP_HANDLERS)
         | frozenset(_SCRIPT_ROOM_OP_HANDLERS)
+        | frozenset({"EVENTS_REPLAY"})
     )
+    # Largest serialised ``events`` list a replay reply may carry; bigger means reset.
+    REPLAY_MAX_BYTES = 512 * 1024
 
     def __init__(self, application, request, **kwargs):
         super().__init__(application, request, **kwargs)
@@ -561,6 +564,8 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         try:
             if ws_op in ("AUTHENTICATE", "REFRESH_TOKEN"):
                 await self._handle_auth_op(ws_op, message)
+            elif ws_op == "EVENTS_REPLAY":
+                await self._handle_events_replay(message)
             elif ws_op in self._SCRIPT_ROOM_OP_HANDLERS:
                 await self._handle_script_room_op(ws_op, message)
             else:
@@ -592,6 +597,71 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         success = await self.authenticate_with_token(token)
         if success and ws_op == "REFRESH_TOKEN":
             await self.write_message({"OP": "WS_TOKEN_REFRESH_SUCCESS", "DATA": {}})
+
+    async def _handle_events_replay(self, message: dict) -> None:
+        """Handle ``EVENTS_REPLAY``: replay buffered events to this socket only.
+
+        Touches only the in-memory event log. Authorization comes from the audience
+        stored in the log, never from the channel string. The reply is ``reset``
+        (with no events) for an unknown channel, a different epoch, an aged-out
+        range, an audience mismatch, an unauthenticated socket on a per-user
+        channel, or an oversized reply.
+
+        :param message: The full parsed message dict.
+        """
+        data = message.get("DATA")
+        if not isinstance(data, dict):
+            return
+        channel = data.get("channel")
+        epoch = data.get("epoch")
+        since = data.get("since")
+        request_id = data.get("request_id")
+        if (
+            not isinstance(channel, str)
+            or not isinstance(since, int)
+            or isinstance(since, bool)
+        ):
+            return
+
+        event_log = self.application.event_log
+        _, version = event_log.current(channel)
+        events = None
+        known, audience_user = event_log.audience(channel)
+        allowed = known and (
+            audience_user is None or audience_user == self.current_user_id
+        )
+        if allowed and epoch == event_log.epoch:
+            events = event_log.since(channel, since)
+
+        payload = []
+        if events is not None:
+            payload = [
+                {
+                    "version": e.version,
+                    "action": e.action,
+                    "data": e.data,
+                    "scope": e.scope,
+                }
+                for e in events
+            ]
+            if len(json.dumps(payload)) > self.REPLAY_MAX_BYTES:
+                events = None
+                payload = []
+
+        await self.write_message(
+            {
+                "OP": "EVENTS_REPLAY",
+                "ACTION": "NOOP",
+                "DATA": {
+                    "channel": channel,
+                    "epoch": event_log.epoch,
+                    "version": version if allowed else 0,
+                    "request_id": request_id,
+                    "reset": events is None,
+                    "events": payload,
+                },
+            }
+        )
 
     async def _handle_session_op(self, ws_op: str, message: dict) -> None:
         """Handle client-session and live-show operations.

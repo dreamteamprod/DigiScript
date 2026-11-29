@@ -2158,7 +2158,7 @@ class TestCueReplacementIds(DigiScriptTestCase):
 
     def _patch(self, url, body):
         """PATCH and return the decoded body and the LOAD_CUES payload that was sent."""
-        with patch.object(self._app, "ws_send_to_all", new=AsyncMock()) as ws_send:
+        with patch.object(self._app, "ws_send_event", new=AsyncMock()) as ws_send:
             response = self.fetch(
                 url,
                 method="PATCH",
@@ -2167,8 +2167,9 @@ class TestCueReplacementIds(DigiScriptTestCase):
             )
         self.assertEqual(200, response.code)
         ws_send.assert_awaited_once()
-        op, action, data = ws_send.await_args.args
-        self.assertEqual(("NOOP", "LOAD_CUES"), (op, action))
+        event = ws_send.await_args.args[0]
+        self.assertEqual(("NOOP", "LOAD_CUES"), (event.op, event.action))
+        data = event.data
         return tornado.escape.json_decode(response.body), data
 
     def test_cue_forked_when_shared_reports_new_id(self):
@@ -2719,3 +2720,148 @@ class TestCueLinePositions(DigiScriptTestCase):
         self.assertEqual(
             f"{list(range(20))} (+10 more)", _sample_ids(range(29, -1, -1))
         )
+
+
+class TestCueEventVersioning(DigiScriptTestCase):
+    """Cue mutations are numbered on the ``cues`` event channel (issue #1573)."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            seeded = seed_show_with_dialogue_line(session)
+            self.show_id = seeded.show_id
+            self.line_id = seeded.line_id
+            self.revision_id = seeded.revision_id
+            cue_type = CueType(show_id=seeded.show_id, prefix="LX", colour="#ff0000")
+            session.add(cue_type)
+            session.flush()
+            self.cue_type_id = cue_type.id
+            session.commit()
+
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+        self.token = self._create_and_login_admin()
+
+    def _call(self, method, url, body=None):
+        """Send a request, returning the decoded body and the broadcast events."""
+        with patch.object(self._app, "ws_send_event", new=AsyncMock()) as ws_send:
+            response = self.fetch(
+                url,
+                method=method,
+                body=tornado.escape.json_encode(body) if body is not None else None,
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+        self.assertEqual(200, response.code)
+        return (
+            tornado.escape.json_decode(response.body),
+            [call.args[0] for call in ws_send.await_args_list],
+        )
+
+    def _post_cue(self, ident="1"):
+        return self._call(
+            "POST",
+            "/api/v1/show/cues",
+            {"cueType": self.cue_type_id, "ident": ident, "lineId": self.line_id},
+        )
+
+    def _post_group(self):
+        return self._call(
+            "POST",
+            "/api/v1/show/cues/groups",
+            {
+                "cueTypeId": self.cue_type_id,
+                "lineId": self.line_id,
+                "cues": [{"ident": "G1", "sortOrder": 0}],
+            },
+        )
+
+    def _get(self):
+        response = self.fetch("/api/v1/show/cues")
+        self.assertEqual(200, response.code)
+        return tornado.escape.json_decode(response.body)
+
+    def test_get_reports_position_and_revision(self):
+        body = self._get()
+        self.assertEqual("cues", body["channel"])
+        self.assertEqual(self._app.event_log.epoch, body["epoch"])
+        self.assertEqual(0, body["version"])
+        self.assertEqual(self.revision_id, body["revision_id"])
+
+    def test_every_mutation_is_numbered_consecutively(self):
+        versions = []
+        body, _ = self._post_cue("1")
+        versions.append(body["version"])
+        with self._app.get_db().sessionmaker() as session:
+            cue_id = session.scalars(select(Cue.id)).first()
+        body, _ = self._call(
+            "PATCH",
+            "/api/v1/show/cues",
+            {
+                "cueId": cue_id,
+                "cueType": self.cue_type_id,
+                "lineId": self.line_id,
+                "ident": "2",
+            },
+        )
+        versions.append(body["version"])
+        body, _ = self._call(
+            "DELETE",
+            f"/api/v1/show/cues?cueId={body['cue_id']}&lineId={self.line_id}",
+        )
+        versions.append(body["version"])
+        body, _ = self._post_group()
+        versions.append(body["version"])
+        group_id = body["id"]
+        with self._app.get_db().sessionmaker() as session:
+            member_id = (
+                session.scalars(
+                    select(CueAssociation).where(CueAssociation.group_id == group_id)
+                )
+                .first()
+                .cue_id
+            )
+        body, _ = self._call(
+            "PATCH",
+            "/api/v1/show/cues/groups",
+            {
+                "groupId": group_id,
+                "lineId": self.line_id,
+                "cues": [{"id": member_id, "ident": "G2", "sortOrder": 0}],
+            },
+        )
+        versions.append(body["version"])
+        body, _ = self._call(
+            "DELETE",
+            f"/api/v1/show/cues/groups?groupId={body['group_id']}"
+            f"&lineId={self.line_id}",
+        )
+        versions.append(body["version"])
+
+        self.assertEqual([1, 2, 3, 4, 5, 6], versions)
+        self.assertEqual("cues", body["channel"])
+        self.assertEqual(self._app.event_log.epoch, body["epoch"])
+        snapshot = self._get()
+        self.assertEqual(6, snapshot["version"])
+        self.assertEqual(6, len(self._app.event_log.since("cues", 0)))
+
+    def test_broadcast_event_matches_response_and_scope(self):
+        body, events = self._post_cue()
+        self.assertEqual(1, len(events))
+        event = events[0]
+        self.assertEqual(
+            ("NOOP", "LOAD_CUES", {}), (event.op, event.action, event.data)
+        )
+        self.assertEqual(str(self.revision_id), event.scope)
+        self.assertEqual(
+            (body["channel"], body["epoch"], body["version"]),
+            (event.channel, event.epoch, event.version),
+        )
+
+    def test_failed_mutation_does_not_consume_a_version(self):
+        response = self.fetch(
+            "/api/v1/show/cues",
+            method="POST",
+            body=tornado.escape.json_encode({"cueType": self.cue_type_id}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertNotEqual(200, response.code)
+        self.assertEqual(0, self._get()["version"])

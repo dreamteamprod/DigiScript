@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import log from 'loglevel';
 import { flushPromises, mount } from '@vue/test-utils';
@@ -6,6 +7,13 @@ import CueCard from './CueCard.vue';
 import ScriptLineCueEditor from './ScriptLineCueEditor.vue';
 import { passthrough } from '@/components/show/config/script/testStubs';
 import { useScriptStore } from '@/stores/script';
+import {
+  GAP_WAIT_MS,
+  REPLAY_TIMEOUT_MS,
+  getEventChannel,
+  resetEventChannels,
+  setEventChannelSender,
+} from '@/js/eventChannel';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
@@ -936,6 +944,101 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     useScriptStore().cues = { '1': [] };
     await flushPromises();
 
+    expect(w.emitted('target-gone')).toHaveLength(1);
+  });
+});
+
+describe('ScriptLineCueEditor while the cue snapshot is behind the cue events', () => {
+  const EPOCH = 'epoch-a';
+  const dialogue = () => line(1, LINE_TYPES.DIALOGUE, 1, 'Hello');
+  const editCard = { lineId: 1, kind: 'edit-cue', cueId: 5 } as const;
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    resetEventChannels();
+    confirmMock.mockReset();
+    localStorage.clear();
+    vi.useFakeTimers();
+    setEventChannelSender(() => true);
+  });
+
+  afterEach(() => {
+    setEventChannelSender(() => false);
+    vi.useRealTimers();
+  });
+
+  /** Mount a card on cue 5 with the cue channel adopted at version 1, as after a first load. */
+  async function mountOnCue5() {
+    const store = useScriptStore();
+    store.subscribeToCueEvents();
+    store.cues = { '1': [cueOn(5, 1, '14')] };
+    getEventChannel('cues').adoptSnapshot({ epoch: EPOCH, version: 1 }, '1');
+    const w = mountLine(dialogue(), { realCards: true, activeCard: editCard });
+    await nextTick();
+    return { w, store, channel: getEventChannel('cues') };
+  }
+
+  it('keeps the card while waiting, then follows the replacement once its event arrives', async () => {
+    const { w, store, channel } = await mountOnCue5();
+
+    // An unrelated reload lands after the fork was committed: cue 5 is gone, 6 is there, and the
+    // LOAD_CUES message naming the mapping has not arrived yet.
+    store.cues = { '1': [cueOn(6, 1, '14')] };
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, '1');
+    await nextTick();
+    expect(store.cueSyncState).toBe('waiting');
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.findComponent(CueCard).exists()).toBe(true);
+
+    // The message arrives (as the WS layer would ingest it, ahead of the reload).
+    channel.ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_cues: { '5': 6 }, replaced_groups: {} },
+      scope: '1',
+    });
+    await nextTick();
+
+    expect(store.cueSyncState).toBe('settled');
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
+  });
+
+  it('drops mappings from another revision', async () => {
+    const { store, channel } = await mountOnCue5();
+    channel.ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_cues: { '5': 6 } },
+      scope: '99',
+    });
+    expect(store.replacedCueIds).toEqual({});
+  });
+
+  it('closes the card, as before, once the missing event is given up on', async () => {
+    const { w, store, channel } = await mountOnCue5();
+
+    store.cues = { '1': [] };
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, '1');
+    await nextTick();
+    expect(w.emitted('target-gone')).toBeUndefined();
+
+    // Nothing ever fills the gap: the replay goes out and its reply never comes.
+    await vi.advanceTimersByTimeAsync(GAP_WAIT_MS);
+    expect(store.cueSyncState).toBe('waiting');
+    expect(w.emitted('target-gone')).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(REPLAY_TIMEOUT_MS);
+
+    expect(store.cueSyncState).toBe('unknown');
+    expect(w.emitted('target-gone')).toHaveLength(1);
+  });
+
+  it('closes at once for a cue deleted while nothing is missing', async () => {
+    const { w, store } = await mountOnCue5();
+    store.cues = { '1': [] };
+    await nextTick();
     expect(w.emitted('target-gone')).toHaveLength(1);
   });
 });
