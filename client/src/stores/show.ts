@@ -28,6 +28,8 @@ export const useShowStore = defineStore('show', {
     actList: [] as Act[],
     sceneList: [] as Scene[],
     cueTypes: [] as CueType[],
+    /** Whether the cue types have been fetched at least once (none is still "loaded"). */
+    cueTypesLoaded: false,
     sessions: [] as ShowSession[],
     currentSession: null as ShowSession | null,
     currentInterval: null as Interval | null,
@@ -505,8 +507,13 @@ export const useShowStore = defineStore('show', {
           return false;
         }
         const data = await response.json();
+        if (!Array.isArray(data?.cue_types)) {
+          log.error('Unable to get cue types: unexpected response');
+          return false;
+        }
         const before = this.cueTypes.map((t) => t.id);
         this.cueTypes = data.cue_types;
+        this.cueTypesLoaded = true;
         // Deleting a cue type deletes its cues too, and the server only announces the type
         // change, so cues that were loaded for it have to be fetched again.
         const kept = new Set(this.cueTypes.map((t) => t.id));

@@ -198,6 +198,7 @@ async function loadEverything(): Promise<void> {
   scriptStore.clearCueReplacements();
   let cuesLoaded = true;
   let maxPageLoaded = true;
+  let typesLoaded = true;
   try {
     await Promise.all([
       userStore.getCurrentUser().then(() => {
@@ -212,7 +213,9 @@ async function loadEverything(): Promise<void> {
       showStore.getSceneList(),
       showStore.getCharacterList(),
       showStore.getCharacterGroupList(),
-      showStore.getCueTypes(),
+      showStore.getCueTypes().then((ok) => {
+        typesLoaded = ok;
+      }),
       showStore.getShowSessionData(),
       scriptStore.loadCues().then((ok) => {
         cuesLoaded = ok;
@@ -224,8 +227,11 @@ async function loadEverything(): Promise<void> {
         currentMaxPage.value = scriptStore.maxPage;
       }),
     ]);
-    // Showing "no cues" for cues that simply did not arrive would be a lie.
-    if (!cuesLoaded || !maxPageLoaded) throw new Error('cues or page count not loaded');
+    // Showing "no cues" (or "add your cue types first") for things that simply did not
+    // arrive would be a lie.
+    if (!cuesLoaded || !maxPageLoaded || !typesLoaded) {
+      throw new Error('cues, cue types or page count not loaded');
+    }
 
     const storedPage = readStoredPage();
     currentEditPage.value = clampPage(storedPage == null ? 1 : Number.parseInt(storedPage, 10));

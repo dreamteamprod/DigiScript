@@ -343,6 +343,23 @@ describe('CueTypeImportDialog', () => {
       expect(w.findAll('button').map((b) => b.text().trim())).toEqual(['Close']);
     });
 
+    it.each([
+      ['no list', {}],
+      ['no body', null],
+      ['a list that is not an array', { cue_type_groups: 'x' }],
+    ])(
+      'treats an answer with %s as the list not loading, not as an endless spinner',
+      async (_what, body) => {
+        vi.spyOn(useShowStore(), 'getImportableCueTypes').mockResolvedValue(body);
+        const w = mountDialog();
+        await flushPromises();
+
+        expect(w.find('[role="alert"]').text()).toBe('Unable to load cue types from other shows.');
+        expect(w.find('b-spinner-stub').exists()).toBe(false);
+        expect(buttonByText(w, 'Try Again')).toBeDefined();
+      }
+    );
+
     it('says the list could not be loaded, and Try Again loads it', async () => {
       const get = vi
         .spyOn(useShowStore(), 'getImportableCueTypes')

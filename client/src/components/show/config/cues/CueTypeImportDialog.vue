@@ -151,7 +151,9 @@ function toggle(id: number): void {
 async function load(): Promise<void> {
   phase.value = 'loading';
   try {
-    const data = (await showStore.getImportableCueTypes()) as { cue_type_groups: ShowGroup[] };
+    const data = (await showStore.getImportableCueTypes()) as { cue_type_groups?: ShowGroup[] };
+    // An answer without the list is a failure to load, not an empty list.
+    if (!Array.isArray(data?.cue_type_groups)) throw new Error('unexpected response');
     groups.value = data.cue_type_groups;
   } catch (err) {
     log.error('Error loading importable cue types:', err);

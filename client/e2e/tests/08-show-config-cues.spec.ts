@@ -89,7 +89,7 @@ test('a suggested cue type opens the new type panel, pre-filled, on the Cue Type
 test('creates the suggested cue type LX', async () => {
   await saveType().click();
   await expect(typePanel('New Cue Type')).toHaveCount(0);
-  await expect(page.locator('td:has-text("LX")').first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'LX', exact: true }).first()).toBeVisible();
 });
 
 // ── Cue Types ──────────────────────────────────────────────────────────────
@@ -162,6 +162,10 @@ test('imports cue types chosen from other shows', async () => {
   }
   await expect(page.getByRole('cell', { name: 'PYRO', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: 'SM', exact: true })).toBeVisible();
+  // The two that were unticked, and LX (already here), were not added.
+  await expect(page.getByRole('cell', { name: 'SND', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('cell', { name: 'SMOKE', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('cell', { name: 'LX', exact: true })).toHaveCount(1);
 });
 
 test('the imported cue types can be deleted again', async () => {
@@ -199,7 +203,7 @@ test('creates a cue type SQ', async () => {
   await panel.getByLabel(/Prefix/).fill('SQ');
   await saveType().click();
   await expect(panel).toHaveCount(0);
-  await expect(page.locator('td:has-text("SQ")').first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'SQ', exact: true }).first()).toBeVisible();
   await docShot(page, 'config_show/cue_types');
 });
 
@@ -217,7 +221,7 @@ test('edits a cue type in the side panel', async () => {
   await docShot(page, 'config_show/cue_type_edit');
   await saveType().click();
   await expect(panel).toHaveCount(0);
-  await expect(page.locator('td:has-text("SFX")').first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'SFX', exact: true }).first()).toBeVisible();
 });
 
 test('Cancel closes the panel without saving', async () => {
@@ -226,8 +230,8 @@ test('Cancel closes the panel without saving', async () => {
   await panel.getByLabel(/Prefix/).fill('NOPE');
   await panel.getByRole('button', { name: 'Cancel' }).click();
   await expect(panel).toHaveCount(0);
-  await expect(page.locator('td:has-text("NOPE")')).toHaveCount(0);
-  await expect(page.locator('td:has-text("SFX")').first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'NOPE', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('cell', { name: 'SFX', exact: true }).first()).toBeVisible();
 });
 
 test('deleting a cue type shows its cue count and needs the tick box', async () => {
@@ -245,7 +249,9 @@ test('deleting a cue type shows its cue count and needs the tick box', async () 
   await expect(remove).toBeEnabled();
   await remove.click();
   await waitForModalClosed(page);
-  await expect(page.locator('td:has-text("SFX")')).toHaveCount(0, { timeout: 5_000 });
+  await expect(page.getByRole('cell', { name: 'SFX', exact: true })).toHaveCount(0, {
+    timeout: 5_000,
+  });
 });
 
 // ── Script Cues ───────────────────────────────────────────────────────────
@@ -284,6 +290,14 @@ test('Go to Page submits and navigates to the requested page', async () => {
   // If the fix is working, clicking OK closes the modal; previously Vuelidate prevented this
   await waitForModalClosed(page);
   await expect(page.getByText('Current Page: 1')).toBeVisible();
+});
+
+test('leaves LX as the only cue type, which the later specs rely on', async () => {
+  await page.click('.nav-link:has-text("Cue Types")');
+  const rows = page.locator('.tab-pane.active tbody tr');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('LX');
+  await page.click('.nav-link:has-text("Script Cues")');
 });
 
 // ── Cue Counts ────────────────────────────────────────────────────────────

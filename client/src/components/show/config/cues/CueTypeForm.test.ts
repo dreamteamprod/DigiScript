@@ -192,6 +192,20 @@ describe('CueTypeForm', () => {
       expect(saveButton(w).attributes('disabled')).toBeUndefined();
     });
 
+    it('does not blame the connection, as a refusal from the server fails the same way', async () => {
+      vi.spyOn(useShowStore(), 'addCueType').mockResolvedValue(false);
+      const w = mountForm();
+      await prefixInput(w).setValue('FX');
+      await swatch(w, 'Red').trigger('click');
+
+      await w.find('form').trigger('submit');
+      await flushPromises();
+
+      expect(w.find('[role="alert"]').text()).toBe(
+        'The cue type could not be saved. Nothing was changed.'
+      );
+    });
+
     it('clears the error and tries again when saved again', async () => {
       const add = vi
         .spyOn(useShowStore(), 'addCueType')

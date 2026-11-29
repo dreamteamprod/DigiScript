@@ -24,7 +24,7 @@
           ref="newButton"
           variant="success"
           :disabled="isLiveSession"
-          @click="startNew(null)"
+          @click="startNew(null, $event.currentTarget as HTMLElement)"
         >
           New Cue Type
         </BButton>
@@ -43,6 +43,10 @@
           @edit="startEdit"
           @delete="startDelete"
         />
+        <div v-else-if="typesFailed" class="empty-panel">
+          <output class="d-block">The cue types could not be loaded.</output>
+          <BButton class="mt-2" variant="outline-light" @click="loadTypes">Try Again</BButton>
+        </div>
         <div v-else class="empty-panel">
           <h5>No cue types yet</h5>
           <template v-if="canEditShow">
@@ -50,7 +54,12 @@
               Add the kinds of cue this show uses, or copy them from another show.
             </p>
             <div class="empty-actions">
-              <BButton variant="success" :disabled="isLiveSession" @click="startNew(null)">
+              <BButton
+                ref="emptyNewButton"
+                variant="success"
+                :disabled="isLiveSession"
+                @click="startNew(null, $event.currentTarget as HTMLElement)"
+              >
                 New Cue Type
               </BButton>
               <BButton variant="outline-info" :disabled="isLiveSession" @click="openImport">
@@ -114,6 +123,7 @@ const deleting = ref<CueType | null>(null);
 const deleteOpen = ref(false);
 const importOpen = ref(false);
 const newButton = ref<{ $el?: HTMLElement } | null>(null);
+const emptyNewButton = ref<{ $el?: HTMLElement } | null>(null);
 // Where focus goes back to when the panel closes, and when the delete dialog does. They are kept
 // apart so that opening one while the other is open does not lose the first one's place.
 let opener: HTMLElement | null = null;
@@ -169,13 +179,23 @@ function openImport(): void {
   importOpen.value = true;
 }
 
+/**
+ * Give the focus back to where it came from. That control may be gone by now (a deleted row, the
+ * empty state once a first type exists), and the focus must not fall to the page, so then it
+ * goes to the New Cue Type button, wherever that is now.
+ */
+function restoreFocus(target: HTMLElement | null): void {
+  void nextTick(() => {
+    const fallback = newButton.value?.$el ?? emptyNewButton.value?.$el ?? null;
+    (target?.isConnected ? target : fallback)?.focus();
+  });
+}
+
 function closePanel(): void {
   panel.value = null;
   const target = opener;
   opener = null;
-  void nextTick(() => {
-    if (target?.isConnected) target.focus();
-  });
+  restoreFocus(target);
 }
 
 // Someone else deleting the type being edited, or about to be deleted, closes the panel or dialog.
@@ -193,9 +213,7 @@ watch(deleteOpen, (open) => {
   if (open) return;
   const target = deleteOpener;
   deleteOpener = null;
-  void nextTick(() => {
-    if (target?.isConnected) target.focus();
-  });
+  restoreFocus(target);
 });
 
 // Loading from the start when the cues are not there yet, so the first render is not mistaken
@@ -213,8 +231,26 @@ async function loadCounts(): Promise<void> {
   }
 }
 
+// The same for the cue types themselves: not arriving is not the same as there being none.
+const loadingTypes = ref(!showStore.cueTypesLoaded);
+const typesFailed = computed(
+  () => !hasTypes.value && !showStore.cueTypesLoaded && !loadingTypes.value
+);
+
+async function loadTypes(): Promise<void> {
+  loadingTypes.value = true;
+  try {
+    await showStore.getCueTypes();
+  } finally {
+    loadingTypes.value = false;
+  }
+}
+
 onMounted(async () => {
-  if (!scriptStore.cuesLoaded) await loadCounts();
+  await Promise.all([
+    scriptStore.cuesLoaded ? undefined : loadCounts(),
+    showStore.cueTypesLoaded ? undefined : loadTypes(),
+  ]);
 });
 
 defineExpose({ startNew: (prefill: SuggestedCueType | null) => startNew(prefill), openImport });

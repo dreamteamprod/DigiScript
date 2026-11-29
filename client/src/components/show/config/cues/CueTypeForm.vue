@@ -235,7 +235,7 @@ async function save(): Promise<void> {
     submitting.value = false;
   }
   if (ok) emit('done');
-  else error.value = 'The cue type could not be saved. Check your connection and try again.';
+  else error.value = 'The cue type could not be saved. Nothing was changed.';
 }
 
 onMounted(async () => {

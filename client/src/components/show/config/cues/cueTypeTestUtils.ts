@@ -80,7 +80,7 @@ export const TableStub = defineComponent({
     const rows = this.items.map((item) =>
       h(
         'tr',
-        { class: this.tbodyTrClass(item) },
+        { key: String(item.id), class: this.tbodyTrClass(item) },
         this.fields.map((f) =>
           h('td', this.$slots[`cell(${f.key})`]?.({ item }) ?? String(item[f.key] ?? ''))
         )
@@ -110,7 +110,9 @@ export function signIn(options: { admin?: boolean; showMask?: number } = {}): vo
 }
 
 export function setCueTypes(types: CueType[]): void {
-  useShowStore().cueTypes = types;
+  const store = useShowStore();
+  store.cueTypes = types;
+  store.cueTypesLoaded = true;
 }
 
 export function setLive(live: boolean): void {

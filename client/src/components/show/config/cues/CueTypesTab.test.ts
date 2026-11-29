@@ -362,6 +362,110 @@ describe('CueTypesTab', () => {
     });
   });
 
+  describe('where the focus goes', () => {
+    it('lands on New Cue Type after a row is deleted, as the row and its button are gone', async () => {
+      const showStore = useShowStore();
+      vi.spyOn(showStore, 'deleteCueType').mockImplementation(async () => {
+        setCueTypes([SND]);
+        return true;
+      });
+      const w = mountTab();
+      const remove = rowButton(w, 'Delete LX');
+      remove.element.focus();
+      await remove.trigger('click');
+      await dialog(w, 'Delete Cue Type').find('input[type="checkbox"]').setValue(true);
+
+      await buttonByText(dialog(w, 'Delete Cue Type') as never, 'Delete LX and Its Cues')!.trigger(
+        'click'
+      );
+      await flushPromises();
+
+      expect(remove.element.isConnected).toBe(false);
+      expect(document.activeElement).toBe(buttonByText(w, 'New Cue Type')!.element);
+    });
+
+    it('lands on the New Cue Type button after the first type is saved from the empty state', async () => {
+      setCueTypes([]);
+      const showStore = useShowStore();
+      vi.spyOn(showStore, 'addCueType').mockImplementation(async () => {
+        setCueTypes([LX]);
+        return true;
+      });
+      const w = mountTab();
+      const first = buttonByText(w, 'New Cue Type')!;
+      first.element.focus();
+      await first.trigger('click');
+      await panel(w).find('input.prefix-input').setValue('LX');
+      await panel(w).find('button.swatch').trigger('click');
+
+      await panel(w).find('form').trigger('submit');
+      await flushPromises();
+
+      expect(first.element.isConnected).toBe(false);
+      expect(document.activeElement).toBe(buttonByText(w, 'New Cue Type')!.element);
+    });
+
+    it('lands on New Cue Type when the panel opened from outside (a suggestion) is cancelled', async () => {
+      setCueTypes([]);
+      const w = mountTab();
+      (w.vm as unknown as { startNew: (p: null) => void }).startNew(null);
+      await flushPromises();
+
+      await buttonByText(panel(w) as never, 'Cancel')!.trigger('click');
+      await flushPromises();
+
+      expect(document.activeElement).toBe(buttonByText(w, 'New Cue Type')!.element);
+    });
+  });
+
+  describe('when the cue types did not load', () => {
+    beforeEach(() => {
+      setCueTypes([]);
+      useShowStore().cueTypesLoaded = false;
+    });
+
+    it('says so, with Try Again, rather than that there are no cue types', async () => {
+      const get = vi.spyOn(useShowStore(), 'getCueTypes').mockResolvedValue(false);
+      const w = mountTab();
+      await flushPromises();
+
+      expect(w.text()).toContain('The cue types could not be loaded.');
+      expect(w.text()).not.toContain('No cue types yet');
+      expect(buttonByText(w, 'New Cue Type')).toBeUndefined();
+
+      get.mockImplementation(async () => {
+        setCueTypes([LX]);
+        return true;
+      });
+      await buttonByText(w, 'Try Again')!.trigger('click');
+      await flushPromises();
+
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(w.text()).not.toContain('could not be loaded.');
+      expect(rows(w)).toHaveLength(1);
+    });
+
+    it('does not say so while they are loading, nor on the first render', async () => {
+      vi.spyOn(useShowStore(), 'getCueTypes').mockReturnValue(new Promise(() => {}));
+      const w = mountTab();
+      expect(w.text()).not.toContain('could not be loaded.');
+
+      await flushPromises();
+      expect(w.text()).not.toContain('could not be loaded.');
+    });
+
+    it('shows the empty state once they have loaded and there are none', async () => {
+      vi.spyOn(useShowStore(), 'getCueTypes').mockImplementation(async () => {
+        setCueTypes([]);
+        return true;
+      });
+      const w = mountTab();
+      await flushPromises();
+
+      expect(w.text()).toContain('No cue types yet');
+    });
+  });
+
   describe('deleting', () => {
     it('opens the dialog for the type, with its cue count for the current revision', async () => {
       const w = mountTab();

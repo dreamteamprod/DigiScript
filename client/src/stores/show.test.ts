@@ -137,6 +137,34 @@ describe('show store cue types', () => {
       expect(await store.getCueTypes()).toBe(false);
     });
 
+    it('notes that the cue types have arrived, even when there are none', async () => {
+      const store = useShowStore();
+      expect(store.cueTypesLoaded).toBe(false);
+      fetchMock.mockResolvedValueOnce(bad());
+      await store.getCueTypes();
+      expect(store.cueTypesLoaded).toBe(false);
+
+      fetchMock.mockResolvedValueOnce(ok({ cue_types: [] }));
+      await store.getCueTypes();
+
+      expect(store.cueTypesLoaded).toBe(true);
+    });
+
+    it.each([
+      ['no list', {}],
+      ['a list that is not an array', { cue_types: 'LX' }],
+      ['no body', null],
+    ])('treats a reply with %s as a failure and keeps what it had', async (_what, body) => {
+      const store = useShowStore();
+      store.cueTypes = [cueType(1, 'LX')];
+      fetchMock.mockResolvedValueOnce(ok(body));
+
+      expect(await store.getCueTypes()).toBe(false);
+
+      expect(store.cueTypes).toEqual([cueType(1, 'LX')]);
+      expect(store.cueTypesLoaded).toBe(false);
+    });
+
     it('keeps the cue types it had when it fails', async () => {
       const store = useShowStore();
       store.cueTypes = [cueType(1, 'LX')];
