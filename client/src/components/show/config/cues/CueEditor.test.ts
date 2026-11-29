@@ -592,6 +592,49 @@ describe('CueEditor', () => {
       expect(toolbar(w).props('currentPage')).toBe(1);
     });
 
+    it('also leaves a filter for another type alone when the page will not load and none was asked for', async () => {
+      const { loadPage } = setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+      loadPage.mockResolvedValue(false);
+      toastSuccess.mockClear();
+
+      await showCue(w);
+      await flushPromises();
+
+      expect(toolbar(w).props('filterTypeId')).toBe(2);
+      expect(toastSuccess).not.toHaveBeenCalled();
+    });
+
+    it('says so, rather than jumping, while the script is still loading', async () => {
+      const { scriptStore } = setup();
+      vi.spyOn(scriptStore, 'getMaxPage').mockReturnValue(new Promise(() => {}));
+      const w = await mountEditor();
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toastError).toHaveBeenCalledWith(
+        'The script is not ready yet. Try again in a moment.'
+      );
+      expect(toastSuccess).not.toHaveBeenCalled();
+    });
+
+    it('says so, rather than jumping, when the script could not be loaded', async () => {
+      const { scriptStore } = setup();
+      vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(false);
+      const w = await mountEditor();
+      expect(w.find('[role="alert"]').exists()).toBe(true);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toastError).toHaveBeenCalledWith(
+        'The script is not ready yet. Try again in a moment.'
+      );
+      expect(toastSuccess).not.toHaveBeenCalled();
+    });
+
     it('says so, and stays where it was, for a cue on no page', async () => {
       setup();
       const w = await mountEditor();

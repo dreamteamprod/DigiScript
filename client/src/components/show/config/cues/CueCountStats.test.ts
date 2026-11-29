@@ -401,6 +401,50 @@ describe('CueCountStats', () => {
       expect(systemStore.getShowDetails).not.toHaveBeenCalled();
     });
 
+    it('hands the setup on to the load that replaces a full one, so a failed setup is reported', async () => {
+      const { showStore, scriptStore } = setup();
+      const resolvers: ((ok: boolean) => void)[] = [];
+      vi.spyOn(showStore, 'getActList').mockImplementation(
+        () => new Promise<boolean>((resolve) => resolvers.push(resolve))
+      );
+      const w = mountCounts();
+      await flushPromises();
+      expect(resolvers).toHaveLength(1);
+
+      // The tab was ready once; a full load starts again (re-shown) and a cue change replaces it.
+      // Make the first load finish so the table is ready, then start a second full one.
+      resolvers[0](true);
+      await flushPromises();
+      expect(w.find('table').exists()).toBe(true);
+
+      await w.setProps({ active: false });
+      await w.setProps({ active: true });
+      await flushPromises();
+      expect(resolvers).toHaveLength(2);
+      scriptStore.cues = { ...CUES };
+      await flushPromises();
+      // The replacing, counts-only load still asked for the acts, as the full one had not finished.
+      expect(resolvers).toHaveLength(3);
+
+      resolvers[2](false);
+      await flushPromises();
+
+      expect(w.find('[role="alert"]').exists()).toBe(true);
+    });
+
+    it('turns a ready table into the failed state when a refresh after a cue change fails', async () => {
+      const { scriptStore } = setup();
+      const w = await mountLoaded();
+      expect(w.find('table').exists()).toBe(true);
+
+      fetchMock.mockImplementation(async () => ({ ok: false, json: async () => ({}) }) as Response);
+      scriptStore.cues = { ...CUES };
+      await flushPromises();
+
+      expect(w.find('[role="alert"]').text()).toBe('Unable to load cue counts.');
+      expect(w.find('table').exists()).toBe(false);
+    });
+
     it('does not fetch when the cues change while it is not showing', async () => {
       const { scriptStore } = setup();
       const w = await mountLoaded(false);
@@ -536,6 +580,15 @@ describe('CueCountStats', () => {
           expect(w.find('table').exists()).toBe(false);
         }
       );
+
+      it('says so when the cue types cannot be reached, rather than that there are none', async () => {
+        const { showStore } = setup({ types: false });
+        vi.spyOn(showStore, 'getCueTypes').mockRejectedValue(new Error('offline'));
+        const w = await mountLoaded();
+
+        expect(w.find('[role="alert"]').exists()).toBe(true);
+        expect(w.text()).not.toContain('No cue types yet');
+      });
 
       it('says so when the cue types cannot be loaded, rather than that there are none', async () => {
         const { showStore } = setup({ types: false });

@@ -7,7 +7,7 @@
 
     <div v-else-if="phase === 'failed'" class="counts-panel counts-failed">
       <div class="counts-error" role="alert">Unable to load cue counts.</div>
-      <button type="button" class="btn btn-outline-light" @click="load">Try Again</button>
+      <button type="button" class="btn btn-outline-light" @click="load()">Try Again</button>
     </div>
 
     <div v-else-if="sortedScenes.length === 0" class="counts-panel counts-center counts-empty">
@@ -170,6 +170,9 @@ const selection = ref<{ typeId: number; sceneId: number } | null>(null);
 // ── Loading ─────────────────────────────────────────────────────────────────
 
 let latest = 0;
+// Whether what the table is built from (the show, acts, scenes and cue types) still has to be
+// loaded. A load that is replaced by a newer one hands this on, so that its failure is not lost.
+let setupNeeded = true;
 
 async function fetchCounts(): Promise<CueCounts | null> {
   try {
@@ -211,6 +214,8 @@ async function loadSetup(): Promise<boolean> {
  * the cues while it is showing only needs the counts again.
  */
 async function load(full = true): Promise<void> {
+  if (full) setupNeeded = true;
+  const withSetup = setupNeeded;
   latest += 1;
   const mine = latest;
   // A refresh keeps the table on screen, so that it does not flash.
@@ -220,7 +225,7 @@ async function load(full = true): Promise<void> {
     const [fetched, cuesOk, setupOk] = await Promise.all([
       fetchCounts(),
       ensureCues(),
-      full ? loadSetup() : true,
+      withSetup ? loadSetup() : true,
     ]);
     // Anything that did not arrive is a failure to say so: a missing order or missing cue types
     // would otherwise be shown as "needs an order" or "no cue types", sending someone to fix
@@ -235,6 +240,7 @@ async function load(full = true): Promise<void> {
     phase.value = 'failed';
     return;
   }
+  if (withSetup) setupNeeded = false;
   counts.value = loaded;
   phase.value = 'ready';
 }

@@ -462,6 +462,11 @@ async function onJump(match: FindMatch, options: { setFilter?: boolean } = {}): 
     toast.error('That cue is not on a page that can be shown.');
     return;
   }
+  // Find is only offered once the script has loaded; the Cue Counts tab can ask at any time.
+  if (!loaded.value) {
+    toast.error('The script is not ready yet. Try again in a moment.');
+    return;
+  }
   if (!(await leaveCard())) return;
   changingPage.value = true;
   try {
@@ -472,7 +477,8 @@ async function onJump(match: FindMatch, options: { setFilter?: boolean } = {}): 
   } finally {
     changingPage.value = false;
   }
-  // Only once the page is there, so that a jump that fails changes nothing.
+  // Only once the page is there, so that a jump that fails leaves the filter and the page as
+  // they were (a card that was discarded to make the jump stays discarded).
   if (options.setFilter) {
     filterTypeId.value = match.cue_type.id;
   } else if (filterTypeId.value != null && filterTypeId.value !== match.cue_type.id) {
