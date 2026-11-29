@@ -481,7 +481,7 @@ describe('CueEditor', () => {
         }
       ).showCue(match, options);
 
-    it('opens the cue\u2019s page and marks its line, like Find', async () => {
+    it('opens the cue’s page and marks its line, like Find', async () => {
       const { loadPage } = setup();
       const w = await mountEditor();
       loadPage.mockClear();
@@ -494,7 +494,7 @@ describe('CueEditor', () => {
       expect(toastSuccess).toHaveBeenCalledWith('Jumped to LX 14 on page 2');
     });
 
-    it('filters the script to the cue\u2019s type when asked, whatever the filter was', async () => {
+    it('filters the script to the cue’s type when asked, whatever the filter was', async () => {
       setup();
       localStorage.setItem('cueEditFilter', '2');
       const w = await mountEditor();
@@ -538,6 +538,58 @@ describe('CueEditor', () => {
       await flushPromises();
 
       expect(toolbar(w).props('filterTypeId')).toBeNull();
+    });
+
+    it('asks before leaving a changed group card, and changes nothing if declined', async () => {
+      const { loadPage } = setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+      firstLine(w).vm.$emit('open', { lineId: 1, kind: 'add' }, null);
+      await flushPromises();
+      firstLine(w).vm.$emit('dirty', true);
+      await flushPromises();
+      loadPage.mockClear();
+      confirmMock.mockResolvedValue(false);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(confirmMock).toHaveBeenCalledTimes(1);
+      expect(loadPage).not.toHaveBeenCalled();
+      expect(toolbar(w).props('currentPage')).toBe(1);
+      expect(toolbar(w).props('filterTypeId')).toBe(2);
+      expect(firstLine(w).props('activeCard')).not.toBeNull();
+    });
+
+    it('closes a changed group card and carries on when that is confirmed', async () => {
+      setup();
+      const w = await mountEditor();
+      firstLine(w).vm.$emit('open', { lineId: 1, kind: 'add' }, null);
+      await flushPromises();
+      firstLine(w).vm.$emit('dirty', true);
+      await flushPromises();
+      confirmMock.mockResolvedValue(true);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toolbar(w).props('currentPage')).toBe(2);
+      expect(toolbar(w).props('filterTypeId')).toBe(1);
+      expect(firstLine(w).props('activeCard')).toBeNull();
+    });
+
+    it('leaves the filter and the page alone, and says so, when the page will not load', async () => {
+      const { loadPage } = setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+      loadPage.mockResolvedValue(false);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toastError).toHaveBeenCalledWith('Could not load page 2.');
+      expect(toolbar(w).props('filterTypeId')).toBe(2);
+      expect(toolbar(w).props('currentPage')).toBe(1);
     });
 
     it('says so, and stays where it was, for a cue on no page', async () => {

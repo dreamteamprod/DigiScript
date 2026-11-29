@@ -144,7 +144,7 @@ describe('cuesInCell', () => {
 });
 
 describe('countFor', () => {
-  const counts: CueCounts = { '1': { '1': { '1': 12, '2': 14 } }, '2': { '': { '4': 3 } } };
+  const counts: CueCounts = { '1': { '1': { '1': 12, '2': 14 } }, '2': { null: { '4': 3 } } };
 
   it('reads a cell, and treats one the server left out as none', () => {
     expect(countFor(counts, 1, 1, 2)).toBe(14);
@@ -166,7 +166,7 @@ function statsFor(cuesByLine: Record<string, Cue[]>, positions: Record<string, L
     if (!position) continue;
     for (const c of cues) {
       const byAct = (counts[c.cue_type_id!] ??= {});
-      const byScene = (byAct[position.act_id ?? ''] ??= {});
+      const byScene = (byAct[position.act_id ?? 'null'] ??= {});
       byScene[position.scene_id!] = (byScene[position.scene_id!] ?? 0) + 1;
     }
   }

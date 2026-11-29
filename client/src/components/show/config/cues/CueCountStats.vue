@@ -195,27 +195,47 @@ async function ensureCues(): Promise<boolean> {
   return scriptStore.cuesLoaded ? true : await scriptStore.loadCues();
 }
 
-async function load(): Promise<void> {
-  latest += 1;
-  const mine = latest;
-  // A refresh keeps the table on screen, so that it does not flash.
-  if (phase.value !== 'ready') phase.value = 'loading';
-  const [fetched, cuesOk] = await Promise.all([
-    fetchCounts(),
-    ensureCues(),
-    // The order of acts and scenes, and which cue types there are.
+/** The order of acts and scenes, and which cue types there are, as they are now. */
+async function loadSetup(): Promise<boolean> {
+  const answers = await Promise.all([
     systemStore.getShowDetails(),
     showStore.getActList(),
     showStore.getSceneList(),
     showStore.getCueTypes(),
   ]);
+  return answers.every(Boolean);
+}
+
+/**
+ * Load the counts. Showing the tab loads everything the table is built from (`full`); a change to
+ * the cues while it is showing only needs the counts again.
+ */
+async function load(full = true): Promise<void> {
+  latest += 1;
+  const mine = latest;
+  // A refresh keeps the table on screen, so that it does not flash.
+  if (phase.value !== 'ready') phase.value = 'loading';
+  let loaded: CueCounts | null = null;
+  try {
+    const [fetched, cuesOk, setupOk] = await Promise.all([
+      fetchCounts(),
+      ensureCues(),
+      full ? loadSetup() : true,
+    ]);
+    // Anything that did not arrive is a failure to say so: a missing order or missing cue types
+    // would otherwise be shown as "needs an order" or "no cue types", sending someone to fix
+    // data that is there.
+    if (cuesOk && setupOk) loaded = fetched;
+  } catch (error) {
+    log.error('Unable to load cue counts', error);
+  }
   // Something newer has started since: that one reports.
   if (mine !== latest) return;
-  if (fetched === null || !cuesOk) {
+  if (loaded === null) {
     phase.value = 'failed';
     return;
   }
-  counts.value = fetched;
+  counts.value = loaded;
   phase.value = 'ready';
 }
 
@@ -232,13 +252,13 @@ watch(
 watch(
   () => scriptStore.cues,
   () => {
-    if (props.active && phase.value === 'ready') void load();
+    if (props.active && phase.value === 'ready') void load(false);
   }
 );
 watch(
   () => showStore.cueTypes.map((t) => t.id).join(','),
   () => {
-    if (props.active && phase.value === 'ready') void load();
+    if (props.active && phase.value === 'ready') void load(false);
   }
 );
 
@@ -292,10 +312,11 @@ const selected = computed(() => {
   const n = countAt(type.id, scene);
   if (n === 0) return null;
   const act = sortedActs.value.find((a) => a.id === scene.act);
+  const actPrefix = act ? `${act.name} · ` : '';
   return {
     type,
     scene,
-    title: `${type.prefix} in ${act ? `${act.name} · ` : ''}${scene.name}: ${cuesText(n)}`,
+    title: `${type.prefix} in ${actPrefix}${scene.name}: ${cuesText(n)}`,
   };
 });
 

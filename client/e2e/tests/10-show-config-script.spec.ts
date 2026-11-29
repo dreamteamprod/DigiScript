@@ -7,6 +7,7 @@ import {
   UI_BASE,
   loginAsAdmin,
   waitForAppReady,
+  waitForToastsToClear,
   waitForModal,
   confirmModal,
   waitForModalClosed,
@@ -670,11 +671,14 @@ test('Cue Counts shows the cues just added, and lists them under the number', as
 });
 
 test('Show in Script opens the first cue with the script filtered to its type', async () => {
+  // Toasts from the Find steps are still up for a moment, and would answer for this jump.
+  await waitForToastsToClear(page);
   await drillIn().getByRole('button', { name: 'Show in Script' }).click();
   await expect(page.locator('.nav-tabs .nav-link.active')).toHaveText('Script Cues');
-  await expect(page.locator('.v-toast__text').filter({ hasText: /Jumped to LX/ })).toBeVisible({
-    timeout: 5_000,
-  });
+  // The first of the two cues, which is LX 002.
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: /^Jumped to LX 002 on page \d+$/ })
+  ).toBeVisible({ timeout: 5_000 });
   await expect(typeFilter().getByRole('button', { name: 'LX' })).toHaveAttribute(
     'aria-pressed',
     'true'
@@ -692,11 +696,12 @@ test('choosing a cue under a number opens its line, leaving the filter alone', a
   // The number chosen before is still chosen, with its cues listed, when the tab comes back.
   await expect(countsNumber()).toHaveAttribute('aria-pressed', 'true');
   await expect(drillIn().locator('.chip')).toHaveCount(2);
+  await waitForToastsToClear(page);
   await drillIn().locator('.chip').last().click();
   await expect(page.locator('.nav-tabs .nav-link.active')).toHaveText('Script Cues');
-  await expect(page.locator('.v-toast__text').filter({ hasText: /Jumped to LX 004/ })).toBeVisible({
-    timeout: 5_000,
-  });
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: /^Jumped to LX 004 on page \d+$/ })
+  ).toBeVisible({ timeout: 5_000 });
   await expect(typeFilter().getByRole('button', { name: 'All' })).toHaveAttribute(
     'aria-pressed',
     'true'

@@ -463,12 +463,6 @@ async function onJump(match: FindMatch, options: { setFilter?: boolean } = {}): 
     return;
   }
   if (!(await leaveCard())) return;
-  if (options.setFilter) {
-    filterTypeId.value = match.cue_type.id;
-  } else if (filterTypeId.value != null && filterTypeId.value !== match.cue_type.id) {
-    // A hidden type would hide the cue we are jumping to.
-    filterTypeId.value = null;
-  }
   changingPage.value = true;
   try {
     if (!(await goToPageInner(page))) {
@@ -477,6 +471,13 @@ async function onJump(match: FindMatch, options: { setFilter?: boolean } = {}): 
     }
   } finally {
     changingPage.value = false;
+  }
+  // Only once the page is there, so that a jump that fails changes nothing.
+  if (options.setFilter) {
+    filterTypeId.value = match.cue_type.id;
+  } else if (filterTypeId.value != null && filterTypeId.value !== match.cue_type.id) {
+    // A hidden type would hide the cue we are jumping to.
+    filterTypeId.value = null;
   }
   jumpLineId.value = match.location.line_id;
   await nextTick();

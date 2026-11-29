@@ -53,10 +53,10 @@ function chipsForLine(
 
 /**
  * The cues behind one cell of the counts table, in script order. Each group is one chip, so the
- * cues the chips stand for are exactly the cues the cell counts.
+ * cues the chips stand for are the cues the cell counts, provided every line has a position.
  *
- * A line without an entry in `linePositions` has an unknown place, so it is left out (and
- * is left out of the lines the counts can place either).
+ * A line without an entry in `linePositions` has an unknown place, so it is left out of the list
+ * even though the server still counts its cues.
  */
 export function cuesInCell(query: CellQuery): CountChip[] {
   const { cuesByLine, groups, linePositions, typeId, actId, sceneId } = query;
@@ -64,7 +64,7 @@ export function cuesInCell(query: CellQuery): CountChip[] {
   const lines: { lineId: number; position: LinePosition; chips: CountChip[] }[] = [];
   for (const [id, cues] of Object.entries(cuesByLine)) {
     const position = linePositions[id];
-    if (!position || position.act_id !== actId || position.scene_id !== sceneId) continue;
+    if (position?.act_id !== actId || position.scene_id !== sceneId) continue;
     const ofType = cues.filter((c) => c.cue_type_id === typeId);
     if (ofType.length === 0) continue;
     const lineId = Number(id);
@@ -89,7 +89,10 @@ export function cueCount(chips: readonly CountChip[]): number {
   return chips.reduce((total, chip) => total + chip.cues.length, 0);
 }
 
-/** `cue_counts` from `GET show/cues/stats`: cue type id, then act id, then scene id. */
+/**
+ * `cue_counts` from `GET show/cues/stats`: cue type id, then act id, then scene id. A line with
+ * no act is under `null` (the JSON key for Python's `None`).
+ */
 export type CueCounts = Record<string, Record<string, Record<string, number>>>;
 
 /** One cell of the counts table. The server leaves out a count of none. */
@@ -99,5 +102,5 @@ export function countFor(
   actId: number | null,
   sceneId: number
 ): number {
-  return counts[typeId]?.[actId ?? '']?.[sceneId] ?? 0;
+  return counts[typeId]?.[actId ?? 'null']?.[sceneId] ?? 0;
 }

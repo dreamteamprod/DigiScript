@@ -29,6 +29,7 @@
 <script setup lang="ts">
 import { ref, onMounted, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
+import { toast } from '@/js/toast';
 import { useShowStore } from '@/stores/show';
 import { useScriptStore } from '@/stores/script';
 import type { CountChip } from '@/js/cueCounts';
@@ -74,7 +75,10 @@ function goTo(target: 'acts' | 'types' | 'script'): void {
 async function showCountedCue(chip: CountChip, options: { setFilter: boolean }): Promise<void> {
   const cue = chip.cues[0];
   const type = showStore.cueTypeById(cue.cue_type_id);
-  if (!type) return;
+  if (!type) {
+    toast.error('That cue type no longer exists.');
+    return;
+  }
   const position = scriptStore.linePositions[String(chip.lineId)];
   const match: FindMatch = {
     cue: { id: cue.id, ident: cue.ident, cue_type_id: cue.cue_type_id },
@@ -89,7 +93,11 @@ async function showCountedCue(chip: CountChip, options: { setFilter: boolean }):
   // The script is shown first, so that anything it asks (such as discarding a card) is seen.
   activeTab.value = SCRIPT_CUES_TAB;
   await nextTick();
-  await editor.value?.showCue(match, options);
+  if (!editor.value) {
+    toast.error('The script could not be shown.');
+    return;
+  }
+  await editor.value.showCue(match, options);
 }
 
 onMounted(async () => {

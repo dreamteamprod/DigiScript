@@ -153,10 +153,10 @@ The **Cue Counts** tab shows how many cues of each type there are in each scene,
 
 ![](../images/config_show/cue_counts.png)
 
-Select a number to see the cues behind it. They are listed under the table in script order, with each cue group as one chip, so the chips always add up to the number you selected. Select the number again to put the list away.
+Select a number to see the cues behind it. They are listed under the table in script order, with each cue group as one chip, so the chips normally add up to the number you selected. Select the number again to put the list away.
 
 - **Show in Script** opens the Script Cues tab at the first of those cues, with the script filtered to that cue type. Choose **All** in the filter to see every type again.
-- Selecting a cue in the list opens the script at that cue's line, without changing the filter.
+- Selecting a cue in the list opens the script at that cue's line, without setting the filter. (A filter on a different cue type is cleared, so that the cue is visible.)
 
 The counts update when you show the tab and while it is open, as cues are added, changed and deleted by you or anyone else. If something is not ready, the tab says what to do:
 

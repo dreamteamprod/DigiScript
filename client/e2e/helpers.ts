@@ -11,6 +11,14 @@ export async function waitForAppReady(page: Page): Promise<void> {
   await page.waitForSelector('#connection-status.healthy', { timeout: 15_000 });
 }
 
+/**
+ * Wait for every toast on screen to go. A toast stays for a few seconds, so one from an earlier
+ * step can still be there and satisfy (or, in strict mode, collide with) a check on the next.
+ */
+export async function waitForToastsToClear(page: Page): Promise<void> {
+  await expect(page.locator('.v-toast__item')).toHaveCount(0, { timeout: 10_000 });
+}
+
 /** Navigate to the login page, fill the given credentials, and wait for redirect to home. */
 export async function loginAs(page: Page, username: string, password: string): Promise<void> {
   await page.goto(`${UI_BASE}/login`);

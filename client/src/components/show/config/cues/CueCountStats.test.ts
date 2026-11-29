@@ -98,9 +98,9 @@ function setup(over: { counts?: CueCounts; scenes?: Scene[]; types?: boolean } =
   scriptStore.cueGroups = GROUPS;
   scriptStore.linePositions = POSITIONS;
   scriptStore.cuesLoaded = true;
-  vi.spyOn(systemStore, 'getShowDetails').mockResolvedValue(undefined);
-  vi.spyOn(showStore, 'getActList').mockResolvedValue(undefined);
-  vi.spyOn(showStore, 'getSceneList').mockResolvedValue(undefined);
+  vi.spyOn(systemStore, 'getShowDetails').mockResolvedValue(true);
+  vi.spyOn(showStore, 'getActList').mockResolvedValue(true);
+  vi.spyOn(showStore, 'getSceneList').mockResolvedValue(true);
   vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(true);
   fetchMock.mockImplementation(async () => ok({ cue_counts: over.counts ?? COUNTS }));
   return { showStore, scriptStore, systemStore };
@@ -193,7 +193,7 @@ describe('CueCountStats', () => {
       expect(w.findAll('tbody th[scope="row"]')).toHaveLength(3);
       expect(w.findAll('thead th[scope="col"]').length).toBeGreaterThan(0);
       expect(w.find('th[scope="colgroup"]').exists()).toBe(true);
-      expect(w.findAll('.type-col').length).toBe(4);
+      expect(w.findAll('.type-col')).toHaveLength(4);
     });
 
     it('says to select a number, once there are cues', async () => {
@@ -382,6 +382,25 @@ describe('CueCountStats', () => {
       expect(rowTexts(w, 0)[2]).toBe('15');
     });
 
+    it('asks only for the counts, not everything again, when the cues change', async () => {
+      const { showStore, systemStore, scriptStore } = setup();
+      await mountLoaded();
+      vi.mocked(showStore.getActList).mockClear();
+      vi.mocked(showStore.getSceneList).mockClear();
+      vi.mocked(showStore.getCueTypes).mockClear();
+      vi.mocked(systemStore.getShowDetails).mockClear();
+      fetchMock.mockClear();
+
+      scriptStore.cues = { ...CUES };
+      await flushPromises();
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(showStore.getActList).not.toHaveBeenCalled();
+      expect(showStore.getSceneList).not.toHaveBeenCalled();
+      expect(showStore.getCueTypes).not.toHaveBeenCalled();
+      expect(systemStore.getShowDetails).not.toHaveBeenCalled();
+    });
+
     it('does not fetch when the cues change while it is not showing', async () => {
       const { scriptStore } = setup();
       const w = await mountLoaded(false);
@@ -478,6 +497,66 @@ describe('CueCountStats', () => {
       }
     );
 
+    describe('when something the table is built from does not arrive', () => {
+      const LOADERS: [string, (s: ReturnType<typeof setup>) => ReturnType<typeof vi.spyOn>][] = [
+        ['the show', (s) => vi.spyOn(s.systemStore, 'getShowDetails') as never],
+        ['the acts', (s) => vi.spyOn(s.showStore, 'getActList') as never],
+        ['the scenes', (s) => vi.spyOn(s.showStore, 'getSceneList') as never],
+      ];
+
+      it.each(LOADERS)(
+        'says the counts could not be loaded, not that they cannot be made, when %s cannot be reached',
+        async (_what, spy) => {
+          const spies = setup();
+          spy(spies).mockRejectedValue(new Error('offline'));
+          const w = await mountLoaded();
+
+          expect(w.find('[role="alert"]').text()).toBe('Unable to load cue counts.');
+          expect(w.find('output').exists()).toBe(false);
+          expect(buttonByText(w, 'Try Again')).toBeDefined();
+
+          spy(spies).mockResolvedValue(true);
+          await buttonByText(w, 'Try Again')!.trigger('click');
+          await flushPromises();
+
+          expect(w.find('table').exists()).toBe(true);
+        }
+      );
+
+      it.each(LOADERS)(
+        'says so when the server refuses to give %s, rather than showing the table or an empty state',
+        async (_what, spy) => {
+          const spies = setup();
+          spy(spies).mockResolvedValue(false);
+          const w = await mountLoaded();
+
+          expect(w.find('[role="alert"]').exists()).toBe(true);
+          expect(w.text()).not.toContain('need an act and scene order');
+          expect(w.text()).not.toContain('No cue types yet');
+          expect(w.find('table').exists()).toBe(false);
+        }
+      );
+
+      it('says so when the cue types cannot be loaded, rather than that there are none', async () => {
+        const { showStore } = setup({ types: false });
+        vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(false);
+        const w = await mountLoaded();
+
+        expect(w.find('[role="alert"]').exists()).toBe(true);
+        expect(w.text()).not.toContain('No cue types yet');
+      });
+
+      it('does not stay on the loading panel when the cues cannot be loaded either', async () => {
+        const { scriptStore } = setup();
+        scriptStore.cuesLoaded = false;
+        vi.spyOn(scriptStore, 'loadCues').mockRejectedValue(new Error('offline'));
+        const w = await mountLoaded();
+
+        expect(w.find('output').exists()).toBe(false);
+        expect(w.find('[role="alert"]').exists()).toBe(true);
+      });
+    });
+
     it('says so when the cues behind the counts cannot be loaded', async () => {
       const { scriptStore } = setup();
       scriptStore.cuesLoaded = false;
@@ -519,6 +598,7 @@ describe('CueCountStats', () => {
       // On Acts & Scenes the order is set, which refreshes the show.
       vi.spyOn(systemStore, 'getShowDetails').mockImplementation(async () => {
         systemStore.currentShow = { id: 1, first_act_id: 1 } as never;
+        return true;
       });
       showStore.sceneList = SCENES;
       await w.setProps({ active: false });

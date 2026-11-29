@@ -5,6 +5,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
 import ConfigCues from './ConfigCues.vue';
 import { passthrough } from '@/components/show/config/script/testStubs';
+import { toast } from '@/js/toast';
 import { useScriptStore } from '@/stores/script';
 import { useShowStore } from '@/stores/show';
 import type { CountChip } from '@/js/cueCounts';
@@ -53,6 +54,8 @@ const TabStub = defineComponent({
     return () => h('section', { 'data-title': props.title }, slots.default?.());
   },
 });
+
+vi.mock('@/js/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 const push = vi.fn();
 // The stores import the real router, so only what this page uses is replaced.
@@ -203,7 +206,7 @@ describe('ConfigCues', () => {
         };
       });
 
-      it('shows the Script Cues tab first, then opens the cue\\u2019s line', async () => {
+      it('shows the Script Cues tab first, then opens the cue’s line', async () => {
         const w = mountView();
         await showTab(w, 2);
 
@@ -231,7 +234,7 @@ describe('ConfigCues', () => {
         expect(showCue.mock.calls[0][1]).toEqual({ setFilter: false });
       });
 
-      it('takes the first cue of a group chip, and its line\\u2019s page', async () => {
+      it('takes the first cue of a group chip, and its line’s page', async () => {
         const w = mountView();
         const first = chip().cues[0];
         const group = chip({
@@ -264,7 +267,7 @@ describe('ConfigCues', () => {
         });
       });
 
-      it('does nothing for a cue whose type has gone', async () => {
+      it('says so, and stays on the counts, for a cue whose type has gone', async () => {
         useShowStore().cueTypes = [];
         const w = mountView();
         await showTab(w, 2);
@@ -274,6 +277,7 @@ describe('ConfigCues', () => {
 
         expect(showCue).not.toHaveBeenCalled();
         expect(tabIndex(w)).toBe(2);
+        expect(toast.error).toHaveBeenCalledWith('That cue type no longer exists.');
       });
     });
   });
