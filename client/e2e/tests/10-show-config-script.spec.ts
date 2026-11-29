@@ -12,6 +12,7 @@ import {
   waitForModalClosed,
   confirmDialog,
   selectLines,
+  expectCardLineKeyboardNavigation,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -222,6 +223,16 @@ test('ArrowUp / ArrowDown move the open editor between lines, and Shift+Tab reac
 
   await page.keyboard.press('Escape');
   await expect(page.locator('.line-editor-card')).toHaveCount(0, { timeout: 5_000 });
+});
+
+test('Up/Down and Esc keep working on Cue and Gap lines, which have no text input to hold focus (#1562)', async () => {
+  await expectCardLineKeyboardNavigation(page, 'Cue');
+  await expectCardLineKeyboardNavigation(page, 'Gap');
+});
+
+test('Up/Down and Esc keep working after switching a line to Cue or Gap with the type buttons (#1562)', async () => {
+  await expectCardLineKeyboardNavigation(page, 'Cue', 'switch');
+  await expectCardLineKeyboardNavigation(page, 'Gap', 'switch');
 });
 
 test('Esc and Enter leave an invalid line open instead of closing it', async () => {

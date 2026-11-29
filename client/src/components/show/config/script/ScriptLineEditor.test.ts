@@ -1,27 +1,37 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
 import ScriptLineEditor from './ScriptLineEditor.vue';
 import { passthrough, SelectStub } from './testStubs';
 import { act, scene } from './testFixtures';
+import LineTypeSegmented from './LineTypeSegmented.vue';
+import { describeCardLineFocus } from './cardFocusTests';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
+// Mirrors the real ScriptLinePart's contract that matters here: its text input takes
+// focus when `focusInput` is set (the first part). The real one defers that to a
+// requestAnimationFrame + nextTick; this stub does it on mount.
 const PartStub = defineComponent({
-  props: { modelValue: { type: Object, required: true } },
+  props: {
+    modelValue: { type: Object, required: true },
+    focusInput: { type: Boolean, default: false },
+  },
   emits: [
     'update:modelValue',
     'remove-line-part',
     'try-finish-line',
     'stage-direction-style-change',
   ],
+  mounted() {
+    if (this.focusInput) (this.$refs.input as HTMLInputElement | undefined)?.focus();
+  },
   render() {
-    return h(
-      'div',
-      { class: 'part-stub' },
-      String((this.modelValue as { part_index: number }).part_index)
-    );
+    return h('div', { class: 'part-stub' }, [
+      h('input', { ref: 'input', type: 'text' }),
+      String((this.modelValue as { part_index: number }).part_index),
+    ]);
   },
 });
 
@@ -50,9 +60,11 @@ function makeLine(overrides: Partial<ScriptLine> = {}): ScriptLine {
 }
 
 function mountEditor(
-  overrides: Partial<InstanceType<typeof ScriptLineEditor>['$props']> = {}
+  overrides: Partial<InstanceType<typeof ScriptLineEditor>['$props']> = {},
+  attach = false
 ): VueWrapper {
   return mount(ScriptLineEditor, {
+    attachTo: attach ? document.body : undefined,
     props: {
       lineIndex: 0,
       currentEditPage: 1,
@@ -127,6 +139,49 @@ describe('ScriptLineEditor', () => {
       expect(wrapper.find('[data-testid="line-act-select"]').exists()).toBe(true);
     });
   });
+
+  describe('keyboard focus on Cue/Gap lines', () => {
+    describeCardLineFocus((lineType) =>
+      mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true)
+    );
+  });
+
+  it.each([
+    ['cue', LINE_TYPES.CUE_LINE],
+    ['spacing', LINE_TYPES.SPACING],
+  ])(
+    'moves focus to the row when a dialogue line is switched to %s in place',
+    async (_n, newType) => {
+      wrapper = mountEditor({ modelValue: makeLine({ line_type: LINE_TYPES.DIALOGUE }) }, true);
+      await flushPromises();
+      expect(document.activeElement?.tagName).toBe('INPUT');
+
+      // The type selector changes the type live, without remounting the editor — the
+      // text input unmounts and, without a re-focus, focus would fall to <body>.
+      wrapper.findComponent(LineTypeSegmented).vm.$emit('update:modelValue', newType);
+      await flushPromises();
+
+      expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
+    }
+  );
+
+  it.each([
+    ['cue', LINE_TYPES.CUE_LINE, 'dialogue', LINE_TYPES.DIALOGUE],
+    ['cue', LINE_TYPES.CUE_LINE, 'stage direction', LINE_TYPES.STAGE_DIRECTION],
+    ['spacing', LINE_TYPES.SPACING, 'dialogue', LINE_TYPES.DIALOGUE],
+  ])(
+    'puts focus on the new text input, not the row, when a %s line is switched to %s in place',
+    async (_from, fromType, _to, newType) => {
+      wrapper = mountEditor({ modelValue: makeLine({ line_type: fromType }) }, true);
+      await flushPromises();
+      expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
+
+      wrapper.findComponent(LineTypeSegmented).vm.$emit('update:modelValue', newType);
+      await flushPromises();
+
+      expect((document.activeElement as HTMLElement).tagName).toBe('INPUT');
+    }
+  );
 
   describe('modelValue re-sync (reused row after an insert/bulk-apply)', () => {
     it('does not reset local edits when modelValue echoes back its own update', async () => {

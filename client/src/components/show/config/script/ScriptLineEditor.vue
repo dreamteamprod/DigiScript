@@ -1,5 +1,12 @@
 <template>
-  <BRow class="line-editor-card" @keydown.esc="onEsc">
+  <BRow
+    ref="rowRef"
+    class="line-editor-card"
+    tabindex="-1"
+    @keydown.esc="onEsc"
+    @keydown.up.self.prevent="$emit('navigateUp')"
+    @keydown.down.self.prevent="$emit('navigateDown')"
+  >
     <!-- No previous line to inherit an act/scene from (the very first line of an
          empty script/page), or the inherited values were themselves null (the
          previous line was never given one either) — the only cases this card
@@ -115,6 +122,13 @@
           &middot; <kbd>&uarr;</kbd> <kbd>&darr;</kbd> move between lines. Nothing is kept until you
           press Save.
         </BCol>
+        <!-- Counterpart to .keyboard-hint, shown by CSS only while the card itself has focus
+             (Cue/Gap lines, no text input). Enter and Tab-to-character are text-field-only,
+             so only the keys the card handles (Esc, Up/Down) are listed. -->
+        <BCol class="keyboard-hint-row">
+          <kbd>Esc</kbd> done &middot; <kbd>&uarr;</kbd> <kbd>&darr;</kbd> move between lines.
+          Nothing is kept until you press Save.
+        </BCol>
       </BRow>
     </BCol>
   </BRow>
@@ -125,6 +139,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { LINE_TYPES } from '@/constants/lineTypes';
+import { useFocusRowWithoutTextInput } from '@/composables/useFocusRowWithoutTextInput';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { computeValidActs, computeValidScenes } from '@/js/scriptLineActScene';
@@ -183,6 +198,8 @@ const scriptMode = computed(() => systemStore.currentShow?.script_mode ?? 0);
 // is the one actually read by this component's own template so that switch is live
 // without the parent having to re-key/remount the editor.
 const lineType = computed(() => state.value.line_type);
+const rowRef = ref<{ $el: HTMLElement } | null>(null);
+useFocusRowWithoutTextInput(rowRef, lineType, { refocusOnTypeChange: true });
 
 /** Whether to show the Act/Scene selectors — decided once for the line this
  * editor opened on (there's no previous line to inherit from, or the
@@ -342,11 +359,9 @@ onMounted(() => {
   border: 1px solid var(--bs-success);
   border-radius: var(--bs-border-radius);
 }
-/* Enter/Tab/Up/Down only do anything while focus is in the "What they say"
-   field (where those keydown handlers are actually bound) — outside it the
-   same keys just scroll the page or move focus normally, so the hint only
-   makes sense to show then. :has() over a focus/blur-tracked ref: no JS
-   needed, and it can't drift out of sync with where the handlers really are. */
+/* Enter/Tab/Up/Down are handled by the "What they say" field, so this hint only
+   shows while a text input has focus (the card-focus variant below covers Cue/Gap
+   lines). Pure CSS via :has(), so it can't drift out of sync with where focus is. */
 .keyboard-hint {
   display: none;
   margin-top: 10px;
@@ -355,6 +370,23 @@ onMounted(() => {
 }
 .line-editor-card:has(input[type='text']:focus) .keyboard-hint {
   display: block;
+}
+.keyboard-hint-row {
+  display: none;
+  margin-top: 10px;
+  font-size: 0.8125rem;
+  color: var(--bs-secondary-color);
+}
+.line-editor-card:focus .keyboard-hint-row {
+  display: block;
+}
+.keyboard-hint-row kbd {
+  font-size: 0.75rem;
+}
+/* The card is focused programmatically (Cue/Gap) or by clicking its background, not a
+   Tab stop; the default focus ring would just outline the whole card. */
+.line-editor-card:focus {
+  outline: none;
 }
 .keyboard-hint kbd {
   font-size: 0.75rem;
