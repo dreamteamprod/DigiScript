@@ -7,6 +7,7 @@ import {
   UI_BASE,
   loginAsAdmin,
   waitForAppReady,
+  waitForToastsToClear,
   waitForModal,
   confirmModal,
   waitForModalClosed,
@@ -647,6 +648,66 @@ test('Find asks which cue type a bare number is', async () => {
   await findBox().press('Escape');
 });
 
+// ── Cue Counts ─────────────────────────────────────────────────────────────
+
+const countsTable = () => page.getByRole('table', { name: 'Cue counts' });
+const countsNumber = () =>
+  countsTable().getByRole('button', { name: /^LX, Act 1 Scene 1: 2 cues$/ });
+const drillIn = () => page.locator('section.drill');
+const typeFilter = () => page.getByRole('group', { name: 'Show cue types' });
+
+test('Cue Counts shows the cues just added, and lists them under the number', async () => {
+  await page.click('.nav-link:has-text("Cue Counts")');
+  await expect(countsNumber()).toHaveText('2', { timeout: 10_000 });
+  await expect(page.locator('.tab-pane.active')).toContainText(
+    'Select a number to see those cues.'
+  );
+  await countsNumber().click();
+  await expect(drillIn().getByRole('heading')).toHaveText('LX in Act 1 · Scene 1: 2 cues');
+  // The two cues in the cell, in script order.
+  await expect(drillIn().locator('.chip')).toHaveCount(2);
+  await expect(drillIn().locator('.chip').last()).toHaveText('LX 004');
+  await docShot(page, 'config_show/cue_counts');
+});
+
+test('Show in Script opens the first cue with the script filtered to its type', async () => {
+  // Toasts from the Find steps are still up for a moment, and would answer for this jump.
+  await waitForToastsToClear(page);
+  await drillIn().getByRole('button', { name: 'Show in Script' }).click();
+  await expect(page.locator('.nav-tabs .nav-link.active')).toHaveText('Script Cues');
+  // The first of the two cues, which is LX 002.
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: /^Jumped to LX 002 on page \d+$/ })
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(typeFilter().getByRole('button', { name: 'LX' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  // Later steps expect to see every type.
+  await typeFilter().getByRole('button', { name: 'All' }).click();
+  await expect(typeFilter().getByRole('button', { name: 'All' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+});
+
+test('choosing a cue under a number opens its line, leaving the filter alone', async () => {
+  await page.click('.nav-link:has-text("Cue Counts")');
+  // The number chosen before is still chosen, with its cues listed, when the tab comes back.
+  await expect(countsNumber()).toHaveAttribute('aria-pressed', 'true');
+  await expect(drillIn().locator('.chip')).toHaveCount(2);
+  await waitForToastsToClear(page);
+  await drillIn().locator('.chip').last().click();
+  await expect(page.locator('.nav-tabs .nav-link.active')).toHaveText('Script Cues');
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: /^Jumped to LX 004 on page \d+$/ })
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(typeFilter().getByRole('button', { name: 'All' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+});
+
 test('deletes a cue after confirming', async () => {
   await realCues().last().click();
   await page
@@ -672,6 +733,15 @@ test('deletes the last cue', async () => {
 });
 
 // ── Cue Groups ────────────────────────────────────────────────────────────
+
+test('Cue Counts goes back to none once every cue is deleted', async () => {
+  await page.click('.nav-link:has-text("Cue Counts")');
+  const pane = page.locator('.tab-pane.active');
+  await expect(pane).toContainText('No cues in the script yet.', { timeout: 10_000 });
+  await expect(countsTable().locator('button.cell')).toHaveCount(0);
+  await pane.getByRole('button', { name: 'Go to Script Cues' }).click();
+  await expect(page.locator('.nav-tabs .nav-link.active')).toHaveText('Script Cues');
+});
 
 test('the add card can switch to a group of cues', async () => {
   await page.locator('.add-cue-btn').first().click();

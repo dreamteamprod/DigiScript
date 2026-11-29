@@ -375,14 +375,16 @@ export const useShowStore = defineStore('show', {
     },
 
     // Acts
-    async getActList(): Promise<void> {
+    /** Resolves to whether the server answered; a failure to reach it still rejects. */
+    async getActList(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/act'));
-      if (response.ok) {
-        const data = await response.json();
-        this.actList = data.acts;
-      } else {
+      if (!response.ok) {
         log.error('Unable to get acts list');
+        return false;
       }
+      const data = await response.json();
+      this.actList = data.acts;
+      return true;
     },
     async addAct(act: Partial<Act>): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/act'), {
@@ -442,14 +444,16 @@ export const useShowStore = defineStore('show', {
     },
 
     // Scenes
-    async getSceneList(): Promise<void> {
+    /** Resolves to whether the server answered; a failure to reach it still rejects. */
+    async getSceneList(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/scene'));
-      if (response.ok) {
-        const data = await response.json();
-        this.sceneList = data.scenes;
-      } else {
+      if (!response.ok) {
         log.error('Unable to get scenes list');
+        return false;
       }
+      const data = await response.json();
+      this.sceneList = data.scenes;
+      return true;
     },
     async addScene(scene: Partial<Scene>): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/scene'), {

@@ -200,13 +200,15 @@ export const useSystemStore = defineStore('system', {
         }
       }
     },
-    async getShowDetails(): Promise<void> {
+    /** Resolves to whether the server answered; a failure to reach it still rejects. */
+    async getShowDetails(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show'));
-      if (response.ok) {
-        this.currentShow = await response.json();
-      } else {
+      if (!response.ok) {
         log.error('Unable to get show details');
+        return false;
       }
+      this.currentShow = await response.json();
+      return true;
     },
     async updateShow(showDetails: Partial<Show>): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show'), {

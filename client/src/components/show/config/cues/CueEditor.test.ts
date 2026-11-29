@@ -465,6 +465,189 @@ describe('CueEditor', () => {
     expect(toastSuccess).toHaveBeenCalledWith('Jumped to LX 14 on page 2');
   });
 
+  describe('showCue, for the Cue Counts tab', () => {
+    const match: FindMatch = {
+      cue: { id: 5, ident: '14', cue_type_id: 1 },
+      cue_type: LX,
+      location: { page: 2, line_id: 3, act_id: 1, scene_id: 1 },
+    };
+    const showCue = (
+      w: Awaited<ReturnType<typeof mountEditor>>,
+      options?: { setFilter?: boolean }
+    ) =>
+      (
+        w.vm as unknown as {
+          showCue: (m: FindMatch, o?: { setFilter?: boolean }) => Promise<void>;
+        }
+      ).showCue(match, options);
+
+    it('opens the cue’s page and marks its line, like Find', async () => {
+      const { loadPage } = setup();
+      const w = await mountEditor();
+      loadPage.mockClear();
+
+      await showCue(w);
+      await flushPromises();
+
+      expect(toolbar(w).props('currentPage')).toBe(2);
+      expect(firstLine(w).props('highlightLineId')).toBe(3);
+      expect(toastSuccess).toHaveBeenCalledWith('Jumped to LX 14 on page 2');
+    });
+
+    it('filters the script to the cue’s type when asked, whatever the filter was', async () => {
+      setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+      expect(toolbar(w).props('filterTypeId')).toBe(2);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toolbar(w).props('filterTypeId')).toBe(1);
+      expect(localStorage.getItem('cueEditFilter')).toBe('1');
+    });
+
+    it('filters to the type when there was no filter', async () => {
+      setup();
+      const w = await mountEditor();
+      expect(toolbar(w).props('filterTypeId')).toBeNull();
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toolbar(w).props('filterTypeId')).toBe(1);
+    });
+
+    it('leaves the filter alone when it is for the same type, and not asked to change it', async () => {
+      setup();
+      localStorage.setItem('cueEditFilter', '1');
+      const w = await mountEditor();
+
+      await showCue(w);
+      await flushPromises();
+
+      expect(toolbar(w).props('filterTypeId')).toBe(1);
+    });
+
+    it('still clears a filter for another type when not asked to set one, as the cue would be hidden', async () => {
+      setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+
+      await showCue(w);
+      await flushPromises();
+
+      expect(toolbar(w).props('filterTypeId')).toBeNull();
+    });
+
+    it('asks before leaving a changed group card, and changes nothing if declined', async () => {
+      const { loadPage } = setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+      firstLine(w).vm.$emit('open', { lineId: 1, kind: 'add' }, null);
+      await flushPromises();
+      firstLine(w).vm.$emit('dirty', true);
+      await flushPromises();
+      loadPage.mockClear();
+      confirmMock.mockResolvedValue(false);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(confirmMock).toHaveBeenCalledTimes(1);
+      expect(loadPage).not.toHaveBeenCalled();
+      expect(toolbar(w).props('currentPage')).toBe(1);
+      expect(toolbar(w).props('filterTypeId')).toBe(2);
+      expect(firstLine(w).props('activeCard')).not.toBeNull();
+    });
+
+    it('closes a changed group card and carries on when that is confirmed', async () => {
+      setup();
+      const w = await mountEditor();
+      firstLine(w).vm.$emit('open', { lineId: 1, kind: 'add' }, null);
+      await flushPromises();
+      firstLine(w).vm.$emit('dirty', true);
+      await flushPromises();
+      confirmMock.mockResolvedValue(true);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toolbar(w).props('currentPage')).toBe(2);
+      expect(toolbar(w).props('filterTypeId')).toBe(1);
+      expect(firstLine(w).props('activeCard')).toBeNull();
+    });
+
+    it('leaves the filter and the page alone, and says so, when the page will not load', async () => {
+      const { loadPage } = setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+      loadPage.mockResolvedValue(false);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toastError).toHaveBeenCalledWith('Could not load page 2.');
+      expect(toolbar(w).props('filterTypeId')).toBe(2);
+      expect(toolbar(w).props('currentPage')).toBe(1);
+    });
+
+    it('also leaves a filter for another type alone when the page will not load and none was asked for', async () => {
+      const { loadPage } = setup();
+      localStorage.setItem('cueEditFilter', '2');
+      const w = await mountEditor();
+      loadPage.mockResolvedValue(false);
+      toastSuccess.mockClear();
+
+      await showCue(w);
+      await flushPromises();
+
+      expect(toolbar(w).props('filterTypeId')).toBe(2);
+      expect(toastSuccess).not.toHaveBeenCalled();
+    });
+
+    it('says so, rather than jumping, while the script is still loading', async () => {
+      const { scriptStore } = setup();
+      vi.spyOn(scriptStore, 'getMaxPage').mockReturnValue(new Promise(() => {}));
+      const w = await mountEditor();
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toastError).toHaveBeenCalledWith(
+        'The script is not ready yet. Try again in a moment.'
+      );
+      expect(toastSuccess).not.toHaveBeenCalled();
+    });
+
+    it('says so, rather than jumping, when the script could not be loaded', async () => {
+      const { scriptStore } = setup();
+      vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(false);
+      const w = await mountEditor();
+      expect(w.find('[role="alert"]').exists()).toBe(true);
+
+      await showCue(w, { setFilter: true });
+      await flushPromises();
+
+      expect(toastError).toHaveBeenCalledWith(
+        'The script is not ready yet. Try again in a moment.'
+      );
+      expect(toastSuccess).not.toHaveBeenCalled();
+    });
+
+    it('says so, and stays where it was, for a cue on no page', async () => {
+      setup();
+      const w = await mountEditor();
+      const noPage: FindMatch = { ...match, location: { ...match.location, page: null } };
+
+      await (w.vm as unknown as { showCue: (m: FindMatch) => Promise<void> }).showCue(noPage);
+      await flushPromises();
+
+      expect(toastError).toHaveBeenCalledWith('That cue is not on a page that can be shown.');
+      expect(toolbar(w).props('currentPage')).toBe(1);
+    });
+  });
+
   it('remembers the page', async () => {
     setup();
     const w = await mountEditor();
