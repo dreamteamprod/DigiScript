@@ -1,4 +1,4 @@
-import { errors, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { errors, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
 import { BASE_URL } from './env.js';
 
@@ -210,4 +210,64 @@ export async function selectLines(page: Page, lineTexts: string[]): Promise<void
   await page.getByRole('toolbar', { name: 'Selected lines' }).getByText(expected).waitFor({
     timeout: 5_000,
   });
+}
+
+/**
+ * Keyboard navigation on a Cue or Gap line, which has no text input to hold focus
+ * (#1545 collab, #1562 classic): the editor card itself takes focus so Up/Down/Esc keep
+ * working and the card-focus keyboard hint shows. Shared by the classic (spec 10) and
+ * collaborative (spec 15) editors, which use the same card markup and class names.
+ *
+ * Expects an open script editor whose last row is a saved dialogue line. Always leaves
+ * the script as it found it, even when an assertion fails part-way, so a failure here
+ * cannot cascade into later serial specs.
+ */
+export async function expectCardLineKeyboardNavigation(
+  page: Page,
+  addButton: 'Add Cue' | 'Add Gap'
+): Promise<void> {
+  const card = page.locator('.line-editor-card');
+  const textInput = card.locator('input[type="text"]:visible');
+  const rows = page.locator('.script-line-row');
+  const rowCountBefore = await rows.count();
+
+  try {
+    await page.click(`button:has-text("${addButton}")`);
+    // The card itself takes focus; without that, focus fell to <body> and none of the
+    // keys below did anything. Its own hint shows instead of the text-field one.
+    await expect(card).toBeFocused({ timeout: 5_000 });
+    await expect(card.locator('.keyboard-hint-row')).toBeVisible();
+    await expect(card.locator('.keyboard-hint')).toBeHidden();
+
+    // Up opens the line above (a dialogue line) and its text input takes focus...
+    await page.keyboard.press('ArrowUp');
+    await expect(textInput).toBeFocused({ timeout: 5_000 });
+    await expect(card.locator('.keyboard-hint')).toBeVisible();
+    await expect(card.locator('.keyboard-hint-row')).toBeHidden();
+    // ...and Down comes back to the cue/gap line, focusing its card again.
+    await page.keyboard.press('ArrowDown');
+    await expect(textInput).toHaveCount(0, { timeout: 5_000 });
+    await expect(card).toBeFocused({ timeout: 5_000 });
+
+    // Esc closes the (valid) line from the focused card.
+    await page.keyboard.press('Escape');
+    await expect(card).toHaveCount(0, { timeout: 5_000 });
+  } finally {
+    // Whatever state we stopped in, put the script back: close a dialogue line left open
+    // by an early failure, then delete the cue/gap line that was added.
+    if ((await card.count()) > 0 && (await textInput.count()) > 0) {
+      await page.keyboard.press('Escape');
+      await expect(card).toHaveCount(0, { timeout: 5_000 });
+    }
+    if ((await card.count()) === 0 && (await rows.count()) > rowCountBefore) {
+      const addedRow = rows.last();
+      await addedRow.hover();
+      await addedRow.locator('.line-edit-trigger').click();
+    }
+    if ((await card.count()) > 0) {
+      await card.getByRole('button', { name: 'Delete Line' }).click();
+      await expect(card).toHaveCount(0, { timeout: 5_000 });
+    }
+    await expect(rows).toHaveCount(rowCountBefore);
+  }
 }

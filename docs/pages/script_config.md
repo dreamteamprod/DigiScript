@@ -217,6 +217,10 @@ The script page looks like the finished script: click anywhere on a line (or its
 - **↑** and **↓** move to the previous or next line without losing your place.
 - **Delete Line** removes the line entirely.
 
+**Enter** and **↑**/**↓** act while the "What they say" text field has focus, and **Esc** works from anywhere inside the open line. A Cue or Gap line has no text field, so in both the classic and collaborative editors the line's own card takes focus instead: **Esc** and **↑**/**↓** still work there, while **Enter** does nothing. The same applies if you switch an unsaved line to a Cue or Gap with the line type buttons. The hint under the open line lists the keys that currently apply.
+
+**Esc**/**Enter** only close a line that currently passes validation — an incomplete line stays open until you either finish it or click **Delete Line**. **↑**/**↓** are navigation rather than "I'm finished", so they move to the neighbouring line even if the current one is incomplete; **Save** stays disabled, naming the offending line, until it is fixed. While an input method editor (IME) is composing text, **↑**/**↓** are left to the IME.
+
 The script cannot be saved while any line is still open for editing.
 
 #### Selecting Several Lines
@@ -230,7 +234,6 @@ While editing, every line shows a checkbox beside its number. Ticking it selects
 
 ![](../images/config_show/script_collab_selection_bar.png)
 
-**Esc**, **Enter**, and **↑**/**↓** (see [Editing a Line](#editing-a-line) above) act while the "What they say" text field has focus; in both the classic and collaborative editors, on a Cue or Gap line (which has no text field) the line's own card takes focus instead so **Esc** and **↑**/**↓** still work. **Esc**/**Enter** only close a line that currently passes validation — an incomplete line stays open until you either finish it or click **Delete Line**. **↑**/**↓** are navigation rather than "I'm finished", so they move to the neighbouring line even if the current one is incomplete; **Save** stays disabled, naming the offending line, until it is fixed. While an input method editor (IME) is composing text, **↑**/**↓** are left to the IME.
 
 #### Multi-Part Lines
 

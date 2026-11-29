@@ -5,23 +5,31 @@ import { defineComponent, h } from 'vue';
 import ScriptLineEditor from './ScriptLineEditor.vue';
 import { passthrough, SelectStub } from './testStubs';
 import { act, scene } from './testFixtures';
+import LineTypeSegmented from './LineTypeSegmented.vue';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
+// Mirrors the real ScriptLinePart's contract that matters here: its text input takes
+// focus on mount when `focusInput` is set (the first part), as the real component does.
 const PartStub = defineComponent({
-  props: { modelValue: { type: Object, required: true } },
+  props: {
+    modelValue: { type: Object, required: true },
+    focusInput: { type: Boolean, default: false },
+  },
   emits: [
     'update:modelValue',
     'remove-line-part',
     'try-finish-line',
     'stage-direction-style-change',
   ],
+  mounted() {
+    if (this.focusInput) (this.$refs.input as HTMLInputElement | undefined)?.focus();
+  },
   render() {
-    return h(
-      'div',
-      { class: 'part-stub' },
-      String((this.modelValue as { part_index: number }).part_index)
-    );
+    return h('div', { class: 'part-stub' }, [
+      h('input', { ref: 'input', type: 'text' }),
+      String((this.modelValue as { part_index: number }).part_index),
+    ]);
   },
 });
 
@@ -130,6 +138,13 @@ describe('ScriptLineEditor', () => {
     });
   });
 
+  /** Dispatch a real key event at whatever currently holds focus, as a browser would. */
+  function pressKey(key: string): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true });
+    document.activeElement?.dispatchEvent(event);
+    return event;
+  }
+
   describe.each([
     ['cue', LINE_TYPES.CUE_LINE],
     ['spacing', LINE_TYPES.SPACING],
@@ -145,17 +160,19 @@ describe('ScriptLineEditor', () => {
       const row = wrapper.find('.line-editor-card');
       expect(document.activeElement).toBe(row.element);
 
-      await row.trigger('keydown.up');
-      await row.trigger('keydown.down');
+      pressKey('ArrowUp');
+      pressKey('ArrowDown');
       expect(wrapper.emitted('navigateUp')).toHaveLength(1);
       expect(wrapper.emitted('navigateDown')).toHaveLength(1);
     });
 
-    it('closes on Esc from the focused row', async () => {
+    it('closes on Esc sent to the focused element', async () => {
       wrapper = mountAttached();
       await flushPromises();
+      // Esc was already bound on the row, so only a focused row proves the fix.
+      expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
 
-      await wrapper.find('.line-editor-card').trigger('keydown.esc');
+      pressKey('Escape');
 
       expect(wrapper.emitted('doneEditing')).toHaveLength(1);
     });
@@ -163,39 +180,51 @@ describe('ScriptLineEditor', () => {
     it('prevents the arrow keys’ default scroll while navigating from the row', async () => {
       wrapper = mountAttached();
       await flushPromises();
-      const event = new KeyboardEvent('keydown', {
-        key: 'ArrowDown',
-        cancelable: true,
-        bubbles: true,
-      });
 
-      wrapper.find('.line-editor-card').element.dispatchEvent(event);
-
-      expect(event.defaultPrevented).toBe(true);
+      expect(pressKey('ArrowDown').defaultPrevented).toBe(true);
     });
   });
 
   it.each([
     ['dialogue', LINE_TYPES.DIALOGUE],
     ['stage direction', LINE_TYPES.STAGE_DIRECTION],
-  ])(
-    'does not focus the row for a %s line, whose text input takes focus instead',
-    async (_n, lineType) => {
-      wrapper = mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true);
-      await flushPromises();
+  ])('leaves focus on the text input, not the row, for a %s line', async (_n, lineType) => {
+    wrapper = mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true);
+    await flushPromises();
 
-      expect(document.activeElement).not.toBe(wrapper.find('.line-editor-card').element);
-    }
-  );
+    const active = document.activeElement as HTMLElement;
+    expect(active.tagName).toBe('INPUT');
+    expect(active).not.toBe(wrapper.find('.line-editor-card').element);
+  });
 
   it('ignores arrow keys bubbling up from an inner element (.self), leaving them to that element', async () => {
     wrapper = mountEditor({ modelValue: makeLine({ line_type: LINE_TYPES.DIALOGUE }) }, true);
     await flushPromises();
+    expect(document.activeElement?.tagName).toBe('INPUT');
 
-    await wrapper.find('button').trigger('keydown.up');
+    pressKey('ArrowUp');
 
     expect(wrapper.emitted('navigateUp')).toBeUndefined();
   });
+
+  it.each([
+    ['cue', LINE_TYPES.CUE_LINE],
+    ['spacing', LINE_TYPES.SPACING],
+  ])(
+    'moves focus to the row when a dialogue line is switched to %s in place',
+    async (_n, newType) => {
+      wrapper = mountEditor({ modelValue: makeLine({ line_type: LINE_TYPES.DIALOGUE }) }, true);
+      await flushPromises();
+      expect(document.activeElement?.tagName).toBe('INPUT');
+
+      // The type selector changes the type live, without remounting the editor — the
+      // text input unmounts and, without a re-focus, focus would fall to <body>.
+      wrapper.findComponent(LineTypeSegmented).vm.$emit('update:modelValue', newType);
+      await flushPromises();
+
+      expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
+    }
+  );
 
   describe('modelValue re-sync (reused row after an insert/bulk-apply)', () => {
     it('does not reset local edits when modelValue echoes back its own update', async () => {

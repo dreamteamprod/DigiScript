@@ -321,6 +321,17 @@ describe('CollabScriptLineEditor', () => {
     }
   );
 
+  it('moves focus to the row when the line type changes in place to one with no text input', async () => {
+    wrapper = mountAttached(LINE_TYPES.DIALOGUE, line().line_parts);
+    await flushPromises();
+    expect(document.activeElement).not.toBe(wrapper.find('.line-editor-card').element);
+
+    await wrapper.setProps({ line: line({ line_type: LINE_TYPES.CUE_LINE, line_parts: [] }) });
+    await flushPromises();
+
+    expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
+  });
+
   it('ignores arrow keys bubbling up from an inner element (.self), leaving them to that element', async () => {
     wrapper = mountAttached(LINE_TYPES.DIALOGUE, line().line_parts);
     await flushPromises();
