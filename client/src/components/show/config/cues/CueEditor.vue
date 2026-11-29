@@ -452,16 +452,23 @@ const incrPage = () => stepPage(1);
 
 // ── Find ────────────────────────────────────────────────────────────────────
 
-async function onJump(match: FindMatch): Promise<void> {
+/**
+ * Open the page a cue is on and mark its line. Used by Find, and by the Cue Counts tab, which can
+ * also ask for the script to be filtered to the cue's type (`setFilter`).
+ */
+async function onJump(match: FindMatch, options: { setFilter?: boolean } = {}): Promise<void> {
   const page = match.location.page;
   if (page == null) {
     toast.error('That cue is not on a page that can be shown.');
     return;
   }
   if (!(await leaveCard())) return;
-  // A hidden type would hide the cue we are jumping to.
-  if (filterTypeId.value != null && filterTypeId.value !== match.cue_type.id)
+  if (options.setFilter) {
+    filterTypeId.value = match.cue_type.id;
+  } else if (filterTypeId.value != null && filterTypeId.value !== match.cue_type.id) {
+    // A hidden type would hide the cue we are jumping to.
     filterTypeId.value = null;
+  }
   changingPage.value = true;
   try {
     if (!(await goToPageInner(page))) {
@@ -483,6 +490,8 @@ async function onJump(match: FindMatch): Promise<void> {
     jumpLineId.value = null;
   }, 2000);
 }
+
+defineExpose({ showCue: onJump });
 
 let jumpTimer: ReturnType<typeof setTimeout> | null = null;
 onBeforeUnmount(() => {

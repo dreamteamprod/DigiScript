@@ -147,6 +147,24 @@ Type a cue's type and number in the **Find** box, such as `LX 12`. After a short
 
 While a show is running, you can still add cues, but changing and deleting cues is switched off until the session ends, and a banner at the top of the page says so. Open cards update as soon as a show starts or ends.
 
+### Cue Counts
+
+The **Cue Counts** tab shows how many cues of each type there are in each scene, for the current script revision. Scenes run across the table, grouped under their act, in the order set on the Acts & Scenes page. Each cue type has a row with its colour, prefix and description, and a **Total**; the last row, **All cues**, totals each scene. A dash means none. The first column stays in view when the table is wide enough to scroll sideways.
+
+![](../images/config_show/cue_counts.png)
+
+Select a number to see the cues behind it. They are listed under the table in script order, with each cue group as one chip, so the chips always add up to the number you selected. Select the number again to put the list away.
+
+- **Show in Script** opens the Script Cues tab at the first of those cues, with the script filtered to that cue type. Choose **All** in the filter to see every type again.
+- Selecting a cue in the list opens the script at that cue's line, without changing the filter.
+
+The counts update when you show the tab and while it is open, as cues are added, changed and deleted by you or anyone else. If something is not ready, the tab says what to do:
+
+- **Cue counts need an act and scene order**: set the first act and the order of acts and scenes, then come back. **Go to Acts & Scenes** takes you there.
+- **No cue types yet**: **Go to Cue Types** takes you to the Cue Types tab.
+- **No cues in the script yet**: the table shows dashes and totals of 0, and **Go to Script Cues** takes you to the script.
+- **Unable to load cue counts**: **Try Again** loads them again.
+
 ### Cues and Script Revisions
 
 Cues are tied to script revisions - when you add or modify cues, the changes only affect the currently loaded revision. This allows you to maintain different cue configurations for different versions of your script.

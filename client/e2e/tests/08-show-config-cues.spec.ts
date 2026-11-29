@@ -302,13 +302,19 @@ test('leaves LX as the only cue type, which the later specs rely on', async () =
 
 // ── Cue Counts ────────────────────────────────────────────────────────────
 
-test('switches to Cue Counts sub-tab', async () => {
-  await page.click('.nav-link:has-text("Cue Counts"), button[role="tab"]:has-text("Counts")');
-  // Stats view loads — scope to active tab panel to avoid matching hidden panels
-  await expect(
-    page
-      .locator('.tab-pane.active .center-spinner')
-      .or(page.locator('.tab-pane.active table'))
-      .or(page.locator('.tab-pane.active b'))
-  ).toBeVisible({ timeout: 5_000 });
+test('Cue Counts shows the cue types with no cues yet, and a way to the script', async () => {
+  await page.click('.nav-link:has-text("Cue Counts")');
+  const pane = page.locator('.tab-pane.active');
+  const table = page.getByRole('table', { name: 'Cue counts' });
+  await expect(table).toBeVisible({ timeout: 10_000 });
+  await expect(table.getByRole('columnheader', { name: 'Act 1' })).toBeVisible();
+  await expect(table.getByRole('columnheader', { name: 'Scene 1' })).toBeVisible();
+  // The type has no cues: a dash for the scene and a total of 0.
+  const lxRow = table
+    .getByRole('row')
+    .filter({ has: page.getByRole('rowheader', { name: /^LX/ }) });
+  await expect(lxRow.getByRole('cell')).toHaveText(['–', '0']);
+  await expect(pane).toContainText('No cues in the script yet.');
+  await pane.getByRole('button', { name: 'Go to Script Cues' }).click();
+  await expect(page.locator('.nav-tabs .nav-link.active')).toHaveText('Script Cues');
 });
