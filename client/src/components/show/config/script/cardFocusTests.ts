@@ -16,7 +16,8 @@ export function pressKey(key: string): KeyboardEvent {
  *
  * Call inside a `describe`. `mountEditor` must mount the editor attached to the document
  * (focus only exists there) for a line of the given type. In the part stub it uses, the
- * first part's `<input type="text">` must take focus on mount, as the real parts do.
+ * first part's `<input type="text">` must take focus on mount. (The real parts defer that
+ * to a requestAnimationFrame + nextTick; the E2E specs cover the deferral, not these.)
  * Wrappers are unmounted here after each test.
  */
 export function describeCardLineFocus(mountEditor: (lineType: number) => VueWrapper): void {
@@ -73,6 +74,7 @@ export function describeCardLineFocus(mountEditor: (lineType: number) => VueWrap
 
     const active = document.activeElement as HTMLElement;
     expect(active.tagName).toBe('INPUT');
+    expect(active.closest('.part-stub')).not.toBeNull();
     expect(active).not.toBe(w.find('.line-editor-card').element);
   });
 
@@ -81,7 +83,9 @@ export function describeCardLineFocus(mountEditor: (lineType: number) => VueWrap
     expect(document.activeElement?.tagName).toBe('INPUT');
 
     pressKey('ArrowUp');
+    pressKey('ArrowDown');
 
     expect(w.emitted('navigateUp')).toBeUndefined();
+    expect(w.emitted('navigateDown')).toBeUndefined();
   });
 }

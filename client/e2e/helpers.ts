@@ -241,17 +241,22 @@ export async function expectCardLineKeyboardNavigation(
   // Best-effort and independent of keyboard focus (which is what is under test), so a
   // regression that strands focus cannot also strand the added line.
   async function restoreScript(): Promise<void> {
-    if ((await textInput.count()) > 0) {
-      await card.getByRole('button', { name: 'Done', exact: true }).click();
+    // A stray *valid* dialogue line is closed with Done. An invalid one (the blank line a
+    // failed 'switch' leaves behind) has Done disabled, so it falls through to Delete Line.
+    const done = card.getByRole('button', { name: 'Done', exact: true });
+    if ((await textInput.count()) > 0 && (await done.isEnabled())) {
+      await done.click({ timeout: 5_000 });
       await expect(card).toHaveCount(0, { timeout: 5_000 });
     }
     if ((await card.count()) === 0 && (await rows.count()) > rowCountBefore) {
       const addedRow = rows.last();
-      await addedRow.hover();
-      await addedRow.locator('.line-edit-trigger').click();
+      await addedRow.hover({ timeout: 5_000 });
+      await addedRow.locator('.line-edit-trigger').click({ timeout: 5_000 });
     }
     if ((await card.count()) > 0) {
-      await card.getByRole('button', { name: 'Delete Line', exact: true }).click();
+      await card
+        .getByRole('button', { name: 'Delete Line', exact: true })
+        .click({ timeout: 5_000 });
       await expect(card).toHaveCount(0, { timeout: 5_000 });
     }
     await expect(rows).toHaveCount(rowCountBefore);

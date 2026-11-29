@@ -30,8 +30,9 @@ vi.mock('@/js/toast', () => ({
 
 import { toast } from '@/js/toast';
 
-// The first part's text input takes focus on mount, as the real CollabScriptLinePart does
-// (deferred there, which the shared focus tests allow for by flushing promises).
+// The first part's text input takes focus on mount. The real CollabScriptLinePart defers
+// that to a requestAnimationFrame + nextTick, which these unit tests don't exercise (the
+// E2E specs do).
 const PartStub = defineComponent({
   props: {
     part: { type: Object, required: true },
@@ -98,9 +99,11 @@ function line(overrides: Partial<DraftScriptLine> = {}): DraftScriptLine {
 }
 
 function mountEditor(
-  overrides: Partial<InstanceType<typeof CollabScriptLineEditor>['$props']> = {}
+  overrides: Partial<InstanceType<typeof CollabScriptLineEditor>['$props']> = {},
+  attach = false
 ) {
   return mount(CollabScriptLineEditor, {
+    attachTo: attach ? document.body : undefined,
     props: {
       page: 1,
       line: line(),
@@ -263,10 +266,8 @@ describe('CollabScriptLineEditor', () => {
 
   describe('keyboard focus on Cue/Gap lines', () => {
     describeCardLineFocus((lineType) =>
-      mount(CollabScriptLineEditor, {
-        attachTo: document.body,
-        props: {
-          page: 1,
+      mountEditor(
+        {
           line: line({
             line_type: lineType,
             line_parts:
@@ -274,16 +275,9 @@ describe('CollabScriptLineEditor', () => {
                 ? line().line_parts
                 : [],
           }),
-          acts: [act(1)],
-          scenes: [scene(1, 1)],
-          characters: [],
-          characterGroups: [],
-          previousLine: null,
-          nextLine: null,
-          stageDirectionStyles: [],
         },
-        global: { stubs },
-      })
+        true
+      )
     );
   });
 

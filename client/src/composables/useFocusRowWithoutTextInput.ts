@@ -7,7 +7,8 @@ import { LINE_TYPES } from '@/constants/lineTypes';
  * lands on such a line, and Esc/Up/Down would stop working.
  *
  * Focuses the card row itself (it must carry `tabindex="-1"` and its own `.self`
- * Up/Down handlers), deferred a tick so it runs after children mount/unmount.
+ * Up/Down handlers). On an in-place type change it is deferred a tick, so it runs after
+ * the old text input has unmounted and focus has fallen away.
  *
  * @param rowRef Template ref to the card's root element (a Bootstrap-Vue-Next
  *   component instance, hence `$el`).

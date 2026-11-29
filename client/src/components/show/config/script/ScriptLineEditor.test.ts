@@ -166,12 +166,13 @@ describe('ScriptLineEditor', () => {
   );
 
   it.each([
-    ['dialogue', LINE_TYPES.DIALOGUE],
-    ['stage direction', LINE_TYPES.STAGE_DIRECTION],
+    ['cue', LINE_TYPES.CUE_LINE, 'dialogue', LINE_TYPES.DIALOGUE],
+    ['cue', LINE_TYPES.CUE_LINE, 'stage direction', LINE_TYPES.STAGE_DIRECTION],
+    ['spacing', LINE_TYPES.SPACING, 'dialogue', LINE_TYPES.DIALOGUE],
   ])(
-    'puts focus on the new text input, not the row, when a cue line is switched to %s in place',
-    async (_n, newType) => {
-      wrapper = mountEditor({ modelValue: makeLine({ line_type: LINE_TYPES.CUE_LINE }) }, true);
+    'puts focus on the new text input, not the row, when a %s line is switched to %s in place',
+    async (_from, fromType, _to, newType) => {
+      wrapper = mountEditor({ modelValue: makeLine({ line_type: fromType }) }, true);
       await flushPromises();
       expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
 
