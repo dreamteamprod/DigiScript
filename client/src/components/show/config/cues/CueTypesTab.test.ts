@@ -142,6 +142,14 @@ describe('CueTypesTab', () => {
       expect(w.text()).not.toContain('could not be loaded');
     });
 
+    it('does not flash the failure banner on the very first render', () => {
+      setCues({}, false);
+      vi.spyOn(useScriptStore(), 'loadCues').mockReturnValue(new Promise(() => {}));
+
+      // No waiting: this is what is on screen before the load has started.
+      expect(mountTab().text()).not.toContain('could not be loaded');
+    });
+
     it('says so when the cues stop being loaded after the tab was open', async () => {
       const w = mountTab();
       expect(w.text()).not.toContain('could not be loaded');

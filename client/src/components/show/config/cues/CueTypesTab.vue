@@ -198,7 +198,9 @@ watch(deleteOpen, (open) => {
   });
 });
 
-const loadingCues = ref(false);
+// Loading from the start when the cues are not there yet, so the first render is not mistaken
+// for a failure.
+const loadingCues = ref(!scriptStore.cuesLoaded);
 /** The counts are blank because the cues could not be loaded, which the person is told. */
 const countsMissing = computed(() => !scriptStore.cuesLoaded && !loadingCues.value);
 
