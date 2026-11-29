@@ -2,14 +2,16 @@ import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import CueTypeImportDialog from './CueTypeImportDialog.vue';
-import { buttonByText, cueTypeStubs, LX, SND, setCueTypes } from './cueTypeTestUtils';
+import { buttonByText, cueTypeStubs, LX, ModalStub, SND, setCueTypes } from './cueTypeTestUtils';
 import { toast } from '@/js/toast';
 import { useShowStore } from '@/stores/show';
 import type { CueType } from '@/types/api/cues';
 
 enableAutoUnmount(afterEach);
 
-vi.mock('@/js/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/js/toast', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}));
 
 const other = (id: number, prefix: string, description: string, colour = '#b3261e'): CueType => ({
   id,
@@ -56,6 +58,8 @@ describe('CueTypeImportDialog', () => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
     setCueTypes([LX, SND]);
+    // The list is refreshed once after an import; each test that cares says what that gives.
+    vi.spyOn(useShowStore(), 'getCueTypes').mockResolvedValue(true);
   });
 
   describe('choosing', () => {
@@ -157,6 +161,70 @@ describe('CueTypeImportDialog', () => {
       expect(toast.success).toHaveBeenCalledTimes(1);
       expect(toast.success).toHaveBeenCalledWith('Imported 3 cue types');
       expect(w.emitted('update:modelValue')?.at(-1)).toEqual([false]);
+    });
+
+    it('refreshes the cue types once, after the last one, not after each', async () => {
+      const calls: string[] = [];
+      vi.spyOn(useShowStore(), 'addCueType').mockImplementation(async (type) => {
+        calls.push(`add ${type.prefix}`);
+        return true;
+      });
+      vi.spyOn(useShowStore(), 'getCueTypes').mockImplementation(async () => {
+        calls.push('refresh');
+        return true;
+      });
+      const w = await open();
+
+      await importButton(w).trigger('click');
+      await flushPromises();
+
+      expect(calls).toEqual(['add PYRO', 'add SM', 'add SMOKE', 'refresh']);
+    });
+
+    it('does not refresh when nothing was imported', async () => {
+      vi.spyOn(useShowStore(), 'addCueType').mockResolvedValue(false);
+      const refresh = vi.spyOn(useShowStore(), 'getCueTypes').mockResolvedValue(true);
+      const w = await open();
+
+      await importButton(w).trigger('click');
+      await flushPromises();
+
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('still reports the import, with a warning, when the refresh fails', async () => {
+      vi.spyOn(useShowStore(), 'addCueType').mockResolvedValue(true);
+      vi.spyOn(useShowStore(), 'getCueTypes').mockResolvedValue(false);
+      const w = await open();
+
+      await importButton(w).trigger('click');
+      await flushPromises();
+
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(toast.success).toHaveBeenCalledWith('Imported 3 cue types');
+      expect(w.emitted('update:modelValue')?.at(-1)).toEqual([false]);
+    });
+
+    it('cannot be closed by Esc, a click outside or the X while types are being added', async () => {
+      let finish: (ok: boolean) => void = () => {};
+      vi.spyOn(useShowStore(), 'addCueType').mockReturnValue(
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        })
+      );
+      const w = await open();
+      const modal = () => w.findComponent(ModalStub).props();
+      expect(modal().noCloseOnEsc).toBe(false);
+
+      await importButton(w).trigger('click');
+
+      expect(modal()).toMatchObject({
+        noCloseOnEsc: true,
+        noCloseOnBackdrop: true,
+        noHeaderClose: true,
+      });
+      finish(true);
+      await flushPromises();
     });
 
     it('says "1 cue type" for a single import', async () => {
@@ -263,9 +331,7 @@ describe('CueTypeImportDialog', () => {
       const w = mountDialog();
       await flushPromises();
 
-      expect(
-        w.findComponent({ name: 'BSpinner' }).exists() || w.find('bspinner-stub').exists()
-      ).toBe(true);
+      expect(w.find('b-spinner-stub').exists()).toBe(true);
       expect(rows(w)).toHaveLength(0);
     });
 

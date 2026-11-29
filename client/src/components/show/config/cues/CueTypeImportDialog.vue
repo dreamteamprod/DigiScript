@@ -3,6 +3,9 @@
     :model-value="modelValue"
     title="Import Cue Types"
     size="lg"
+    :no-close-on-esc="busy"
+    :no-close-on-backdrop="busy"
+    :no-header-close="busy"
     @update:model-value="(value: boolean) => emit('update:modelValue', value)"
     @hidden="reset"
   >
@@ -165,23 +168,39 @@ async function load(): Promise<void> {
   phase.value = 'choose';
 }
 
-/** Add the given types one at a time, then report once. */
+function addOne(type: CueType): Promise<boolean> {
+  return showStore.addCueType(
+    { prefix: type.prefix, description: type.description, colour: type.colour },
+    { quiet: true }
+  );
+}
+
+/**
+ * Add the given types one at a time, then refresh the list once and report once. The dialog
+ * cannot be closed while this runs, so the counts below can only belong to this attempt.
+ */
 async function run(types: CueType[]): Promise<void> {
+  if (busy.value) return;
   busy.value = true;
   const missed: CueType[] = [];
+  let refreshed = true;
   try {
     for (const type of types) {
-      const ok = await showStore.addCueType(
-        { prefix: type.prefix, description: type.description, colour: type.colour },
-        { quiet: true }
-      );
+      // One at a time on purpose: each failure is recorded against its own type, and the
+      // order the types were chosen in is kept.
+      const ok = await addOne(type); // NOSONAR
       if (ok) imported.value += 1;
       else missed.push(type);
     }
+    // The types were added without refreshing, so the list is brought up to date once.
+    if (missed.length < types.length) refreshed = await showStore.getCueTypes();
   } finally {
     busy.value = false;
   }
   failed.value = missed;
+  if (!refreshed) {
+    toast.warning('Imported, but the cue types could not be refreshed. Reload the page.');
+  }
   if (missed.length === 0) {
     toast.success(`Imported ${imported.value} cue ${imported.value === 1 ? 'type' : 'types'}`);
     emit('update:modelValue', false);

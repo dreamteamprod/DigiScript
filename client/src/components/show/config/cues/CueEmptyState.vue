@@ -13,6 +13,7 @@
             :key="suggestion.prefix"
             type="button"
             class="suggestion-chip"
+            :disabled="locked"
             @click="emit('new-type', suggestion)"
           >
             <span class="swatch" :style="{ background: suggestion.colour }" aria-hidden="true" />
@@ -24,13 +25,26 @@
           saved.
         </p>
         <div class="cue-empty-actions">
-          <button type="button" class="btn btn-success" @click="emit('new-type', null)">
+          <button
+            type="button"
+            class="btn btn-success"
+            :disabled="locked"
+            @click="emit('new-type', null)"
+          >
             New Cue Type
           </button>
-          <button type="button" class="btn btn-outline-info" @click="emit('import')">
+          <button
+            type="button"
+            class="btn btn-outline-info"
+            :disabled="locked"
+            @click="emit('import')"
+          >
             Import from Another Show
           </button>
         </div>
+        <output v-if="locked" class="cue-empty-caption d-block mt-3">
+          Cue types cannot be changed while a show is running.
+        </output>
       </template>
       <template v-else>
         <h5>No cue types yet</h5>
@@ -45,7 +59,11 @@
 <script setup lang="ts">
 import { SUGGESTED_CUE_TYPES, type SuggestedCueType } from '@/constants/cueTypeSuggestions';
 
-defineProps<{ canEditShow: boolean }>();
+defineProps<{
+  canEditShow: boolean;
+  /** A show is running, so cue types cannot be added. */
+  locked?: boolean;
+}>();
 
 const emit = defineEmits<{
   /** Open the new cue type form, pre-filled with a suggestion when one was chosen. */

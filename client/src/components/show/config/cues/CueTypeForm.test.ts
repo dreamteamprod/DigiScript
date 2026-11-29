@@ -287,6 +287,19 @@ describe('CueTypeForm', () => {
       expect(w.emitted('done')).toHaveLength(1);
     });
 
+    it('does not save when the type being edited has gone', async () => {
+      const update = vi.spyOn(useShowStore(), 'updateCueType').mockResolvedValue(true);
+      const w = mountForm({ mode: 'edit', cueType: LX });
+      await prefixInput(w).setValue('LX2');
+
+      await w.setProps({ cueType: null });
+      await w.find('form').trigger('submit');
+      await flushPromises();
+
+      expect(update).not.toHaveBeenCalled();
+      expect(w.emitted('done')).toBeUndefined();
+    });
+
     it('stays open with the changes when saving fails', async () => {
       vi.spyOn(useShowStore(), 'updateCueType').mockResolvedValue(false);
       const w = mountForm({ mode: 'edit', cueType: LX });

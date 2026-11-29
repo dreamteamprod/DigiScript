@@ -65,7 +65,7 @@ const props = defineProps<{
   counts: Map<number, number> | null;
   /** Show Edit and Delete. */
   canChange: boolean;
-  /** The buttons are shown but cannot be used (a show is running, or a request is in flight). */
+  /** The buttons are shown but cannot be used, because a show is running. */
   disabled: boolean;
   /** The type whose panel is open. */
   editingId: number | null;

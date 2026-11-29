@@ -9,12 +9,33 @@ vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }));
 
+type Store = ReturnType<typeof useShowStore>;
+
 function cueType(id: number, prefix: string): CueType {
   return { id, show_id: 1, prefix, description: null, colour: '#ffd23f' };
 }
 
 const ok = (body: unknown = {}) => ({ ok: true, json: async () => body }) as Response;
 const bad = () => ({ ok: false, json: async () => ({}) }) as Response;
+const LIST = '/api/v1/show/cues/types';
+
+const MUTATIONS: [string, (s: Store) => Promise<boolean>, string, string, unknown][] = [
+  [
+    'addCueType',
+    (s) => s.addCueType({ prefix: 'LX', colour: '#fff' }),
+    'POST',
+    LIST,
+    { prefix: 'LX', colour: '#fff' },
+  ],
+  [
+    'updateCueType',
+    (s) => s.updateCueType({ id: 1, prefix: 'LX' }),
+    'PATCH',
+    LIST,
+    { id: 1, prefix: 'LX' },
+  ],
+  ['deleteCueType', (s) => s.deleteCueType(7), 'DELETE', `${LIST}?id=7`, undefined],
+];
 
 describe('show store cue types', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
@@ -30,60 +51,68 @@ describe('show store cue types', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each([
-    ['addCueType', (s: ReturnType<typeof useShowStore>) => s.addCueType({ prefix: 'LX' }), 'POST'],
-    [
-      'updateCueType',
-      (s: ReturnType<typeof useShowStore>) => s.updateCueType({ id: 1, prefix: 'LX' }),
-      'PATCH',
-    ],
-    ['deleteCueType', (s: ReturnType<typeof useShowStore>) => s.deleteCueType(1), 'DELETE'],
-  ])('%s sends a %s request and reports success', async (_name, act, method) => {
-    const store = useShowStore();
-    fetchMock
-      .mockResolvedValueOnce(ok())
-      .mockResolvedValueOnce(ok({ cue_types: [cueType(1, 'LX')] }));
+  describe.each(MUTATIONS)('%s', (_name, act, method, url, body) => {
+    it(`sends a ${method} to ${url} with the right body, then refreshes and reports success`, async () => {
+      const store = useShowStore();
+      fetchMock
+        .mockResolvedValueOnce(ok())
+        .mockResolvedValueOnce(ok({ cue_types: [cueType(1, 'LX')] }));
 
-    expect(await act(store)).toBe(true);
+      expect(await act(store)).toBe(true);
 
-    expect(fetchMock.mock.calls[0][1].method).toBe(method);
-    expect(store.cueTypes).toEqual([cueType(1, 'LX')]);
-    expect(toast.success).toHaveBeenCalledTimes(1);
-  });
+      const [sentUrl, init] = fetchMock.mock.calls[0];
+      expect(sentUrl).toContain(url);
+      expect(init.method).toBe(method);
+      expect(init.body === undefined ? undefined : JSON.parse(init.body)).toEqual(body);
+      expect(fetchMock.mock.calls[1][0]).toContain(LIST);
+      expect(store.cueTypes).toEqual([cueType(1, 'LX')]);
+      expect(toast.success).toHaveBeenCalledTimes(1);
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
 
-  it.each([
-    ['addCueType', (s: ReturnType<typeof useShowStore>) => s.addCueType({ prefix: 'LX' })],
-    ['updateCueType', (s: ReturnType<typeof useShowStore>) => s.updateCueType({ id: 1 })],
-    ['deleteCueType', (s: ReturnType<typeof useShowStore>) => s.deleteCueType(1)],
-  ])('%s reports a refused request as false, with an error toast', async (_name, act) => {
-    fetchMock.mockResolvedValueOnce(bad());
+    it('reports a refused request as false, with an error toast and no refresh', async () => {
+      fetchMock.mockResolvedValueOnce(bad());
 
-    expect(await act(useShowStore())).toBe(false);
+      expect(await act(useShowStore())).toBe(false);
 
-    expect(toast.error).toHaveBeenCalledTimes(1);
-    expect(toast.success).not.toHaveBeenCalled();
-  });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+    });
 
-  it.each([
-    ['addCueType', (s: ReturnType<typeof useShowStore>) => s.addCueType({ prefix: 'LX' })],
-    ['updateCueType', (s: ReturnType<typeof useShowStore>) => s.updateCueType({ id: 1 })],
-    ['deleteCueType', (s: ReturnType<typeof useShowStore>) => s.deleteCueType(1)],
-  ])(
-    '%s reports a request that could not be sent as false instead of rejecting',
-    async (_n, act) => {
+    it('reports a request that could not be sent as false instead of rejecting', async () => {
       fetchMock.mockRejectedValueOnce(new Error('offline'));
 
       expect(await act(useShowStore())).toBe(false);
-      expect(toast.error).toHaveBeenCalledTimes(1);
-    }
-  );
 
-  it('addCueType can skip its success toast, for callers that report once', async () => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['the refresh is refused', () => fetchMock.mockResolvedValueOnce(bad())],
+      ['the refresh cannot be sent', () => fetchMock.mockRejectedValueOnce(new Error('offline'))],
+    ])(
+      'still reports success, with a warning, when the change saved but %s',
+      async (_why, failRefresh) => {
+        fetchMock.mockResolvedValueOnce(ok());
+        failRefresh();
+
+        expect(await act(useShowStore())).toBe(true);
+
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(toast.success).toHaveBeenCalledTimes(1);
+        expect(toast.warning).toHaveBeenCalledTimes(1);
+      }
+    );
+  });
+
+  it('addCueType can leave the toast and the refresh to its caller', async () => {
     const store = useShowStore();
-    fetchMock.mockResolvedValueOnce(ok()).mockResolvedValueOnce(ok({ cue_types: [] }));
+    fetchMock.mockResolvedValueOnce(ok());
 
     expect(await store.addCueType({ prefix: 'LX' }, { quiet: true })).toBe(true);
 
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(toast.success).not.toHaveBeenCalled();
   });
 
@@ -95,41 +124,82 @@ describe('show store cue types', () => {
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
-  it('reloads the cues when a cue type has gone, as its cues went with it', async () => {
-    const store = useShowStore();
-    const scriptStore = useScriptStore();
-    store.cueTypes = [cueType(1, 'LX'), cueType(2, 'SND')];
-    scriptStore.cuesLoaded = true;
-    const loadCues = vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
-    fetchMock.mockResolvedValueOnce(ok({ cue_types: [cueType(1, 'LX')] }));
+  describe('getCueTypes', () => {
+    it('reports whether it worked, and never rejects', async () => {
+      const store = useShowStore();
+      fetchMock.mockResolvedValueOnce(ok({ cue_types: [] }));
+      expect(await store.getCueTypes()).toBe(true);
 
-    await store.getCueTypes();
+      fetchMock.mockResolvedValueOnce(bad());
+      expect(await store.getCueTypes()).toBe(false);
 
-    expect(loadCues).toHaveBeenCalledTimes(1);
-  });
+      fetchMock.mockRejectedValueOnce(new Error('offline'));
+      expect(await store.getCueTypes()).toBe(false);
+    });
 
-  it('does not reload the cues when no cue type has gone', async () => {
-    const store = useShowStore();
-    const scriptStore = useScriptStore();
-    store.cueTypes = [cueType(1, 'LX')];
-    scriptStore.cuesLoaded = true;
-    const loadCues = vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
-    fetchMock.mockResolvedValueOnce(ok({ cue_types: [cueType(1, 'LX'), cueType(2, 'SND')] }));
+    it('keeps the cue types it had when it fails', async () => {
+      const store = useShowStore();
+      store.cueTypes = [cueType(1, 'LX')];
+      fetchMock.mockRejectedValueOnce(new Error('offline'));
 
-    await store.getCueTypes();
+      await store.getCueTypes();
 
-    expect(loadCues).not.toHaveBeenCalled();
-  });
+      expect(store.cueTypes).toEqual([cueType(1, 'LX')]);
+    });
 
-  it('does not load cues that were never loaded', async () => {
-    const store = useShowStore();
-    const scriptStore = useScriptStore();
-    store.cueTypes = [cueType(1, 'LX')];
-    const loadCues = vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
-    fetchMock.mockResolvedValueOnce(ok({ cue_types: [] }));
+    function withCues() {
+      const store = useShowStore();
+      const scriptStore = useScriptStore();
+      store.cueTypes = [cueType(1, 'LX'), cueType(2, 'SND')];
+      scriptStore.cuesLoaded = true;
+      return { store, scriptStore };
+    }
 
-    await store.getCueTypes();
+    it('reloads the cues when a cue type has gone, as its cues went with it', async () => {
+      const { store, scriptStore } = withCues();
+      const loadCues = vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
+      fetchMock.mockResolvedValueOnce(ok({ cue_types: [cueType(1, 'LX')] }));
 
-    expect(loadCues).not.toHaveBeenCalled();
+      await store.getCueTypes();
+
+      expect(loadCues).toHaveBeenCalledTimes(1);
+      expect(scriptStore.cuesLoaded).toBe(true);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('stops treating the cues as loaded, and says so, when they cannot be reloaded', async () => {
+      const { store, scriptStore } = withCues();
+      vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(false);
+      fetchMock.mockResolvedValueOnce(ok({ cue_types: [cueType(1, 'LX')] }));
+
+      expect(await store.getCueTypes()).toBe(true);
+
+      expect(scriptStore.cuesLoaded).toBe(false);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(store.cueTypes).toEqual([cueType(1, 'LX')]);
+    });
+
+    it('does not reload the cues when no cue type has gone', async () => {
+      const { store, scriptStore } = withCues();
+      const loadCues = vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
+      fetchMock.mockResolvedValueOnce(
+        ok({ cue_types: [cueType(1, 'LX'), cueType(2, 'SND'), cueType(3, 'FLY')] })
+      );
+
+      await store.getCueTypes();
+
+      expect(loadCues).not.toHaveBeenCalled();
+    });
+
+    it('does not load cues that were never loaded', async () => {
+      const { store, scriptStore } = withCues();
+      scriptStore.cuesLoaded = false;
+      const loadCues = vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
+      fetchMock.mockResolvedValueOnce(ok({ cue_types: [] }));
+
+      await store.getCueTypes();
+
+      expect(loadCues).not.toHaveBeenCalled();
+    });
   });
 });

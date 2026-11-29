@@ -30,7 +30,14 @@ export const RBAC_ROLES = [
 
 /** A BModal stand-in: renders its title, body and footer (with `cancel`) while open. */
 export const ModalStub = defineComponent({
-  props: { modelValue: { type: Boolean, default: false }, title: { type: String, default: '' } },
+  props: {
+    modelValue: { type: Boolean, default: false },
+    title: { type: String, default: '' },
+    // What a real BModal uses to refuse Esc, a click outside and the header X.
+    noCloseOnEsc: { type: Boolean, default: false },
+    noCloseOnBackdrop: { type: Boolean, default: false },
+    noHeaderClose: { type: Boolean, default: false },
+  },
   emits: ['update:modelValue', 'hidden'],
   setup(props, { emit, slots }) {
     watch(

@@ -10,6 +10,7 @@
     <CueEmptyState
       v-else-if="showStore.cueTypes.length === 0"
       :can-edit-show="systemStore.isShowEditor"
+      :locked="isLiveSession"
       @new-type="(suggestion) => emit('new-type', suggestion)"
       @import="emit('import')"
     />

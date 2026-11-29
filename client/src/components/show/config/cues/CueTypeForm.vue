@@ -214,6 +214,8 @@ async function save(): Promise<void> {
   touchedPrefix.value = true;
   touchedColour.value = true;
   if (!canSave.value || !colour.value) return;
+  // Editing needs a type to edit (it can go while the panel is open).
+  if (props.mode === 'edit' && !props.cueType) return;
   submitting.value = true;
   error.value = null;
   const values = {

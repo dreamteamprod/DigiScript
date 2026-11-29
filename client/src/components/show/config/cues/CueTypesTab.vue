@@ -4,6 +4,13 @@
       A show is running. Cue types cannot be changed until the session ends.
     </output>
 
+    <output v-if="countsMissing" class="counts-banner">
+      The number of cues of each type could not be loaded.
+      <BButton size="sm" variant="outline-light" class="ms-2" @click="loadCounts">
+        Try Again
+      </BButton>
+    </output>
+
     <div v-if="hasTypes" class="header">
       <span class="caption flex-fill">
         The kinds of cue used in this show.
@@ -107,7 +114,10 @@ const deleting = ref<CueType | null>(null);
 const deleteOpen = ref(false);
 const importOpen = ref(false);
 const newButton = ref<{ $el?: HTMLElement } | null>(null);
+// Where focus goes back to when the panel closes, and when the delete dialog does. They are kept
+// apart so that opening one while the other is open does not lose the first one's place.
 let opener: HTMLElement | null = null;
+let deleteOpener: HTMLElement | null = null;
 
 /** Starts afresh whenever a different panel opens, so it takes its own starting values. */
 const panelKey = computed(() => `panel_${panelCounter.value}`);
@@ -149,7 +159,7 @@ function startEdit(type: CueType, from: HTMLElement): void {
 
 function startDelete(type: CueType, from: HTMLElement): void {
   if (isLiveSession.value) return;
-  opener = from;
+  deleteOpener = from;
   deleting.value = type;
   deleteOpen.value = true;
 }
@@ -178,8 +188,31 @@ watch(
   }
 );
 
+// The delete dialog gives the focus back to the Delete button it came from.
+watch(deleteOpen, (open) => {
+  if (open) return;
+  const target = deleteOpener;
+  deleteOpener = null;
+  void nextTick(() => {
+    if (target?.isConnected) target.focus();
+  });
+});
+
+const loadingCues = ref(false);
+/** The counts are blank because the cues could not be loaded, which the person is told. */
+const countsMissing = computed(() => !scriptStore.cuesLoaded && !loadingCues.value);
+
+async function loadCounts(): Promise<void> {
+  loadingCues.value = true;
+  try {
+    await scriptStore.loadCues();
+  } finally {
+    loadingCues.value = false;
+  }
+}
+
 onMounted(async () => {
-  if (!scriptStore.cuesLoaded) await scriptStore.loadCues();
+  if (!scriptStore.cuesLoaded) await loadCounts();
 });
 
 defineExpose({ startNew: (prefill: SuggestedCueType | null) => startNew(prefill), openImport });
@@ -189,6 +222,17 @@ defineExpose({ startNew: (prefill: SuggestedCueType | null) => startNew(prefill)
 .caption {
   color: var(--bs-gray-500);
   font-size: 0.8125rem;
+}
+
+.counts-banner {
+  display: block;
+  margin-bottom: 0.625rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--bs-warning);
+  border-radius: 0.25rem;
+  color: var(--bs-warning);
+  font-size: 0.875rem;
+  font-weight: 700;
 }
 
 .live-banner {

@@ -3,6 +3,9 @@
     :model-value="modelValue"
     title="Delete Cue Type"
     size="md"
+    :no-close-on-esc="busy"
+    :no-close-on-backdrop="busy"
+    :no-header-close="busy"
     @update:model-value="(value: boolean) => emit('update:modelValue', value)"
     @hidden="reset"
   >
@@ -90,7 +93,7 @@ function reset(): void {
 }
 
 async function remove(): Promise<void> {
-  if (!props.cueType || !canDelete.value) return;
+  if (!props.cueType || !canDelete.value || busy.value) return;
   busy.value = true;
   error.value = null;
   let ok = false;

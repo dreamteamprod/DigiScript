@@ -112,6 +112,46 @@ describe('CueTypesTab', () => {
       expect(load).toHaveBeenCalledTimes(1);
     });
 
+    it('says the counts could not be loaded, and Try Again loads them', async () => {
+      setCues({}, false);
+      const load = vi.spyOn(useScriptStore(), 'loadCues').mockResolvedValue(false);
+      const w = mountTab();
+      await flushPromises();
+
+      expect(w.find('output').text()).toContain('could not be loaded');
+      expect(cells(w, 0)[3].text()).toBe('–');
+
+      load.mockImplementation(async () => {
+        setCues({ '1': [cue(1, 1)] });
+        return true;
+      });
+      await buttonByText(w, 'Try Again')!.trigger('click');
+      await flushPromises();
+
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(w.text()).not.toContain('could not be loaded');
+      expect(cells(w, 0)[3].text()).toBe('1');
+    });
+
+    it('does not say the counts failed to load while they are loading', async () => {
+      setCues({}, false);
+      vi.spyOn(useScriptStore(), 'loadCues').mockReturnValue(new Promise(() => {}));
+      const w = mountTab();
+      await flushPromises();
+
+      expect(w.text()).not.toContain('could not be loaded');
+    });
+
+    it('says so when the cues stop being loaded after the tab was open', async () => {
+      const w = mountTab();
+      expect(w.text()).not.toContain('could not be loaded');
+
+      setCues({}, false);
+      await flushPromises();
+
+      expect(w.text()).toContain('could not be loaded');
+    });
+
     it('updates the counts when cues change', async () => {
       const w = mountTab();
       expect(cells(w, 0)[3].text()).toBe('4');
@@ -257,6 +297,24 @@ describe('CueTypesTab', () => {
 
       expect(panel(w).exists()).toBe(false);
       expect(document.activeElement).toBe(edit.element);
+    });
+
+    it('gives the focus back to where each one came from, even when both were open', async () => {
+      const w = mountTab();
+      const editA = rowButton(w, 'Edit LX');
+      const deleteB = rowButton(w, 'Delete SND');
+      editA.element.focus();
+      await editA.trigger('click');
+      deleteB.element.focus();
+      await deleteB.trigger('click');
+
+      await buttonByText(dialog(w, 'Delete Cue Type') as never, 'Keep SND')!.trigger('click');
+      await flushPromises();
+      expect(document.activeElement).toBe(deleteB.element);
+
+      await buttonByText(panel(w) as never, 'Cancel')!.trigger('click');
+      await flushPromises();
+      expect(document.activeElement).toBe(editA.element);
     });
 
     it('closes when the type being edited is deleted by someone else', async () => {

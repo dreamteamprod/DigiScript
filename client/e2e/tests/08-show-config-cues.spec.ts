@@ -138,26 +138,30 @@ const OTHER_SHOWS = {
 test('imports cue types chosen from other shows', async () => {
   const importUrl = '**/api/v1/show/cues/types/import';
   await page.route(importUrl, (route) => route.fulfill({ json: OTHER_SHOWS }));
-  await page.locator('.tab-pane.active button:has-text("Import from Another Show")').click();
-  await waitForModal(page, 'Import Cue Types');
-  const dialog = page.locator('.modal.show');
-  const row = (prefix: string) => dialog.locator('.import-row').filter({ hasText: prefix });
+  try {
+    await page.locator('.tab-pane.active button:has-text("Import from Another Show")').click();
+    await waitForModal(page, 'Import Cue Types');
+    const dialog = page.locator('.modal.show');
+    const row = (prefix: string) => dialog.locator('.import-row').filter({ hasText: prefix });
 
-  await expect(dialog.locator('.import-row')).toHaveCount(5);
-  // LX is already in this show, so it starts unticked, with a note.
-  await expect(row('LX')).toContainText('This show already has LX');
-  await expect(row('LX').locator('input')).not.toBeChecked();
-  await expect(row('PYRO').locator('input')).toBeChecked();
-  await expect(dialog.getByRole('button', { name: 'Import 4 Cue Types' })).toBeEnabled();
-  await docShot(page, 'config_show/cue_type_import');
+    await expect(dialog.locator('.import-row')).toHaveCount(5);
+    // LX is already in this show, so it starts unticked, with a note.
+    await expect(row('LX')).toContainText('This show already has LX');
+    await expect(row('LX').locator('input')).not.toBeChecked();
+    await expect(row('PYRO').locator('input')).toBeChecked();
+    await expect(dialog.getByRole('button', { name: 'Import 4 Cue Types' })).toBeEnabled();
+    await docShot(page, 'config_show/cue_type_import');
 
-  await row('SND').locator('input').uncheck();
-  await row('SMOKE').locator('input').uncheck();
-  await dialog.getByRole('button', { name: 'Import 2 Cue Types' }).click();
-  await waitForModalClosed(page);
-  await page.unroute(importUrl);
-  await expect(page.locator('td:has-text("PYRO")').first()).toBeVisible();
-  await expect(page.locator('td:has-text("SM")').first()).toBeVisible();
+    await row('SND').locator('input').uncheck();
+    await row('SMOKE').locator('input').uncheck();
+    await dialog.getByRole('button', { name: 'Import 2 Cue Types' }).click();
+    await waitForModalClosed(page);
+  } finally {
+    // The route must not outlive this step, even if an assertion above failed.
+    await page.unroute(importUrl);
+  }
+  await expect(page.getByRole('cell', { name: 'PYRO', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'SM', exact: true })).toBeVisible();
 });
 
 test('the imported cue types can be deleted again', async () => {

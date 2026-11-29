@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import CueTypeDeleteDialog from './CueTypeDeleteDialog.vue';
-import { buttonByText, cueTypeStubs, LX, setCueTypes } from './cueTypeTestUtils';
+import { buttonByText, cueTypeStubs, LX, ModalStub, setCueTypes } from './cueTypeTestUtils';
 import { useShowStore } from '@/stores/show';
 
 enableAutoUnmount(afterEach);
@@ -118,6 +118,29 @@ describe('CueTypeDeleteDialog', () => {
 
     expect(remove).toHaveBeenCalledTimes(1);
     expect(deleteButton(w).attributes('disabled')).toBeDefined();
+    finish(true);
+    await flushPromises();
+  });
+
+  it('cannot be closed by Esc, a click outside or the X while the delete is running', async () => {
+    let finish: (ok: boolean) => void = () => {};
+    vi.spyOn(useShowStore(), 'deleteCueType').mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      })
+    );
+    const w = mountDialog();
+    const modal = () => w.findComponent(ModalStub).props();
+    expect(modal().noCloseOnEsc).toBe(false);
+    await tick(w).setValue(true);
+
+    await deleteButton(w).trigger('click');
+
+    expect(modal()).toMatchObject({
+      noCloseOnEsc: true,
+      noCloseOnBackdrop: true,
+      noHeaderClose: true,
+    });
     finish(true);
     await flushPromises();
   });
