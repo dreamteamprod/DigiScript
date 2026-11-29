@@ -82,9 +82,9 @@ function setup(options: { cueTypes?: unknown[]; admin?: boolean; live?: boolean 
     'getSceneList',
     'getCharacterList',
     'getCharacterGroupList',
-    'getCueTypes',
     'getShowSessionData',
   ]);
+  vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(true);
   quiet(scriptStore, ['getCuts', 'getStageDirectionStyles']);
   vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
   vi.spyOn(scriptStore, 'getMaxPage').mockImplementation(async () => {
@@ -652,6 +652,22 @@ describe('CueEditor paging, loading and vanished lines', () => {
 
     expect(w.find('[role="alert"]').exists()).toBe(false);
     expect(toolbar(w).exists()).toBe(true);
+  });
+
+  it('says the cue types could not be loaded, rather than telling someone to add some', async () => {
+    const { showStore } = setup({ cueTypes: [] });
+    const getCueTypes = vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(false);
+    const w = await mountEditor();
+
+    expect(w.find('[role="alert"]').text()).toContain('could not be loaded');
+    expect(w.findComponent(CueEmptyState).exists()).toBe(false);
+
+    getCueTypes.mockResolvedValue(true);
+    await w.find('[role="alert"] button').trigger('click');
+    await flushPromises();
+
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+    expect(w.findComponent(CueEmptyState).exists()).toBe(true);
   });
 
   it('also reports a load error when the first page cannot be loaded', async () => {
