@@ -138,6 +138,19 @@ describe('CueEditor', () => {
     localStorage.clear();
   });
 
+  it('forgets recorded cue replacements when it opens, and when the revision changes', async () => {
+    const { scriptStore, showStore } = setup();
+    scriptStore.recordCueReplacements({ replaced_cues: { '5': 6 } });
+
+    await mountEditor();
+    expect(scriptStore.replacementCueId(5)).toBe(5);
+
+    scriptStore.recordCueReplacements({ replaced_cues: { '5': 6 } });
+    showStore.currentRevision = 2;
+    await flushPromises();
+    expect(scriptStore.replacementCueId(5)).toBe(5);
+  });
+
   it('shows an empty state, not the script, when there are no cue types', async () => {
     setup({ cueTypes: [] });
     const w = await mountEditor();

@@ -2068,6 +2068,8 @@ class TestCueReplacementIds(DigiScriptTestCase):
             self.show_id = seeded.show_id
             self.line_id = seeded.line_id
             self.revision_id = seeded.revision_id
+            self.act_id = seeded.act_id
+            self.scene_id = seeded.scene_id
 
             script = session.scalars(
                 select(Script).where(Script.show_id == seeded.show_id)
@@ -2252,6 +2254,154 @@ class TestCueReplacementIds(DigiScriptTestCase):
         self.assertEqual(group_id, body["group_id"])
         self.assertEqual({}, ws_data["replaced_groups"])
         self.assertEqual({shared_cue_id}, set(ws_data["replaced_cues"]))
+
+    def _share_with_other_revision(self, cue_id, group_id=None):
+        """Make the other revision reference an existing cue (and optionally a group)."""
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                CueAssociation(
+                    revision_id=self.other_revision_id,
+                    line_id=self.line_id,
+                    cue_id=cue_id,
+                    group_id=group_id,
+                    line_position=1,
+                )
+            )
+            session.commit()
+
+    def _assoc_pairs(self, revision_id):
+        """The (cue_id, group_id) pairs a revision holds on the line."""
+        with self._app.get_db().sessionmaker() as session:
+            return {
+                (a.cue_id, a.group_id)
+                for a in session.scalars(
+                    select(CueAssociation).where(
+                        CueAssociation.revision_id == revision_id,
+                        CueAssociation.line_id == self.line_id,
+                    )
+                ).all()
+            }
+
+    def test_group_fork_moves_only_the_current_revision(self):
+        """The current revision gets the new group and cues; the other keeps the old."""
+        group_id, cue_ids = self._add_group(shared=True)
+
+        body, _ = self._patch_group(group_id, cue_ids)
+
+        new_group_id = body["group_id"]
+        new_cue_ids = {int(k): v for k, v in body["replaced_cues"].items()}
+        self.assertEqual(
+            {(new_cue_ids[c], new_group_id) for c in cue_ids},
+            self._assoc_pairs(self.revision_id),
+        )
+        self.assertEqual(
+            {(c, group_id) for c in cue_ids},
+            self._assoc_pairs(self.other_revision_id),
+        )
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNotNone(session.get(CueGroup, group_id))
+            for cue_id in cue_ids:
+                self.assertIsNotNone(session.get(Cue, cue_id))
+
+    def test_group_fork_with_only_some_members_shared(self):
+        """A member only this revision uses is edited in place, so is not reported."""
+        group_id, cue_ids = self._add_group(shared=False)
+        self._share_with_other_revision(cue_ids[0], group_id)
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        self.assertNotEqual(group_id, body["group_id"])
+        self.assertEqual({group_id: body["group_id"]}, ws_data["replaced_groups"])
+        self.assertEqual({cue_ids[0]}, set(ws_data["replaced_cues"]))
+        pairs = self._assoc_pairs(self.revision_id)
+        self.assertIn((cue_ids[1], body["group_id"]), pairs)
+
+    def test_group_fork_that_adds_and_removes_members(self):
+        """New and removed members are in neither map; only the kept, shared one is."""
+        group_id, cue_ids = self._add_group(shared=True)
+        kept, removed = cue_ids
+
+        body, ws_data = self._patch(
+            "/api/v1/show/cues/groups",
+            {
+                "groupId": group_id,
+                "lineId": self.line_id,
+                "labelOverride": "Edited",
+                "cues": [
+                    {"id": kept, "ident": "1", "sortOrder": 0},
+                    {"ident": "7", "sortOrder": 1},
+                ],
+            },
+        )
+
+        self.assertEqual({kept}, set(ws_data["replaced_cues"]))
+        self.assertEqual({group_id: body["group_id"]}, ws_data["replaced_groups"])
+        current = self._assoc_pairs(self.revision_id)
+        self.assertEqual(2, len(current))
+        self.assertTrue(all(g == body["group_id"] for _, g in current))
+        self.assertNotIn(removed, {c for c, _ in current})
+        # The other revision still holds both original members.
+        self.assertEqual(
+            {(c, group_id) for c in cue_ids}, self._assoc_pairs(self.other_revision_id)
+        )
+
+    def test_second_fork_reports_the_latest_replacement_only(self):
+        """Editing the replacement again reports B -> C, not A -> C."""
+        cue_id = self._add_cue("1", shared=True)
+        first, _ = self._patch_cue(cue_id)
+        cue_b = first["cue_id"]
+
+        self._share_with_other_revision(cue_b)
+        second, ws_data = self._patch_cue(cue_b, ident="8")
+
+        cue_c = second["cue_id"]
+        self.assertNotIn(cue_c, (cue_id, cue_b))
+        self.assertEqual({cue_b: cue_c}, ws_data["replaced_cues"])
+
+    def test_cue_on_several_lines_of_one_revision_is_forked_for_this_line_only(self):
+        """A cue on two lines is shared even within one revision, so it forks."""
+        with self._app.get_db().sessionmaker() as session:
+            second_line = ScriptLine(
+                act_id=self.act_id,
+                scene_id=self.scene_id,
+                page=1,
+                line_type=ScriptLineType.DIALOGUE,
+            )
+            session.add(second_line)
+            session.flush()
+            second_line_id = second_line.id
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=second_line_id
+                )
+            )
+            session.commit()
+        cue_id = self._add_cue("1", shared=False)
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                CueAssociation(
+                    revision_id=self.revision_id,
+                    line_id=second_line_id,
+                    cue_id=cue_id,
+                    line_position=1,
+                )
+            )
+            session.commit()
+
+        body, ws_data = self._patch_cue(cue_id)
+
+        self.assertNotEqual(cue_id, body["cue_id"])
+        self.assertEqual({cue_id: body["cue_id"]}, ws_data["replaced_cues"])
+        with self._app.get_db().sessionmaker() as session:
+            untouched = session.get(
+                CueAssociation,
+                {
+                    "revision_id": self.revision_id,
+                    "line_id": second_line_id,
+                    "cue_id": cue_id,
+                },
+            )
+            self.assertIsNotNone(untouched)
 
 
 class TestCueLinePositions(DigiScriptTestCase):

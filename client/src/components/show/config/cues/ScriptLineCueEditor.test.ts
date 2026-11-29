@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import log from 'loglevel';
 import { flushPromises, mount } from '@vue/test-utils';
 import CueCard from './CueCard.vue';
 import ScriptLineCueEditor from './ScriptLineCueEditor.vue';
@@ -830,6 +831,64 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
 
     expect(w.emitted('target-gone')).toHaveLength(1);
     expect(w.emitted('follow')).toBeUndefined();
+  });
+
+  it('logs why a cue closed its card when it vanished with no recorded replacement', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    useScriptStore().cues = { '1': [cueOn(5, 1, '14')] };
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-cue', cueId: 5 },
+    });
+    await flushPromises();
+
+    useScriptStore().cues = { '1': [] };
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Open cue 5 is gone'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no recorded replacement'));
+    warn.mockRestore();
+  });
+
+  it('closes a group card, and logs why, when its group is deleted with nothing replacing it', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    groupOnLine();
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-group', groupId: 9, cueId: 7 },
+    });
+    await flushPromises();
+
+    const store = useScriptStore();
+    store.cues = { '1': [] };
+    store.cueGroups = [];
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(w.emitted('follow')).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Open group 9 is gone'));
+    warn.mockRestore();
+  });
+
+  it('closes a group card, naming the replacement in the log, when that is not on the line', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    groupOnLine();
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-group', groupId: 9, cueId: 7 },
+    });
+    await flushPromises();
+
+    const store = useScriptStore();
+    store.recordCueReplacements({ replaced_groups: { '9': 12 } });
+    store.cues = { '1': [] };
+    store.cueGroups = [];
+    await flushPromises();
+
+    expect(w.emitted('target-gone')).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('its replacement 12 is not on'));
+    warn.mockRestore();
   });
 
   it('closes the card when the replacement is not on this line', async () => {

@@ -224,6 +224,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import log from 'loglevel';
 import CueCard from '@/components/show/config/cues/CueCard.vue';
 import CueGroupCard from '@/components/show/config/cues/CueGroupCard.vue';
 import { useScriptDisplay } from '@/composables/useScriptDisplay';
@@ -444,6 +445,21 @@ const targetGroup = computed(() => {
 });
 
 /**
+ * A target that vanished with nothing to follow is treated as deleted. If it was really forked
+ * and the replacement was never reported (a lost message, say), the card closes wrongly, so
+ * leave a trace for debugging. `resolved` is where the lookup ended (the id itself if unmapped).
+ */
+function warnNoReplacement(kind: 'cue' | 'group', openId: number, resolved: number): void {
+  log.warn(
+    `Open ${kind} ${openId} is gone and ${
+      resolved === openId
+        ? 'has no recorded replacement'
+        : `its replacement ${resolved} is not on the line`
+    }; treating it as deleted`
+  );
+}
+
+/**
  * Follow the open card to the cue or group that replaced its target, if the server says one did.
  * Returns whether the card's target still exists. A target that is gone with no replacement
  * recorded, or one whose replacement is not on this line, was really deleted.
@@ -455,13 +471,19 @@ function followReplacement(): boolean {
     const onLine = scriptStore
       .groupedCuesForLine(props.line.id)
       .groups.some((g) => g.group.id === id);
-    if (!onLine) return false;
+    if (!onLine) {
+      warnNoReplacement('group', openGroupId.value as number, id);
+      return false;
+    }
     followedGroupId.value = id;
     emit('follow', { groupId: id });
     return true;
   }
   const id = scriptStore.replacementCueId(openCueId.value as number);
-  if (!scriptStore.cuesForLine(props.line.id).some((c) => c.id === id)) return false;
+  if (!scriptStore.cuesForLine(props.line.id).some((c) => c.id === id)) {
+    warnNoReplacement('cue', openCueId.value as number, id);
+    return false;
+  }
   followedCueId.value = id;
   emit('follow', { cueId: id });
   return true;

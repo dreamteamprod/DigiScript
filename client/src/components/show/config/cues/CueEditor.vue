@@ -193,6 +193,8 @@ function clampPage(pageNo: number): number {
 
 async function loadEverything(): Promise<void> {
   loadError.value = false;
+  // Replacements are only useful for ids from this session of the editor.
+  scriptStore.clearCueReplacements();
   let cuesLoaded = true;
   let maxPageLoaded = true;
   try {
@@ -235,6 +237,12 @@ async function loadEverything(): Promise<void> {
 }
 
 onBeforeMount(loadEverything);
+
+// Cue and group ids replaced in one revision mean nothing in another.
+watch(
+  () => showStore.currentRevision,
+  () => scriptStore.clearCueReplacements()
+);
 
 /** Load a page and the one before and after it. Only the page itself decides the result. */
 async function goToPageInner(pageNo: number): Promise<boolean> {
