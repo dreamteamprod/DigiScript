@@ -364,6 +364,35 @@ describe('CueCard (edit)', () => {
     expect(buttonByText(w as never, 'Delete Cue')!.attributes('disabled')).toBeDefined();
   });
 
+  it('enables Save and Delete again when the session ends with the card open', async () => {
+    const { showStore } = setup({ live: true });
+    const w = mountEdit();
+    await flushPromises();
+    await w.find('input.cue-number-input').setValue('15');
+    expect(buttonByText(w as never, 'Save Cue')!.attributes('disabled')).toBeDefined();
+
+    showStore.currentSession = null;
+    await flushPromises();
+
+    expect(buttonByText(w as never, 'Save Cue')!.attributes('disabled')).toBeUndefined();
+    expect(buttonByText(w as never, 'Delete Cue')!.attributes('disabled')).toBeUndefined();
+  });
+
+  it('still adds a cue during a live session, when only editing and deleting are switched off', async () => {
+    const { scriptStore } = setup({ live: true });
+    const add = vi.spyOn(scriptStore, 'addNewCue').mockResolvedValue(true);
+    const w = mountAdd();
+    await flushPromises();
+    await w.find('input.cue-number-input').setValue('20');
+
+    const addButton = buttonByText(w, 'Add LX 20')!;
+    expect(addButton.attributes('disabled')).toBeUndefined();
+    await addButton.trigger('click');
+    await flushPromises();
+
+    expect(add).toHaveBeenCalledWith({ cueType: 1, ident: '20', lineId: 102 });
+  });
+
   it('keeps the card and the typed number when saving fails', async () => {
     const { scriptStore } = setup();
     vi.spyOn(scriptStore, 'editCue').mockResolvedValue(false);
