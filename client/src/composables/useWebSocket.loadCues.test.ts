@@ -56,7 +56,8 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
     // useWebSocket keeps one module-level socket for the life of the module, so the
     // first connect() creates it and later ones are no-ops — reuse that one instance.
     useWebSocket().connect();
-    socket = FakeWebSocket.instances[0];
+    // The newest one is the live socket, even if an earlier test reconnected.
+    socket = FakeWebSocket.instances.at(-1)!;
     // Instantiate the store so it's registered for convention-based dispatch, exactly
     // as it would be once a component uses it.
     useScriptStore();

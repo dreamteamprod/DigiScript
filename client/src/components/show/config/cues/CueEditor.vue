@@ -238,10 +238,14 @@ async function loadEverything(): Promise<void> {
 
 onBeforeMount(loadEverything);
 
-// Cue and group ids replaced in one revision mean nothing in another.
+// Cue and group ids replaced in one revision mean nothing in another. Only a switch from one
+// revision to another counts: the revision going from unknown to loaded (or being reset and
+// reloaded) is the same revision, and what was recorded for it is still good.
 watch(
   () => showStore.currentRevision,
-  () => scriptStore.clearCueReplacements()
+  (next, previous) => {
+    if (next != null && previous != null && next !== previous) scriptStore.clearCueReplacements();
+  }
 );
 
 /** Load a page and the one before and after it. Only the page itself decides the result. */
