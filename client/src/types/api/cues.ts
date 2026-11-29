@@ -32,3 +32,13 @@ export interface LinePosition {
   act_id: number | null;
   scene_id: number | null;
 }
+
+/**
+ * Records replaced by an edit, as `{ old_id: new_id }`. A cue or group shared with another
+ * script revision is forked the first time it is edited, so it gets a new id. Sent in the
+ * PATCH responses and in the `LOAD_CUES` message; only forked records appear.
+ */
+export interface CueReplacements {
+  replaced_cues?: Record<string, number>;
+  replaced_groups?: Record<string, number>;
+}

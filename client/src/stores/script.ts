@@ -9,7 +9,40 @@ import type {
   CompiledScript,
   ScriptCut,
 } from '@/types/api/script';
-import type { Cue, CueGroup, LinePosition } from '@/types/api/cues';
+import type { Cue, CueGroup, CueReplacements, LinePosition } from '@/types/api/cues';
+
+/**
+ * Read `{ old_id: new_id }` pairs from a server payload. Anything malformed is dropped, and
+ * logged, since a dropped pair means a forked record will look deleted.
+ */
+function readIdMap(raw: unknown): Record<number, number> {
+  const result: Record<number, number> = {};
+  if (raw == null) return result;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    log.warn('Ignoring malformed cue replacements', raw);
+    return result;
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const oldId = Number(key);
+    if (Number.isInteger(oldId) && Number.isInteger(value)) {
+      result[oldId] = value as number;
+    } else {
+      log.warn('Ignoring malformed cue replacement', key, value);
+    }
+  }
+  return result;
+}
+
+/** Follow `id` through `map` to the last record that replaced it (itself if none did). */
+function followIdMap(map: Record<number, number>, id: number): number {
+  const seen = new Set<number>();
+  let current = id;
+  while (Object.hasOwn(map, current) && !seen.has(current)) {
+    seen.add(current);
+    current = map[current];
+  }
+  return current;
+}
 
 export const useScriptStore = defineStore('script', {
   state: () => ({
@@ -23,6 +56,18 @@ export const useScriptStore = defineStore('script', {
     linePositions: {} as Record<string, LinePosition>,
     /** Whether `loadCues` has succeeded at least once (an empty result is still "loaded"). */
     cuesLoaded: false,
+    /**
+     * Cues and groups that were forked when a revision-shared record was first edited, as
+     * old id -> id of the record that now stands in for it. Recorded from the PATCH response
+     * and the `LOAD_CUES` message, ahead of the reload that drops the old id.
+     *
+     * Entries can go stale: SQLite may reuse an id once its row is deleted, so an old entry
+     * could point at an unrelated record that took the id. Followers also check the target is
+     * on their line, and the maps are cleared whenever the cue editor opens or the current
+     * revision changes (`clearCueReplacements`), which bounds how long an entry can live.
+     */
+    replacedCueIds: {} as Record<number, number>,
+    replacedGroupIds: {} as Record<number, number>,
   }),
 
   getters: {
@@ -349,8 +394,37 @@ export const useScriptStore = defineStore('script', {
       this.script = {};
     },
 
-    /** Load the cues. Resolves `false` (never rejects) when they could not be loaded. */
-    async loadCues(): Promise<boolean> {
+    /** Remember which cues and groups were replaced by a fork (see `replacedCueIds`). */
+    recordCueReplacements(payload: unknown): void {
+      const { replaced_cues, replaced_groups } = (payload ?? {}) as CueReplacements;
+      Object.assign(this.replacedCueIds, readIdMap(replaced_cues));
+      Object.assign(this.replacedGroupIds, readIdMap(replaced_groups));
+    },
+
+    /** Forget every recorded replacement (the revision changed, or the editor was reopened). */
+    clearCueReplacements(): void {
+      this.replacedCueIds = {};
+      this.replacedGroupIds = {};
+    },
+
+    /** The id of the cue now standing in for `cueId`: itself unless it was forked. */
+    replacementCueId(cueId: number): number {
+      return followIdMap(this.replacedCueIds, cueId);
+    },
+
+    /** The id of the group now standing in for `groupId`: itself unless it was forked. */
+    replacementGroupId(groupId: number): number {
+      return followIdMap(this.replacedGroupIds, groupId);
+    },
+
+    /**
+     * Load the cues. Resolves `false` (never rejects) when they could not be loaded.
+     *
+     * Also the handler for the `LOAD_CUES` message, whose payload says which records an edit
+     * replaced. That is recorded first, so it is known by the time the reload drops the old ids.
+     */
+    async loadCues(replacements?: unknown): Promise<boolean> {
+      this.recordCueReplacements(replacements);
       try {
         const response = await fetch(makeURL('/api/v1/show/cues'));
         if (!response.ok) {
@@ -370,6 +444,20 @@ export const useScriptStore = defineStore('script', {
       }
     },
 
+    /** Record the replacements in a PATCH response. Never throws: the change itself succeeded. */
+    async recordReplacementsFrom(response: Response): Promise<void> {
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch (error) {
+        // The `LOAD_CUES` message normally carries the same mapping, but if that is late or
+        // lost too, a forked record will look deleted: leave a trace of why.
+        log.warn('Could not read cue replacements from response', error);
+        return;
+      }
+      this.recordCueReplacements(body);
+    },
+
     /**
      * Send one cue change, then refresh the cues.
      *
@@ -381,17 +469,19 @@ export const useScriptStore = defineStore('script', {
       send: () => Promise<Response>,
       messages: { success: string; error: string }
     ): Promise<boolean> {
+      let response: Response;
       try {
-        const response = await send();
-        if (!response.ok) {
-          toast.error(messages.error);
-          return false;
-        }
+        response = await send();
       } catch (error) {
         log.error(messages.error, error);
         toast.error(messages.error);
         return false;
       }
+      if (!response.ok) {
+        toast.error(messages.error);
+        return false;
+      }
+      await this.recordReplacementsFrom(response);
       if (await this.loadCues()) {
         toast.success(messages.success);
       } else {
