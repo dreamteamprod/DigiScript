@@ -218,23 +218,60 @@ export async function selectLines(page: Page, lineTexts: string[]): Promise<void
  * working and the card-focus keyboard hint shows. Shared by the classic (spec 10) and
  * collaborative (spec 15) editors, which use the same card markup and class names.
  *
- * Expects an open script editor whose last row is a saved dialogue line. Always leaves
- * the script as it found it, even when an assertion fails part-way, so a failure here
- * cannot cascade into later serial specs.
+ * Expects an open script editor whose last row is a saved single-part dialogue line
+ * (so the one text input Up opens onto is unambiguous). Always leaves the script as it
+ * found it, even when an assertion fails part-way, so a failure here cannot cascade into
+ * later serial specs.
+ *
+ * @param via `'add'` opens the line with its Add Cue/Add Gap footer button; `'switch'`
+ *   adds a Dialogue line and switches it to Cue/Gap with the line type buttons, which
+ *   changes the type of an already-open card (the classic editor does it in place, the
+ *   collaborative one remounts it).
  */
 export async function expectCardLineKeyboardNavigation(
   page: Page,
-  addButton: 'Add Cue' | 'Add Gap'
+  kind: 'Cue' | 'Gap',
+  via: 'add' | 'switch' = 'add'
 ): Promise<void> {
   const card = page.locator('.line-editor-card');
   const textInput = card.locator('input[type="text"]:visible');
   const rows = page.locator('.script-line-row');
   const rowCountBefore = await rows.count();
 
+  // Best-effort and independent of keyboard focus (which is what is under test), so a
+  // regression that strands focus cannot also strand the added line.
+  async function restoreScript(): Promise<void> {
+    if ((await textInput.count()) > 0) {
+      await card.getByRole('button', { name: 'Done', exact: true }).click();
+      await expect(card).toHaveCount(0, { timeout: 5_000 });
+    }
+    if ((await card.count()) === 0 && (await rows.count()) > rowCountBefore) {
+      const addedRow = rows.last();
+      await addedRow.hover();
+      await addedRow.locator('.line-edit-trigger').click();
+    }
+    if ((await card.count()) > 0) {
+      await card.getByRole('button', { name: 'Delete Line', exact: true }).click();
+      await expect(card).toHaveCount(0, { timeout: 5_000 });
+    }
+    await expect(rows).toHaveCount(rowCountBefore);
+  }
+
+  let failed = false;
   try {
-    await page.click(`button:has-text("${addButton}")`);
-    // The card itself takes focus; without that, focus fell to <body> and none of the
-    // keys below did anything. Its own hint shows instead of the text-field one.
+    if (via === 'add') {
+      await page.getByRole('button', { name: `Add ${kind}`, exact: true }).click();
+    } else {
+      await page.getByRole('button', { name: 'Add Dialogue', exact: true }).click();
+      await expect(textInput).toBeFocused({ timeout: 5_000 });
+      await card
+        .getByRole('group', { name: 'Line type' })
+        .getByRole('button', { name: kind, exact: true })
+        .click();
+    }
+    // The card itself takes focus; without that, focus fell to <body> (or stayed on the
+    // clicked type button) and none of the keys below did anything. Its own hint shows
+    // instead of the text-field one.
     await expect(card).toBeFocused({ timeout: 5_000 });
     await expect(card.locator('.keyboard-hint-row')).toBeVisible();
     await expect(card.locator('.keyboard-hint')).toBeHidden();
@@ -252,22 +289,13 @@ export async function expectCardLineKeyboardNavigation(
     // Esc closes the (valid) line from the focused card.
     await page.keyboard.press('Escape');
     await expect(card).toHaveCount(0, { timeout: 5_000 });
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    // Whatever state we stopped in, put the script back: close a dialogue line left open
-    // by an early failure, then delete the cue/gap line that was added.
-    if ((await card.count()) > 0 && (await textInput.count()) > 0) {
-      await page.keyboard.press('Escape');
-      await expect(card).toHaveCount(0, { timeout: 5_000 });
-    }
-    if ((await card.count()) === 0 && (await rows.count()) > rowCountBefore) {
-      const addedRow = rows.last();
-      await addedRow.hover();
-      await addedRow.locator('.line-edit-trigger').click();
-    }
-    if ((await card.count()) > 0) {
-      await card.getByRole('button', { name: 'Delete Line' }).click();
-      await expect(card).toHaveCount(0, { timeout: 5_000 });
-    }
-    await expect(rows).toHaveCount(rowCountBefore);
+    // If the test already failed, a cleanup error must not replace the informative one.
+    await restoreScript().catch((cleanupError: unknown) => {
+      if (!failed) throw cleanupError;
+    });
   }
 }

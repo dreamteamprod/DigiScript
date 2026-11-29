@@ -6,11 +6,13 @@ import ScriptLineEditor from './ScriptLineEditor.vue';
 import { passthrough, SelectStub } from './testStubs';
 import { act, scene } from './testFixtures';
 import LineTypeSegmented from './LineTypeSegmented.vue';
+import { describeCardLineFocus } from './cardFocusTests';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
 // Mirrors the real ScriptLinePart's contract that matters here: its text input takes
-// focus on mount when `focusInput` is set (the first part), as the real component does.
+// focus when `focusInput` is set (the first part). The real one defers that to a
+// requestAnimationFrame + nextTick; this stub does it on mount.
 const PartStub = defineComponent({
   props: {
     modelValue: { type: Object, required: true },
@@ -138,73 +140,10 @@ describe('ScriptLineEditor', () => {
     });
   });
 
-  /** Dispatch a real key event at whatever currently holds focus, as a browser would. */
-  function pressKey(key: string): KeyboardEvent {
-    const event = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true });
-    document.activeElement?.dispatchEvent(event);
-    return event;
-  }
-
-  describe.each([
-    ['cue', LINE_TYPES.CUE_LINE],
-    ['spacing', LINE_TYPES.SPACING],
-  ])('a %s line, which has no text input to hold focus', (_name, lineType) => {
-    function mountAttached(): VueWrapper {
-      return mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true);
-    }
-
-    it('focuses the row itself, so Up/Down/Esc keep working', async () => {
-      wrapper = mountAttached();
-      await flushPromises();
-
-      const row = wrapper.find('.line-editor-card');
-      expect(document.activeElement).toBe(row.element);
-
-      pressKey('ArrowUp');
-      pressKey('ArrowDown');
-      expect(wrapper.emitted('navigateUp')).toHaveLength(1);
-      expect(wrapper.emitted('navigateDown')).toHaveLength(1);
-    });
-
-    it('closes on Esc sent to the focused element', async () => {
-      wrapper = mountAttached();
-      await flushPromises();
-      // Esc was already bound on the row, so only a focused row proves the fix.
-      expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
-
-      pressKey('Escape');
-
-      expect(wrapper.emitted('doneEditing')).toHaveLength(1);
-    });
-
-    it('prevents the arrow keys’ default scroll while navigating from the row', async () => {
-      wrapper = mountAttached();
-      await flushPromises();
-
-      expect(pressKey('ArrowDown').defaultPrevented).toBe(true);
-    });
-  });
-
-  it.each([
-    ['dialogue', LINE_TYPES.DIALOGUE],
-    ['stage direction', LINE_TYPES.STAGE_DIRECTION],
-  ])('leaves focus on the text input, not the row, for a %s line', async (_n, lineType) => {
-    wrapper = mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true);
-    await flushPromises();
-
-    const active = document.activeElement as HTMLElement;
-    expect(active.tagName).toBe('INPUT');
-    expect(active).not.toBe(wrapper.find('.line-editor-card').element);
-  });
-
-  it('ignores arrow keys bubbling up from an inner element (.self), leaving them to that element', async () => {
-    wrapper = mountEditor({ modelValue: makeLine({ line_type: LINE_TYPES.DIALOGUE }) }, true);
-    await flushPromises();
-    expect(document.activeElement?.tagName).toBe('INPUT');
-
-    pressKey('ArrowUp');
-
-    expect(wrapper.emitted('navigateUp')).toBeUndefined();
+  describe('keyboard focus on Cue/Gap lines', () => {
+    describeCardLineFocus((lineType) =>
+      mountEditor({ modelValue: makeLine({ line_type: lineType }) }, true)
+    );
   });
 
   it.each([
@@ -223,6 +162,23 @@ describe('ScriptLineEditor', () => {
       await flushPromises();
 
       expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
+    }
+  );
+
+  it.each([
+    ['dialogue', LINE_TYPES.DIALOGUE],
+    ['stage direction', LINE_TYPES.STAGE_DIRECTION],
+  ])(
+    'puts focus on the new text input, not the row, when a cue line is switched to %s in place',
+    async (_n, newType) => {
+      wrapper = mountEditor({ modelValue: makeLine({ line_type: LINE_TYPES.CUE_LINE }) }, true);
+      await flushPromises();
+      expect(document.activeElement).toBe(wrapper.find('.line-editor-card').element);
+
+      wrapper.findComponent(LineTypeSegmented).vm.$emit('update:modelValue', newType);
+      await flushPromises();
+
+      expect((document.activeElement as HTMLElement).tagName).toBe('INPUT');
     }
   );
 

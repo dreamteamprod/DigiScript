@@ -550,8 +550,13 @@ test('inserts a line from the add-line divider and deletes it again', async () =
 });
 
 test('Up/Down and Esc keep working on Cue and Gap lines, which have no text input to hold focus (#1545)', async () => {
-  await expectCardLineKeyboardNavigation(page, 'Add Cue');
-  await expectCardLineKeyboardNavigation(page, 'Add Gap');
+  await expectCardLineKeyboardNavigation(page, 'Cue');
+  await expectCardLineKeyboardNavigation(page, 'Gap');
+});
+
+test('Up/Down and Esc keep working after switching a line to Cue or Gap with the type buttons (#1545)', async () => {
+  await expectCardLineKeyboardNavigation(page, 'Cue', 'switch');
+  await expectCardLineKeyboardNavigation(page, 'Gap', 'switch');
 });
 
 test('Save commits the draft to the DB, not just the shared draft', async () => {

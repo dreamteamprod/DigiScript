@@ -135,10 +135,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { LINE_TYPES } from '@/constants/lineTypes';
+import { useFocusRowWithoutTextInput } from '@/composables/useFocusRowWithoutTextInput';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { computeValidActs, computeValidScenes } from '@/js/scriptLineActScene';
@@ -198,6 +199,7 @@ const scriptMode = computed(() => systemStore.currentShow?.script_mode ?? 0);
 // without the parent having to re-key/remount the editor.
 const lineType = computed(() => state.value.line_type);
 const rowRef = ref<{ $el: HTMLElement } | null>(null);
+useFocusRowWithoutTextInput(rowRef, lineType, { refocusOnTypeChange: true });
 
 /** Whether to show the Act/Scene selectors — decided once for the line this
  * editor opened on (there's no previous line to inherit from, or the
@@ -335,22 +337,8 @@ function onEsc(): void {
   else v$.value.$touch();
 }
 
-/** Lines with no text input to autofocus (Cue/Gap) would leave focus on <body>, so Esc
- * and Up/Down die. Focus the row itself (tabindex="-1"); its .self handlers cover
- * Up/Down and don't double-fire for events bubbling from inner inputs. Deferred a
- * tick so it runs after children mount/unmount. Runs on mount and whenever the type
- * switches in place (LineTypeSegmented doesn't remount this component). */
-function focusRowIfNoTextInput(): void {
-  if (lineType.value !== LINE_TYPES.DIALOGUE && lineType.value !== LINE_TYPES.STAGE_DIRECTION) {
-    nextTick(() => (rowRef.value?.$el as HTMLElement | undefined)?.focus());
-  }
-}
-
-watch(lineType, focusRowIfNoTextInput);
-
 onMounted(() => {
   v$.value.$touch();
-  focusRowIfNoTextInput();
   if (
     state.value.line_parts.length === 0 &&
     (lineType.value === LINE_TYPES.DIALOGUE || lineType.value === LINE_TYPES.STAGE_DIRECTION)
