@@ -42,6 +42,17 @@ describe('CueTypePicker', () => {
     setActivePinia(createPinia());
   });
 
+  it('draws each type in the colour this person sees, honouring their own override', () => {
+    const w = mountPicker(null, [1, 2]);
+    useUserStore().cueColourOverrides = [{ cue_type_id: 2, colour: '#123456' }] as never;
+
+    return w.vm.$nextTick().then(() => {
+      const swatch = (i: number) => radios(w)[i].find('.swatch').attributes('style');
+      expect(swatch(0)).toContain('rgb(255, 210, 63)');
+      expect(swatch(1)).toContain('rgb(18, 52, 86)');
+    });
+  });
+
   it('is a labelled radio group', () => {
     const w = mountPicker(null, [1, 2], { ariaLabel: 'Cue type for the group' });
 
