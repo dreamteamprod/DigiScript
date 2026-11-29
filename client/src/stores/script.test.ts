@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import log from 'loglevel';
 import type { ScriptLine } from '@/types/api/script';
 import type { Cue } from '@/types/api/cues';
 import { toast } from '@/js/toast';
@@ -335,6 +336,159 @@ describe('script store cue loading and results', () => {
 
     await expect(store.addNewCue({ cueType: 1, ident: '1', lineId: 2 })).resolves.toBe(true);
     expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the replacements in a LOAD_CUES payload before the reload lands', async () => {
+    const store = useScriptStore();
+    let seenDuringFetch: number | null = null;
+    stubFetch(() => {
+      // The old ids are dropped by this reload, so the mapping must already be known.
+      seenDuringFetch = store.replacementCueId(5);
+      return ok(cuesBody);
+    });
+
+    await store.loadCues({ replaced_cues: { '5': 6 }, replaced_groups: { '9': 12 } });
+
+    expect(seenDuringFetch).toBe(6);
+    expect(store.replacementGroupId(9)).toBe(12);
+  });
+
+  it('treats a plain reload, and an empty LOAD_CUES payload, as replacing nothing', async () => {
+    const store = useScriptStore();
+    stubFetch(() => ok(cuesBody));
+
+    await store.loadCues();
+    await store.loadCues({});
+
+    expect(store.replacementCueId(5)).toBe(5);
+    expect(store.replacementGroupId(9)).toBe(9);
+  });
+
+  it('follows a record through successive replacements', () => {
+    const store = useScriptStore();
+    store.recordCueReplacements({ replaced_cues: { '5': 6 } });
+    store.recordCueReplacements({ replaced_cues: { '6': 7 } });
+
+    expect(store.replacementCueId(5)).toBe(7);
+    expect(store.replacementCueId(6)).toBe(7);
+    expect(store.replacementCueId(7)).toBe(7);
+  });
+
+  it('ignores malformed replacements, and says so', () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const store = useScriptStore();
+
+    store.recordCueReplacements({
+      replaced_cues: {
+        five: 6, // key is not an id
+        '7': 'eight', // value is not an id
+        '8': null,
+        '9': '10', // a numeric string is not an id
+        '11': 12.5, // nor is a float
+      },
+    });
+    store.recordCueReplacements({ replaced_cues: [5, 6] }); // an array, not a map
+    store.recordCueReplacements({ replaced_groups: 'nonsense' });
+
+    for (const id of [7, 8, 9, 11, 0, 1]) expect(store.replacementCueId(id)).toBe(id);
+    expect(store.replacementGroupId(5)).toBe(5);
+    expect(store.replacedCueIds).toEqual({});
+    expect(store.replacedGroupIds).toEqual({});
+    expect(warn).toHaveBeenCalledTimes(7);
+    warn.mockRestore();
+  });
+
+  it('records nothing, and does not complain, when the payload has no replacements', () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const store = useScriptStore();
+
+    for (const payload of [null, undefined, {}, { replaced_cues: {}, replaced_groups: {} }]) {
+      store.recordCueReplacements(payload);
+    }
+
+    expect(store.replacedCueIds).toEqual({});
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('cannot loop on a cycle in the replacements', () => {
+    const store = useScriptStore();
+    store.recordCueReplacements({ replaced_cues: { '1': 2, '2': 1 } });
+
+    expect(store.replacementCueId(1)).toBe(1);
+    expect(store.replacementCueId(2)).toBe(2);
+  });
+
+  it('forgets every recorded replacement when cleared', () => {
+    const store = useScriptStore();
+    store.recordCueReplacements({ replaced_cues: { '5': 6 }, replaced_groups: { '9': 12 } });
+
+    store.clearCueReplacements();
+
+    expect(store.replacementCueId(5)).toBe(5);
+    expect(store.replacementGroupId(9)).toBe(9);
+  });
+
+  it.each([
+    [
+      'editCue',
+      (store: ReturnType<typeof useScriptStore>) =>
+        store.editCue({ cueId: 5, cueType: 1, ident: '2', lineId: 3 }),
+      { cue_id: 6, replaced_cues: { '5': 6 }, replaced_groups: {} },
+      [6, 9],
+    ],
+    [
+      'editCueGroup',
+      (store: ReturnType<typeof useScriptStore>) =>
+        store.editCueGroup({ groupId: 9, lineId: 3, cues: [{ id: 5, ident: '2', sortOrder: 0 }] }),
+      { group_id: 12, replaced_cues: { '5': 6 }, replaced_groups: { '9': 12 } },
+      [6, 12],
+    ],
+  ])(
+    '%s records what the server replaced from the response, before reloading',
+    async (_name, call, body, expected) => {
+      const store = useScriptStore();
+      let seenDuringFetch: number | null = null;
+      stubFetch((url, init) => {
+        if (isCuesRead(url, init)) {
+          seenDuringFetch = store.replacementCueId(5);
+          return ok(cuesBody);
+        }
+        return ok(body);
+      });
+
+      await expect(call(store)).resolves.toBe(true);
+
+      const [cueId, groupId] = expected;
+      expect(seenDuringFetch).toBe(6);
+      expect(store.replacementCueId(5)).toBe(cueId);
+      expect(store.replacementGroupId(9)).toBe(groupId);
+    }
+  );
+
+  it('still succeeds when a change response has no readable body, and logs it', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const store = useScriptStore();
+    stubFetch((url, init) =>
+      isCuesRead(url, init)
+        ? ok(cuesBody)
+        : {
+            ok: true,
+            json: async () => {
+              throw new SyntaxError('Unexpected end of JSON input');
+            },
+          }
+    );
+
+    await expect(store.editCue({ cueId: 5, cueType: 1, ident: '2', lineId: 3 })).resolves.toBe(
+      true
+    );
+    expect(store.replacementCueId(5)).toBe(5);
+    expect(warn).toHaveBeenCalledWith(
+      'Could not read cue replacements from response',
+      expect.any(SyntaxError)
+    );
+    warn.mockRestore();
   });
 
   it('reloads cue positions when a script page changes, once cues have been loaded', async () => {
