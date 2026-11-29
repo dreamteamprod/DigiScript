@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { useScriptStore } from '@/stores/script';
 import type { ActiveToast } from 'vue-toast-notification';
 
 let noLeaderToast: ActiveToast | null = null;
@@ -499,51 +500,89 @@ export const useShowStore = defineStore('show', {
       const response = await fetch(makeURL('/api/v1/show/cues/types'));
       if (response.ok) {
         const data = await response.json();
+        const before = this.cueTypes.map((t) => t.id);
         this.cueTypes = data.cue_types;
+        // Deleting a cue type deletes its cues too, and the server only announces the type
+        // change, so cues that were loaded for it have to be fetched again.
+        const kept = new Set(this.cueTypes.map((t) => t.id));
+        if (before.some((id) => !kept.has(id))) {
+          const scriptStore = useScriptStore();
+          if (scriptStore.cuesLoaded) await scriptStore.loadCues();
+        }
       } else {
         log.error('Unable to get cue types');
       }
     },
-    async addCueType(cueType: Partial<CueType>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/cues/types'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cueType),
-      });
-      if (response.ok) {
+    /**
+     * Add a cue type. Resolves to whether it worked (it never rejects). `quiet` skips the success
+     * toast, for callers that add several at once and report once themselves.
+     */
+    async addCueType(
+      cueType: Partial<CueType>,
+      options: { quiet?: boolean } = {}
+    ): Promise<boolean> {
+      try {
+        const response = await fetch(makeURL('/api/v1/show/cues/types'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cueType),
+        });
+        if (!response.ok) {
+          log.error('Unable to add new cue type');
+          toast.error('Unable to add new cue type');
+          return false;
+        }
         await this.getCueTypes();
-        toast.success('Added new cue type!');
-      } else {
-        log.error('Unable to add new cue type');
+        if (!options.quiet) toast.success('Added new cue type!');
+        return true;
+      } catch (error) {
+        log.error('Unable to add new cue type', error);
         toast.error('Unable to add new cue type');
+        return false;
       }
     },
-    async updateCueType(cueType: Partial<CueType>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/cues/types'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cueType),
-      });
-      if (response.ok) {
+    /** Change a cue type. Resolves to whether it worked (it never rejects). */
+    async updateCueType(cueType: Partial<CueType>): Promise<boolean> {
+      try {
+        const response = await fetch(makeURL('/api/v1/show/cues/types'), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cueType),
+        });
+        if (!response.ok) {
+          log.error('Unable to edit cue type');
+          toast.error('Unable to edit cue type');
+          return false;
+        }
         await this.getCueTypes();
         toast.success('Updated cue type!');
-      } else {
-        log.error('Unable to edit cue type');
+        return true;
+      } catch (error) {
+        log.error('Unable to edit cue type', error);
         toast.error('Unable to edit cue type');
+        return false;
       }
     },
-    async deleteCueType(id: number): Promise<void> {
-      const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(`${makeURL('/api/v1/show/cues/types')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
+    /** Delete a cue type and its cues. Resolves to whether it worked (it never rejects). */
+    async deleteCueType(id: number): Promise<boolean> {
+      try {
+        const params = new URLSearchParams({ id: String(id) });
+        const response = await fetch(`${makeURL('/api/v1/show/cues/types')}?${params}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (!response.ok) {
+          log.error('Unable to delete cue type');
+          toast.error('Unable to delete cue type');
+          return false;
+        }
         await this.getCueTypes();
         toast.success('Deleted cue type!');
-      } else {
-        log.error('Unable to delete cue type');
+        return true;
+      } catch (error) {
+        log.error('Unable to delete cue type', error);
         toast.error('Unable to delete cue type');
+        return false;
       }
     },
     async getImportableCueTypes(): Promise<unknown> {

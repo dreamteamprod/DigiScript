@@ -4,26 +4,51 @@ Go to the **Cues** section in the left sidebar to add cues to your script and co
 
 ### Cue Types
 
-The **Cue Types** tab allows you to Add, Edit, and Delete different cue types. Common examples include Lighting (LX), Sound (SND), or other technical cues specific to your production. When you first access this page, you'll see an empty cue types list:
+The **Cue Types** tab lists the kinds of cue used in this show. Common examples include Lighting (LX), Sound (SND), or other technical cues specific to your production. When a show has none yet, the tab offers **New Cue Type** and **Import from Another Show**:
 
 ![](../images/config_show/cue_types_empty.png)
 
+Only people who can edit the show can add, change or delete cue types. Everyone else sees the list, with a note saying so. While a show is running, cue types cannot be changed at all: the buttons are switched off and a banner says why.
+
 #### Creating Cue Types
 
-Click **New Cue Type** to create a new cue type. For each cue type, you'll need to specify:
-- **Prefix**: A short identifier (e.g., "LX" for lighting, "SND" for sound)
-- **Description**: A full description of the cue type
-- **Color**: A color code to visually distinguish this cue type in the interface
+Click **New Cue Type** to open the new cue type panel beside the list (below it on a narrow screen). For each cue type you need to give:
 
-After adding cue types, they will appear in the cue types overview:
+- **Prefix**: A short identifier of up to 5 characters (e.g., "LX" for lighting, "SND" for sound). Required.
+- **Description**: A fuller name, up to 100 characters. Optional.
+- **Colour**: Required. Choose one of the eight swatches, or **Other Colour** to pick any colour. No colour is chosen to begin with.
+
+The panel shows how the cue type will look as a cue in the Script Cues tab, and in the compact live view. **Save Cue Type** stays off until there is a prefix and a colour. If saving fails, the panel stays open with what you typed and says so.
+
+![](../images/config_show/cue_type_new.png)
+
+If you came from one of the suggestions on the Script Cues tab, the panel opens with that type filled in.
+
+After saving, the cue type appears in the list. The list shows a sample cue in the type's colour, the prefix and description, and how many cues of that type are in the current script revision:
 
 ![](../images/config_show/cue_types.png)
 
-The color you choose will be used throughout DigiScript to make different cue types instantly recognizable during configuration and live shows.
+The colour you choose is used throughout DigiScript to make cue types easy to recognise during configuration and live shows. Each person can override it for themselves in User Settings.
+
+#### Editing Cue Types
+
+Click **Edit** on a row to change that cue type in the same panel. The row being edited is highlighted. **Cancel** closes the panel without saving.
+
+![](../images/config_show/cue_type_edit.png)
+
+#### Deleting Cue Types
+
+Click **Delete** on a row. The dialog tells you how many cues of that type are in the current script revision, including none, and always warns that the type's cues and cue groups in every other revision are deleted too. The **Delete** button only works once you tick **I want to delete these cues**.
+
+![](../images/config_show/cue_type_delete.png)
 
 #### Importing Cue Types from Another Show
 
-If you have already configured cue types for another show, you can import them into the current show using the **Import Cue Type** button. This opens a panel listing all cue types from your other shows, grouped by show name. Click **Import** next to any cue type to add an independent copy to the current show — changes made after import do not affect the original show.
+If you have already set up cue types for another show, click **Import from Another Show** to copy them. The dialog lists the cue types of your other shows, grouped by show, with a tick box for each. Cue types are copied on their own: they are independent of the other show, and cues are not copied.
+
+A cue type whose prefix this show already has (ignoring capitals) starts unticked, with a note, but you can still tick it. The button shows how many you have ticked, such as **Import 3 Cue Types**, and is off when none are. The types are added one at a time and you get one message when they are done. If some could not be added, the dialog says which, and offers to try just those again.
+
+![](../images/config_show/cue_type_import.png)
 
 ### Adding Cues to the Script
 
@@ -33,7 +58,7 @@ The **Script Cues** tab is where you place cues in your script. It is the first 
 
 There is no edit mode and no Save button for the page. Every change saves as soon as you make it, and anyone else working on the show sees it straight away.
 
-If the show has no cue types yet, the tab asks you to add some first. Choose one of the common types (LX, SND, FLY or VID) to open the **New Cue Type** form with it filled in, or use **New Cue Type** or **Import from Another Show** to go to the Cue Types tab. If you do not have permission to edit the show, the tab asks you to ask someone who does.
+If the show has no cue types yet, the tab asks you to add some first. Choose one of the common types (LX, SND, FLY or VID) to open the new cue type panel with it filled in, or use **New Cue Type** or **Import from Another Show** to go to the Cue Types tab. If you do not have permission to edit the show, the tab asks you to ask someone who does.
 
 #### Moving around
 

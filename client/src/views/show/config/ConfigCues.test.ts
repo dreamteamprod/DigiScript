@@ -2,117 +2,21 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
-import { defineComponent, h, type PropType } from 'vue';
+import { defineComponent, h } from 'vue';
 import ConfigCues from './ConfigCues.vue';
 import { passthrough } from '@/components/show/config/script/testStubs';
-import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
-import { useUserStore } from '@/stores/user';
 import CueEditor from '@/components/show/config/cues/CueEditor.vue';
-import type { CueType } from '@/types/api/cues';
 
-// Renders the head/cell slots the view uses for its action buttons.
-const TableStub = defineComponent({
-  props: { items: { type: Array as PropType<unknown[]>, default: () => [] } },
-  render() {
-    return h('div', [
-      h('div', { class: 'head' }, this.$slots['head(btn)']?.({})),
-      ...this.items.map((item) => h('div', { class: 'row' }, this.$slots['cell(btn)']?.({ item }))),
-    ]);
+// Records what the page asks the Cue Types tab to do.
+const startNew = vi.fn();
+const openImport = vi.fn();
+const TypesTabStub = defineComponent({
+  setup(_, { expose }) {
+    expose({ startNew, openImport });
+    return () => h('div', { class: 'types-tab' });
   },
 });
-
-const RBAC_ROLES = [
-  { key: 'READ', value: 1 },
-  { key: 'WRITE', value: 2 },
-  { key: 'EXECUTE', value: 4 },
-];
-
-function mountView() {
-  return mount(ConfigCues, {
-    global: {
-      directives: { bModal: {} },
-      stubs: {
-        CueEditor: true,
-        CueCountStats: true,
-        PaginationControls: true,
-        BContainer: passthrough('div'),
-        BRow: passthrough('div'),
-        BCol: passthrough('div'),
-        BTabs: passthrough('div'),
-        BTab: passthrough('div'),
-        BTable: TableStub,
-        BButton: passthrough('button'),
-        BButtonGroup: passthrough('div'),
-        BModal: true,
-        BForm: true,
-        BFormGroup: true,
-        BFormInput: true,
-        BFormInvalidFeedback: true,
-        BSpinner: true,
-        BCard: true,
-        BCardHeader: true,
-        BCollapse: true,
-        IMdiChevronUp: true,
-        IMdiChevronDown: true,
-      },
-    },
-  });
-}
-
-describe('ConfigCues cue type actions', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia());
-    useSystemStore().rbacRoles = RBAC_ROLES;
-    const showStore = useShowStore();
-    vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(undefined as never);
-    showStore.cueTypes = [
-      { id: 1, prefix: 'LX', description: 'Lighting', colour: '#ff0000' } as CueType,
-    ];
-  });
-
-  function setRbac(show: number | null, cuetypes: number | null) {
-    const rbac: Record<string, [number, number][]> = {};
-    if (show != null) rbac.shows = [[1, show]];
-    if (cuetypes != null) rbac.cuetypes = [[1, cuetypes]];
-    const userStore = useUserStore();
-    userStore.currentUser = { id: 2, is_admin: false } as never;
-    userStore.currentRbac = rbac;
-  }
-
-  // The table stub renders only the view's own action slots, so this is exactly the
-  // set of buttons the view offers (modals and other tabs are stubbed out).
-  const ALL_ACTIONS = ['New Cue Type', 'Import Cue Type', 'Edit', 'Delete'];
-
-  function buttonLabels(w: ReturnType<typeof mountView>): string[] {
-    return w.findAll('button').map((b) => b.text().trim());
-  }
-
-  it('shows New, Import, Edit and Delete to someone who can edit the show', () => {
-    setRbac(2, 2);
-
-    expect(buttonLabels(mountView())).toEqual(ALL_ACTIONS);
-  });
-
-  it('hides every action from a cue editor who cannot edit the show', () => {
-    // Can write a cue type, but only has READ on the show: the server returns 403
-    // for cue type create/update/delete, so the buttons must not be offered.
-    setRbac(1, 2);
-    expect(useSystemStore().isCueEditor).toBe(true);
-    expect(useSystemStore().isShowEditor).toBe(false);
-
-    expect(buttonLabels(mountView())).toEqual([]);
-  });
-
-  it('shows the actions to an admin', () => {
-    setRbac(null, null);
-    useUserStore().currentUser = { id: 1, is_admin: true } as never;
-
-    expect(buttonLabels(mountView())).toEqual(ALL_ACTIONS);
-  });
-});
-
-// ── The empty state on Script Cues hands off to the Cue Types tab ───────────
 
 const TabsStub = defineComponent({
   props: { index: { type: Number, default: 0 } },
@@ -121,136 +25,91 @@ const TabsStub = defineComponent({
     return () => h('div', slots.default?.());
   },
 });
-const shown: string[] = [];
-const ModalStub = defineComponent({
-  props: { id: { type: String, default: '' } },
-  emits: ['show', 'hide', 'ok'],
-  setup(props, { expose, emit, slots }) {
-    expose({
-      show: () => {
-        shown.push(props.id);
-        emit('show');
-      },
-      hide: () => emit('hide'),
-    });
-    return () => h('div', { 'data-modal': props.id }, slots.default?.());
-  },
-});
-const InputStub = defineComponent({
-  props: { modelValue: { type: String, default: '' } },
-  setup(props) {
-    return () => h('input', { value: props.modelValue });
+
+// Shows each tab's title, so the order can be checked.
+const TabStub = defineComponent({
+  props: { title: { type: String, default: '' } },
+  setup(props, { slots }) {
+    return () => h('section', { 'data-title': props.title }, slots.default?.());
   },
 });
 
-function mountForHandoff() {
+function mountView() {
   return mount(ConfigCues, {
     global: {
-      directives: { bModal: {} },
       stubs: {
         CueEditor: true,
         CueCountStats: true,
-        PaginationControls: true,
+        CueTypesTab: TypesTabStub,
         BContainer: passthrough('div'),
         BRow: passthrough('div'),
         BCol: passthrough('div'),
         BTabs: TabsStub,
-        BTab: passthrough('div'),
-        BTable: TableStub,
-        BButton: passthrough('button'),
-        BButtonGroup: passthrough('div'),
-        BModal: ModalStub,
-        BForm: passthrough('form'),
-        BFormGroup: passthrough('div'),
-        BFormInput: InputStub,
-        BFormInvalidFeedback: true,
-        BSpinner: true,
-        BCard: true,
-        BCardHeader: true,
-        BCollapse: true,
-        IMdiChevronUp: true,
-        IMdiChevronDown: true,
+        BTab: TabStub,
       },
     },
   });
 }
 
-describe('ConfigCues hand-off from the Script Cues empty state', () => {
+const tabIndex = (w: ReturnType<typeof mountView>) => w.findComponent(TabsStub).props('index');
+
+describe('ConfigCues', () => {
   enableAutoUnmount(afterEach);
 
   beforeEach(() => {
     setActivePinia(createPinia());
-    shown.length = 0;
-    useSystemStore().rbacRoles = RBAC_ROLES;
-    useUserStore().currentUser = { id: 1, is_admin: true } as never;
-    const showStore = useShowStore();
-    vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(undefined as never);
-    vi.spyOn(showStore, 'getImportableCueTypes').mockResolvedValue({ cue_type_groups: [] });
-    showStore.cueTypes = [];
+    vi.clearAllMocks();
+    vi.spyOn(useShowStore(), 'getCueTypes').mockResolvedValue(undefined as never);
   });
 
-  const tabIndex = (w: ReturnType<typeof mountForHandoff>) =>
-    w.findComponent(TabsStub).props('index');
-  const field = (w: ReturnType<typeof mountForHandoff>, modal: string, index: number) =>
-    (w.find(`[data-modal="${modal}"]`).findAll('input')[index].element as HTMLInputElement).value;
+  it('starts on the Script Cues tab and loads the cue types', async () => {
+    const w = mountView();
+    await flushPromises();
 
-  it('starts on the Script Cues tab', () => {
-    expect(tabIndex(mountForHandoff())).toBe(0);
+    expect(tabIndex(w)).toBe(0);
+    expect(useShowStore().getCueTypes).toHaveBeenCalledTimes(1);
   });
 
-  it('a suggested type opens the Cue Types tab and the new type form, filled in', async () => {
-    const w = mountForHandoff();
+  it('has the Script Cues, Cue Types and Cue Counts tabs, in that order', () => {
+    const w = mountView();
 
-    w.findComponent(CueEditor).vm.$emit('new-type', {
-      prefix: 'LX',
-      description: 'Lighting',
-      colour: '#ffd23f',
+    const titles = w.findAll('section[data-title]').map((t) => t.attributes('data-title'));
+    expect(titles).toEqual(['Script Cues', 'Cue Types', 'Cue Counts']);
+    expect(w.find('section[data-title="Cue Types"] .types-tab').exists()).toBe(true);
+  });
+
+  describe('hand-off from the Script Cues empty state', () => {
+    it('a suggested type opens the Cue Types tab and the new type panel, filled in', async () => {
+      const w = mountView();
+      const suggestion = { prefix: 'LX', description: 'Lighting', colour: '#ffd23f' };
+
+      w.findComponent(CueEditor).vm.$emit('new-type', suggestion);
+      await flushPromises();
+
+      expect(tabIndex(w)).toBe(1);
+      expect(startNew).toHaveBeenCalledTimes(1);
+      expect(startNew).toHaveBeenCalledWith(suggestion);
     });
-    await flushPromises();
 
-    expect(tabIndex(w)).toBe(1);
-    expect(shown).toEqual(['new-cue-type']);
-    expect(field(w, 'new-cue-type', 0)).toBe('LX');
-    expect(field(w, 'new-cue-type', 1)).toBe('Lighting');
-    expect(field(w, 'new-cue-type', 2)).toBe('#ffd23f');
-  });
+    it('"New Cue Type" with no suggestion opens the panel empty', async () => {
+      const w = mountView();
 
-  it('"New Cue Type" with no suggestion opens the form empty', async () => {
-    const w = mountForHandoff();
+      w.findComponent(CueEditor).vm.$emit('new-type', null);
+      await flushPromises();
 
-    w.findComponent(CueEditor).vm.$emit('new-type', null);
-    await flushPromises();
-
-    expect(tabIndex(w)).toBe(1);
-    expect(shown).toEqual(['new-cue-type']);
-    expect(field(w, 'new-cue-type', 0)).toBe('');
-    expect(field(w, 'new-cue-type', 2)).toBe('#000000');
-  });
-
-  it('uses a suggestion once: the next time the form opens it is empty again', async () => {
-    const w = mountForHandoff();
-    w.findComponent(CueEditor).vm.$emit('new-type', {
-      prefix: 'SND',
-      description: 'Sound',
-      colour: '#2563c9',
+      expect(tabIndex(w)).toBe(1);
+      expect(startNew).toHaveBeenCalledWith(null);
     });
-    await flushPromises();
-    expect(field(w, 'new-cue-type', 0)).toBe('SND');
 
-    w.findComponent(CueEditor).vm.$emit('new-type', null);
-    await flushPromises();
+    it('"Import from Another Show" opens the Cue Types tab and the import dialog', async () => {
+      const w = mountView();
 
-    expect(field(w, 'new-cue-type', 0)).toBe('');
-  });
+      w.findComponent(CueEditor).vm.$emit('import');
+      await flushPromises();
 
-  it('"Import from Another Show" opens the Cue Types tab and the import dialog', async () => {
-    const w = mountForHandoff();
-
-    w.findComponent(CueEditor).vm.$emit('import');
-    await flushPromises();
-
-    expect(tabIndex(w)).toBe(1);
-    expect(shown).toEqual(['import-cue-type-modal']);
-    expect(useShowStore().getImportableCueTypes).toHaveBeenCalledTimes(1);
+      expect(tabIndex(w)).toBe(1);
+      expect(openImport).toHaveBeenCalledTimes(1);
+      expect(startNew).not.toHaveBeenCalled();
+    });
   });
 });
