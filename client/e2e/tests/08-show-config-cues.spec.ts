@@ -64,7 +64,6 @@ test('Import from Another Show opens the import dialog on the Cue Types tab', as
   await expect(page.locator('.modal.show')).toContainText(
     'No cue types available to import from other shows.'
   );
-  await docShot(page, 'config_show/cue_type_import');
   await page.locator('.modal.show .btn-close').click();
   await waitForModalClosed(page);
   await page.click('.nav-link:has-text("Script Cues")');
@@ -99,6 +98,78 @@ test('Cue Types tab shows New Cue Type and Import buttons', async () => {
   const pane = page.locator('.tab-pane.active');
   await expect(pane.locator('button:has-text("New Cue Type")')).toBeVisible();
   await expect(pane.locator('button:has-text("Import from Another Show")')).toBeVisible();
+});
+
+// The test show is the only one, so the other shows' cue types are supplied for this step.
+const OTHER_SHOWS = {
+  cue_type_groups: [
+    {
+      id: 101,
+      name: 'Hamlet',
+      cue_types: [
+        { id: 1001, show_id: 101, prefix: 'LX', description: 'Lighting', colour: '#ffd23f' },
+        { id: 1002, show_id: 101, prefix: 'PYRO', description: 'Pyrotechnics', colour: '#b3261e' },
+        {
+          id: 1003,
+          show_id: 101,
+          prefix: 'SM',
+          description: 'Stage management',
+          colour: '#adb5bd',
+        },
+      ],
+    },
+    {
+      id: 102,
+      name: 'Summer Revue',
+      cue_types: [
+        { id: 1004, show_id: 102, prefix: 'SND', description: 'Sound', colour: '#2563c9' },
+        {
+          id: 1005,
+          show_id: 102,
+          prefix: 'SMOKE',
+          description: 'Haze and smoke',
+          colour: '#6f42c1',
+        },
+      ],
+    },
+  ],
+};
+
+test('imports cue types chosen from other shows', async () => {
+  const importUrl = '**/api/v1/show/cues/types/import';
+  await page.route(importUrl, (route) => route.fulfill({ json: OTHER_SHOWS }));
+  await page.locator('.tab-pane.active button:has-text("Import from Another Show")').click();
+  await waitForModal(page, 'Import Cue Types');
+  const dialog = page.locator('.modal.show');
+  const row = (prefix: string) => dialog.locator('.import-row').filter({ hasText: prefix });
+
+  await expect(dialog.locator('.import-row')).toHaveCount(5);
+  // LX is already in this show, so it starts unticked, with a note.
+  await expect(row('LX')).toContainText('This show already has LX');
+  await expect(row('LX').locator('input')).not.toBeChecked();
+  await expect(row('PYRO').locator('input')).toBeChecked();
+  await expect(dialog.getByRole('button', { name: 'Import 4 Cue Types' })).toBeEnabled();
+  await docShot(page, 'config_show/cue_type_import');
+
+  await row('SND').locator('input').uncheck();
+  await row('SMOKE').locator('input').uncheck();
+  await dialog.getByRole('button', { name: 'Import 2 Cue Types' }).click();
+  await waitForModalClosed(page);
+  await page.unroute(importUrl);
+  await expect(page.locator('td:has-text("PYRO")').first()).toBeVisible();
+  await expect(page.locator('td:has-text("SM")').first()).toBeVisible();
+});
+
+test('the imported cue types can be deleted again', async () => {
+  for (const prefix of ['PYRO', 'SM']) {
+    await page.getByRole('button', { name: `Delete ${prefix}` }).click();
+    await waitForModal(page, 'Delete Cue Type');
+    const dialog = page.locator('.modal.show');
+    await dialog.getByLabel('I want to delete these cues').check();
+    await dialog.getByRole('button', { name: `Delete ${prefix} and Its Cues` }).click();
+    await waitForModalClosed(page);
+    await expect(page.getByRole('button', { name: `Delete ${prefix}` })).toHaveCount(0);
+  }
 });
 
 test('opens the New Cue Type panel, which cannot be saved until it has a prefix and colour', async () => {

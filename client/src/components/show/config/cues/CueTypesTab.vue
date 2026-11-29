@@ -187,7 +187,6 @@ defineExpose({ startNew: (prefill: SuggestedCueType | null) => startNew(prefill)
 
 <style scoped>
 .caption {
-  text-align: left;
   color: var(--bs-gray-500);
   font-size: 0.8125rem;
 }
@@ -201,6 +200,10 @@ defineExpose({ startNew: (prefill: SuggestedCueType | null) => startNew(prefill)
   color: var(--bs-warning);
   font-size: 0.875rem;
   font-weight: 700;
+}
+
+.header .caption {
+  text-align: left;
 }
 
 .header {

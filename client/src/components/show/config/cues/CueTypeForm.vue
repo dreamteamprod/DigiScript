@@ -244,7 +244,6 @@ onMounted(async () => {
 
 <style scoped>
 .type-panel {
-  text-align: left;
   padding: 1rem;
   background: var(--bs-body-bg, #222);
   border: 1px solid var(--bs-border-color, #444);
