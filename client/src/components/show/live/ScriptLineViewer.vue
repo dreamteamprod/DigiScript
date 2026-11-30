@@ -8,9 +8,7 @@
       <BRow v-if="needsIntervalBanner" class="interval-header">
         <template v-if="cuePositionRight">
           <BCol cols="9" class="interval-banner">
-            <div class="interval-banner-block" role="status">
-              <h3>{{ previousActLabel }} - Interval</h3>
-            </div>
+            <IntervalBanner :act-label="previousActLabel" />
           </BCol>
           <BCol
             cols="3"
@@ -43,9 +41,7 @@
             </BButton>
           </BCol>
           <BCol cols="9" class="interval-banner">
-            <div class="interval-banner-block" role="status">
-              <h3>{{ previousActLabel }} - Interval</h3>
-            </div>
+            <IntervalBanner :act-label="previousActLabel" />
           </BCol>
         </template>
       </BRow>
@@ -270,6 +266,7 @@
 </template>
 
 <script setup lang="ts">
+import IntervalBanner from './IntervalBanner.vue';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useScriptNavigation, getPreviousLineAcrossPages } from '@/composables/useScriptNavigation';
 import { useScriptDisplay } from '@/composables/useScriptDisplay';
@@ -338,19 +335,28 @@ const needsActSceneLabel = computed(() =>
   computeNeedsActSceneLabel(props.line, props.previousLine, props.cuts, scriptStore.getScriptPage)
 );
 
-const needsIntervalBanner = computed(() => {
+// The previous line that counts: fully cut lines are skipped, so the gate, the label and the
+// Start Interval payload all name the same act.
+const resolvedPreviousLine = computed<ScriptLine | null>(() => {
   let prev: ScriptLine | null = props.previousLine;
   while (prev != null && isWholeLineCut(prev, props.cuts)) {
     prev = getPreviousLineAcrossPages(prev, scriptStore.getScriptPage);
   }
-  if (prev == null || prev.act_id === props.line.act_id) return false;
-  const prevAct = props.acts.find((a) => a.id === prev!.act_id);
-  return prevAct?.interval_after === true;
+  return prev;
 });
 
-const previousActLabel = computed(
-  () => props.acts.find((a) => a.id === props.previousLine?.act_id)?.name ?? null
+const previousAct = computed(
+  () => props.acts.find((a) => a.id === resolvedPreviousLine.value?.act_id) ?? null
 );
+
+const needsIntervalBanner = computed(
+  () =>
+    resolvedPreviousLine.value != null &&
+    resolvedPreviousLine.value.act_id !== props.line.act_id &&
+    previousAct.value?.interval_after === true
+);
+
+const previousActLabel = computed(() => previousAct.value?.name ?? null);
 const actLabel = computed(() => props.acts.find((a) => a.id === props.line.act_id)?.name ?? null);
 const sceneLabel = computed(
   () => props.scenes.find((s) => s.id === props.line.scene_id)?.name ?? null
@@ -396,9 +402,7 @@ function addNewCue(): void {
 }
 
 function startInterval(): void {
-  if (!props.previousLine) return;
-  const actId = props.acts.find((a) => a.id === props.previousLine!.act_id)?.id;
-  if (actId != null) emit('start-interval', actId);
+  if (previousAct.value) emit('start-interval', previousAct.value.id);
 }
 
 function onClassChange(classAttrValue: string | null, oldClassAttrValue: string | null): void {
@@ -463,21 +467,6 @@ onUnmounted(() => {
 .cue-column-right.first-row {
   margin-top: calc(-1rem - var(--spacing-before, 0rem));
   padding-top: calc(1rem + var(--spacing-before, 0rem));
-}
-
-.interval-banner-block {
-  background: var(--bs-warning);
-  border-radius: var(--bs-border-radius, 4px);
-  color: #fff;
-  padding: 14px;
-  text-align: center;
-}
-
-.interval-banner-block h3 {
-  color: #fff;
-  font-size: 30px;
-  font-weight: 500;
-  margin: 0;
 }
 
 .interval-banner {

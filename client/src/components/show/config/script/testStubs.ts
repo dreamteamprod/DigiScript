@@ -56,6 +56,15 @@ export const SelectStub = defineComponent({
   },
 });
 
+/** The Bootstrap-Vue-Next layout and button components the live script viewers render. */
+export const layoutStubs = {
+  BContainer: passthrough('div'),
+  BRow: passthrough('div'),
+  BCol: passthrough('div'),
+  BButtonGroup: passthrough('div'),
+  BButton: passthrough('button'),
+};
+
 /** A BAlert stand-in — renders its default slot only while modelValue is true,
  * the one piece of real show/hide behaviour worth keeping in a stub. */
 export const AlertStub = defineComponent({
