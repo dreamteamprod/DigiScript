@@ -91,6 +91,17 @@ describe('ScriptLineViewer interval banner', () => {
     expect(wrapper.find('.interval-banner-block').exists()).toBe(false);
   });
 
+  it('shows neither banner nor Start Interval when the previous act has no interval', () => {
+    wrapper = mountViewer({
+      acts: [
+        { id: 1, name: 'Act 1', interval_after: false },
+        { id: 2, name: 'Act 2', interval_after: false },
+      ],
+    });
+    expect(wrapper.find('.interval-banner-block').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('Start Interval');
+  });
+
   it('shows Start Interval only to the script leader', () => {
     wrapper = mountViewer({ isScriptLeader: true });
     expect(wrapper.find('.interval-header button').text()).toBe('Start Interval');

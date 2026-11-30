@@ -343,8 +343,9 @@ const needsIntervalBanner = computed(() => {
   while (prev != null && isWholeLineCut(prev, props.cuts)) {
     prev = getPreviousLineAcrossPages(prev, scriptStore.getScriptPage);
   }
-  if (prev == null) return false;
-  return prev.act_id !== props.line.act_id;
+  if (prev == null || prev.act_id === props.line.act_id) return false;
+  const prevAct = props.acts.find((a) => a.id === prev!.act_id);
+  return prevAct?.interval_after === true;
 });
 
 const previousActLabel = computed(
