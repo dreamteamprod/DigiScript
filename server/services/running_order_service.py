@@ -13,7 +13,7 @@ all-or-nothing.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -180,18 +180,29 @@ def get_order_payload(session: Session, show: Show) -> Dict[str, Any]:
     )
 
 
+DraftCheck = Callable[[Session, Show], Optional[Dict[str, Any]]]
+
+#: Checks that can refuse an order change because the script is being edited. Each
+#: returns ``None`` to allow the change, or details of the blocking draft. The draft
+#: status work registers its check here; until then nothing blocks.
+DRAFT_CHECKS: List[DraftCheck] = []
+
+
 def check_script_draft(session: Session, show: Show) -> Optional[Dict[str, Any]]:
     """
-    Hook for refusing order changes while the script has an active draft.
+    Ask every registered draft check whether the script has an active draft.
 
-    The draft status is added in a later change; until then nothing blocks. Callers
-    answer ``409`` with ``{"reason": "draft", ...}`` when this returns a value, so the
-    hook can be filled in without changing any endpoint.
+    Callers answer ``409`` with ``{"reason": "draft", ...}`` when this returns a value,
+    so a check can be registered without changing any endpoint.
 
     :param session: Database session
     :param show: The show
     :returns: ``None`` when changes are allowed, otherwise details of the blocking draft
     """
+    for check in DRAFT_CHECKS:
+        details = check(session, show)
+        if details:
+            return details
     return None
 
 

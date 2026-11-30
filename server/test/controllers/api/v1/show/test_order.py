@@ -6,6 +6,7 @@ from models.session import ShowSession
 from models.show import Act, Scene, Show
 from models.stage import CrewAssignment, PropsAllocation
 from models.user import User
+from services import running_order_service
 from test.conftest import DigiScriptTestCase
 from test.helpers.order_fixtures import RunningOrderApiMixin
 from test.helpers.stage_fixtures import create_crew, create_prop
@@ -329,6 +330,34 @@ class TestPutOrder(OrderTestCase):
         self.assertTrue(
             {"GET_ACT_LIST", "GET_SCENE_LIST", "GET_RUNNING_ORDER"} <= actions
         )
+
+    def test_registered_draft_check_blocks_moves_and_deletes_but_not_adds(self):
+        a1 = self.add_act("A1")
+        a2 = self.add_act("A2")
+        s1 = self.add_scene(a1)
+        before = self.db_chains()
+        blocking = [lambda _session, _show: {"kind": "unsaved_draft"}]
+        with mock.patch.object(running_order_service, "DRAFT_CHECKS", blocking):
+            body = self.put_order([(a2, []), (a1, [s1])], expected=409)
+            self.assertEqual("draft", body["reason"])
+            self.assertEqual({"kind": "unsaved_draft"}, body["details"])
+            code, _ = self.api(
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": s1, "act_id": a2, "name": "S1"},
+            )
+            self.assertEqual(409, code)
+            code, _ = self.api("DELETE", f"/api/v1/show/scene?id={s1}")
+            self.assertEqual(409, code)
+            self.assertEqual(before, self.db_chains())
+            # adding and renaming stay allowed
+            self.add_scene(a1, "Added during a draft")
+            code, _ = self.api(
+                "PATCH",
+                "/api/v1/show/act",
+                {"id": a1, "name": "Renamed", "interval_after": True},
+            )
+            self.assertEqual(200, code)
 
     def test_refused_put_sends_nothing(self):
         self.make_scripted_pair()

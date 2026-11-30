@@ -1045,6 +1045,6 @@ def suggest_order(snapshot: ChainSnapshot, context: ScriptContext) -> Suggestion
         act_status = status_for(
             act_id, walked_acts, final_acts, act_id in scripted_acts
         )
-        act_page = page_of(s for s in scripted_here)
+        act_page = page_of(scripted_here)
         suggested_acts.append(SuggestedAct(act_id, act_status, act_page, scenes))
     return Suggestion(suggested_acts)

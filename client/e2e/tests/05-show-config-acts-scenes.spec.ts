@@ -38,7 +38,7 @@ test.afterAll(async () => {
 // "Next Scene" cell repeats its neighbour's name, and the existing Scenes tab lists
 // linked scenes twice. Match on the name column only and take the first row.
 function rowByName(name: string) {
-  const escaped = name.replace(/[()]/g, '\\$&');
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return page
     .locator('tr', {
       has: page.locator('td:first-child', { hasText: new RegExp(`^${escaped}$`) }),

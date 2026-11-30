@@ -611,10 +611,12 @@ class TestRebuildSnapshot(unittest.TestCase):
 
     def test_refuses_unknown_and_duplicate_ids(self):
         snap = linked([(1, [10])])
+        duplicate = ordered([(1, [10, 10])])
+        unknown = ordered([(1, [10]), (5, [])])
         with self.assertRaises(OrderStructureError):
-            rebuild_snapshot(snap, ordered([(1, [10, 10])]))
+            rebuild_snapshot(snap, duplicate)
         with self.assertRaises(OrderStructureError):
-            rebuild_snapshot(snap, ordered([(1, [10]), (5, [])]))
+            rebuild_snapshot(snap, unknown)
 
 
 class TestCheckStructure(unittest.TestCase):
