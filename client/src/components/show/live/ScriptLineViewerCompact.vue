@@ -372,12 +372,14 @@ onUnmounted(() => {
   background: var(--bs-warning);
   border-radius: var(--bs-border-radius, 4px);
   color: #fff;
-  padding: 0.75rem 1rem;
+  padding: 14px;
   text-align: center;
 }
 
 .interval-banner-block h3 {
   color: #fff;
+  font-size: 30px;
+  font-weight: 500;
   margin: 0;
 }
 
