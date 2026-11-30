@@ -428,6 +428,57 @@ class TestSuggestOrder(unittest.TestCase):
         self.assertEqual(STATUS_ADDED_CREATED, act.status)
         self.assertEqual(STATUS_ADDED_CREATED, act.scenes[0].status)
 
+    def test_suggestion_satisfies_a_consistent_script_across_revisions(self):
+        """Random shows whose script is satisfiable always get a suggestion without
+        disagreements, however many revisions see parts of it (each revision is a
+        subsequence of one global order, the acts are contiguous in it)."""
+        rng = random.Random(2026)
+        for _ in range(200):
+            scene_ids = list(range(10, 10 + rng.randint(2, 12)))
+            global_order = scene_ids[:]
+            rng.shuffle(global_order)
+            cuts = sorted(
+                rng.sample(
+                    range(1, len(global_order)),
+                    rng.randint(0, min(2, len(global_order) - 1)),
+                )
+            )
+            chunks = [global_order[i:j] for i, j in zip([0, *cuts], [*cuts, None])]
+            act_ids = list(range(1, len(chunks) + 1))
+            scene_act = {s: a for a, chunk in zip(act_ids, chunks) for s in chunk}
+            unscripted = [100 + i for i in range(rng.randint(0, 3))]
+            for i, s in enumerate(unscripted):
+                scene_act[s] = rng.choice(act_ids)
+
+            # the stored order is a random mess
+            listed = list(scene_act)
+            rng.shuffle(listed)
+            shuffled_acts = act_ids[:]
+            rng.shuffle(shuffled_acts)
+            snap = rebuild_snapshot(
+                ChainSnapshot(
+                    None,
+                    {a: ActLink(None, None) for a in act_ids},
+                    {s: SceneLink(a, None) for s, a in scene_act.items()},
+                ),
+                [
+                    OrderedAct(a, [s for s in listed if scene_act[s] == a])
+                    for a in shuffled_acts
+                ],
+            )
+
+            revisions = []
+            for rid in range(1, rng.randint(2, 4)):
+                keep = [s for s in global_order if rng.random() < 0.7]
+                revisions.append((rid, keep))
+            revisions.append((9, global_order))  # the current revision sees it all
+            ctx = script(*revisions, current=rng.choice([r[0] for r in revisions]))
+
+            result = suggest_order(snap, ctx)
+            self.assertEqual(
+                [], ctx.disagreements(flatten(result.ordered())), (revisions, snap)
+            )
+
     def test_suggestion_is_always_a_complete_partition(self):
         rng = random.Random(99)
         for _ in range(100):

@@ -118,7 +118,10 @@ class TestActRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
         a3 = self.add_act("A3")
         a4 = self.add_act("A4")
         with self._app.get_db().sessionmaker() as session:
-            session.get(Act, a1).previous_act_id = a3  # A1 <- A3 <- A2 <- A1 loop
+            # a genuine loop in the stored pointers: A1 <- A3 <- A2 <- A1
+            session.get(Act, a1).previous_act_id = a3
+            session.get(Act, a3).previous_act_id = a2
+            session.get(Act, a2).previous_act_id = a1
 
             session.commit()
 

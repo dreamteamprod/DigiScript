@@ -93,8 +93,12 @@ class TestMicrophoneSuggestRunningOrder(RunningOrderApiMixin, DigiScriptTestCase
 
     def test_loops_in_the_stored_chains_do_not_hang(self):
         with self._app.get_db().sessionmaker() as session:
-            session.get(Scene, self.s1).previous_scene_id = self.s2  # s1 <- s2 <- s1
-            session.get(Act, self.act1).previous_act_id = self.act2  # act1 <- act2
+            # genuine loops in the stored pointers: s1 <-> s2 and act1 <-> act2
+            session.get(Scene, self.s1).previous_scene_id = self.s2
+            session.get(Scene, self.s2).previous_scene_id = self.s1
+            session.get(Act, self.act1).previous_act_id = self.act2
+            session.get(Act, self.act2).previous_act_id = self.act1
+            session.get(Act, self.act1).first_scene_id = self.s1
             session.commit()
 
         def hang(*_):

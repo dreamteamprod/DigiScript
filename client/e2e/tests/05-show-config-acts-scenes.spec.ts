@@ -35,11 +35,15 @@ test.afterAll(async () => {
 });
 
 // The running order now links items as they are added, so a row's "Next Act" /
-// "Next Scene" cell repeats its neighbour's name. Match on the name column only.
+// "Next Scene" cell repeats its neighbour's name, and the existing Scenes tab lists
+// linked scenes twice. Match on the name column only and take the first row.
 function rowByName(name: string) {
-  return page.locator('tr', {
-    has: page.locator('td:first-child', { hasText: new RegExp(`^${name.replace(/[()]/g, '\\$&')}$`) }),
-  });
+  const escaped = name.replace(/[()]/g, '\\$&');
+  return page
+    .locator('tr', {
+      has: page.locator('td:first-child', { hasText: new RegExp(`^${escaped}$`) }),
+    })
+    .first();
 }
 
 // ── Acts ───────────────────────────────────────────────────────────────────
