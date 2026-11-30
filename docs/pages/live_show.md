@@ -69,6 +69,8 @@ Users with the show **Execute** role (and admins) can move the live show to a sp
 
 If your show has intervals configured between acts, an interval screen will automatically appear between the acts during the live show. The interval will only display if there is script content in both acts surrounding the interval.
 
+The interval appears as a solid amber banner reading, for example, "Act 1 - Interval", between the last line of one act and the first line of the next. In the full view the banner spans the script column, level with the **Start Interval** button in the cue column; in the compact view it spans the full width with **Start Interval** below it. Only the script leader sees the **Start Interval** button.
+
 ### Stage Manager Pane
 
 During a live show, you can enable a Stage Manager pane that displays props and scenery allocations for each scene. This provides a quick reference for stage management during performances.

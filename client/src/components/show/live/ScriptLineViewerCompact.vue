@@ -7,9 +7,9 @@
     <BContainer v-once fluid class="mx-0" style="margin: 0; padding: 0">
       <BRow v-if="needsIntervalBanner" class="interval-header">
         <BCol cols="12" class="interval-banner">
-          <BAlert variant="warning" style="margin: 0">
+          <div class="interval-banner-block" role="status">
             <h3>{{ previousActLabel }} - Interval</h3>
-          </BAlert>
+          </div>
         </BCol>
         <BCol
           v-if="isScriptLeader"
@@ -366,6 +366,19 @@ onUnmounted(() => {
   background: var(--bs-body-bg);
   margin-top: 1rem;
   padding-bottom: 1rem;
+}
+
+.interval-banner-block {
+  background: var(--bs-warning);
+  border-radius: var(--bs-border-radius, 4px);
+  color: #fff;
+  padding: 0.75rem 1rem;
+  text-align: center;
+}
+
+.interval-banner-block h3 {
+  color: #fff;
+  margin: 0;
 }
 
 .interval-banner {

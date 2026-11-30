@@ -31,6 +31,7 @@ import {
   waitForModalClosed,
   confirmDialog,
   addDialogueLine,
+  selectLines,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -407,9 +408,13 @@ test('creates and loads a COMPACT script mode show', async () => {
 
 test('seeds the compact show with a script and cues', async ({ request }) => {
   const api = await ShowApi.asAdmin(request);
-  await api.post('show/act', { name: 'Act 1', interval_after: false, previous_act_id: null });
+  // Act 1 has an interval after it, and Act 2 follows, so the live view has an interval banner.
+  await api.post('show/act', { name: 'Act 1', interval_after: true, previous_act_id: null });
   const actId = await api.idByName('show/act', 'acts', 'Act 1');
   await api.post('show/scene', { act_id: actId, name: 'Scene 1', previous_scene_id: null });
+  await api.post('show/act', { name: 'Act 2', interval_after: false, previous_act_id: actId });
+  const act2Id = await api.idByName('show/act', 'acts', 'Act 2');
+  await api.post('show/scene', { act_id: act2Id, name: 'Scene 2', previous_scene_id: null });
   await api.post('show/character', { name: 'Hamlet', description: '' });
   await api.post('show/character', { name: 'Ophelia', description: '' });
   await api.post('show/cues/types', { prefix: 'LX', description: 'Lighting', colour: '#e74c3c' });
@@ -429,6 +434,14 @@ test('seeds the compact show with a script and cues', async ({ request }) => {
   for (const [character, text] of lines) {
     await addDialogueLine(leaderPage, { act: 'Act 1', scene: 'Scene 1', character, text });
   }
+  // New lines inherit the previous line's act and scene; move the last one into Act 2.
+  await selectLines(leaderPage, ['I humbly thank you; well, well, well.']);
+  await leaderPage.click('button:has-text("Move to Scene")');
+  await waitForModal(leaderPage, 'Move to Scene');
+  await leaderPage.getByTestId('bulk-act-select').selectOption({ label: 'Act 2' });
+  await leaderPage.getByTestId('bulk-scene-select').selectOption({ label: 'Scene 2' });
+  await confirmModal(leaderPage);
+  await waitForModalClosed(leaderPage);
   await leaderPage.getByRole('button', { name: 'Save', exact: true }).click();
   await waitForModal(leaderPage, 'Saving Script');
   await expect(leaderPage.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
@@ -484,6 +497,12 @@ test('the COMPACT live view shows a single-column script with its cues', async (
   await expect(leaderPage.locator('.cue-button:not(.add-cue-btn)').first()).toBeVisible({
     timeout: 10_000,
   });
+  // Act 1 has an interval after it: the amber banner shows between the acts, with the leader's
+  // Start Interval button beneath it.
+  const banner = leaderPage.locator('.interval-banner-block');
+  await expect(banner).toBeInViewport({ timeout: 10_000 });
+  await expect(banner.getByRole('heading', { name: 'Act 1 - Interval' })).toBeVisible();
+  await expect(leaderPage.getByRole('button', { name: 'Start Interval' })).toBeInViewport();
   await docShot(leaderPage, 'live_show/live_show_compact_mode_with_cues', {
     mask: [elapsedTime(leaderPage)],
   });

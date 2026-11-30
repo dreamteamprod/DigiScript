@@ -8,9 +8,9 @@
       <BRow v-if="needsIntervalBanner" class="interval-header">
         <template v-if="cuePositionRight">
           <BCol cols="9" class="interval-banner">
-            <BAlert variant="warning" style="margin: 0">
+            <div class="interval-banner-block" role="status">
               <h3>{{ previousActLabel }} - Interval</h3>
-            </BAlert>
+            </div>
           </BCol>
           <BCol
             cols="3"
@@ -43,9 +43,9 @@
             </BButton>
           </BCol>
           <BCol cols="9" class="interval-banner">
-            <BAlert variant="warning" style="margin: 0">
+            <div class="interval-banner-block" role="status">
               <h3>{{ previousActLabel }} - Interval</h3>
-            </BAlert>
+            </div>
           </BCol>
         </template>
       </BRow>
@@ -462,6 +462,19 @@ onUnmounted(() => {
 .cue-column-right.first-row {
   margin-top: calc(-1rem - var(--spacing-before, 0rem));
   padding-top: calc(1rem + var(--spacing-before, 0rem));
+}
+
+.interval-banner-block {
+  background: var(--bs-warning);
+  border-radius: var(--bs-border-radius, 4px);
+  color: #fff;
+  padding: 0.75rem 1rem;
+  text-align: center;
+}
+
+.interval-banner-block h3 {
+  color: #fff;
+  margin: 0;
 }
 
 .interval-banner {
