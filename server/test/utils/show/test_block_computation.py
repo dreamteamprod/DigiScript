@@ -24,11 +24,13 @@ from utils.show.block_computation import (
     delete_orphaned_assignments_for_scenery,
     find_orphaned_assignments_for_prop,
     find_orphaned_assignments_for_scenery,
+    find_stranded_crew_assignments,
     get_ordered_scenes_by_act,
     is_valid_boundary,
     is_valid_set_boundary,
     is_valid_strike_boundary,
 )
+from utils.show.running_order import OrderedAct
 
 
 class TestGetOrderedScenesByAct(DigiScriptTestCase):
@@ -669,3 +671,132 @@ class TestBlockDataclass(DigiScriptTestCase):
             act_id=1, scene_ids=[10, 11, 12], set_scene_id=10, strike_scene_id=12
         )
         self.assertFalse(block.is_single_scene)
+
+
+class TestRobustWalking(DigiScriptTestCase):
+    """The block helpers must survive bad chains instead of hanging."""
+
+    def test_loop_in_scene_chain_does_not_hang(self):
+        with self._app.get_db().sessionmaker() as session:
+            show_id = create_show(session)
+            act_id, scene_ids = create_act_with_scenes(
+                session, show_id, "Act 1", 3, link_to_show=True
+            )
+            # Close the chain into a loop: scene 1 now follows scene 3.
+            session.get(Scene, scene_ids[0]).previous_scene_id = scene_ids[2]
+            session.commit()
+
+            show = session.get(Show, show_id)
+            result = get_ordered_scenes_by_act(show)
+            self.assertEqual([scene_ids], [[s.id for s in result[act_id]]])
+
+    def test_act_not_in_order_is_left_out(self):
+        with self._app.get_db().sessionmaker() as session:
+            show_id = create_show(session)
+            create_act_with_scenes(session, show_id, "Act 1", 1, link_to_show=True)
+            # Created with no link to the first act, so not in the order.
+            create_act_with_scenes(session, show_id, "Act 2", 1)
+            session.commit()
+
+            show = session.get(Show, show_id)
+            self.assertEqual(1, len(get_ordered_scenes_by_act(show)))
+
+
+class TestFindStrandedCrewAssignments(DigiScriptTestCase):
+    """Crew assignments a proposed order would strand (hand-off section 2.8)."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            self.show_id = create_show(session)
+            self.act_id, (self.s1, self.s2, self.s3) = create_act_with_scenes(
+                session, self.show_id, "Act 1", 3, link_to_show=True
+            )
+            _, self.prop_id = create_prop(session, self.show_id)
+            self.crew_id = create_crew(session, self.show_id)
+            for scene_id in (self.s1, self.s2, self.s3):
+                session.add(PropsAllocation(props_id=self.prop_id, scene_id=scene_id))
+            session.add(
+                CrewAssignment(
+                    crew_id=self.crew_id,
+                    scene_id=self.s1,
+                    assignment_type="set",
+                    prop_id=self.prop_id,
+                )
+            )
+            session.add(
+                CrewAssignment(
+                    crew_id=self.crew_id,
+                    scene_id=self.s3,
+                    assignment_type="strike",
+                    prop_id=self.prop_id,
+                )
+            )
+            session.commit()
+
+    def _stranded(self, new_scenes, ignore=()):
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            old = [OrderedAct(self.act_id, [self.s1, self.s2, self.s3])]
+            new = [OrderedAct(self.act_id, new_scenes)]
+            found = find_stranded_crew_assignments(session, show, old, new, ignore)
+            return sorted((a.assignment_type, a.scene_id) for a in found)
+
+    def test_unchanged_order_strands_nothing(self):
+        self.assertEqual([], self._stranded([self.s1, self.s2, self.s3]))
+
+    def test_reorder_of_a_whole_block_strands_the_ends(self):
+        # The block now runs S2, S3, S1: it starts on S2 and ends on S1.
+        self.assertEqual(
+            [("set", self.s1), ("strike", self.s3)],
+            self._stranded([self.s2, self.s3, self.s1]),
+        )
+
+    def test_unallocated_scene_inserted_splits_block_but_keeps_boundaries(self):
+        with self._app.get_db().sessionmaker() as session:
+            extra = create_act_with_scenes(session, self.show_id, "Extra", 1)[1][0]
+            session.commit()
+        self.assertEqual([], self._stranded([self.s1, extra, self.s2, self.s3]))
+
+    def test_moving_the_last_scene_of_a_block_strands_the_strike(self):
+        # The block is still S1-S3 as a whole, but it now ends on S2.
+        self.assertEqual(
+            [("strike", self.s3)], self._stranded([self.s1, self.s3, self.s2])
+        )
+
+    def test_scenes_being_deleted_are_ignored(self):
+        # S1 is deleted: its set assignment goes with it, the strike on S3 stays valid.
+        self.assertEqual([], self._stranded([self.s2, self.s3], ignore=[self.s1]))
+
+    def test_assignment_already_off_a_boundary_is_not_reported(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                CrewAssignment(
+                    crew_id=self.crew_id,
+                    scene_id=self.s2,
+                    assignment_type="set",
+                    prop_id=self.prop_id,
+                )
+            )
+            session.commit()
+        self.assertEqual(
+            [("set", self.s1), ("strike", self.s3)],
+            self._stranded([self.s2, self.s3, self.s1]),
+        )
+
+    def test_scenery_assignments_are_checked_too(self):
+        with self._app.get_db().sessionmaker() as session:
+            _, scenery_id = create_scenery(session, self.show_id)
+            for scene_id in (self.s1, self.s2):
+                session.add(SceneryAllocation(scenery_id=scenery_id, scene_id=scene_id))
+            session.add(
+                CrewAssignment(
+                    crew_id=self.crew_id,
+                    scene_id=self.s2,
+                    assignment_type="strike",
+                    scenery_id=scenery_id,
+                )
+            )
+            session.commit()
+        # The scenery block S1-S2 becomes S2-S1, so the strike is no longer last.
+        self.assertIn(("strike", self.s2), self._stranded([self.s2, self.s1, self.s3]))

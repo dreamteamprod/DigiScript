@@ -11,13 +11,21 @@ For each block:
 """
 
 from dataclasses import dataclass
-from typing import List, Set
+from typing import Dict, Iterable, List, Sequence, Set, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.show import Scene, Show
-from models.stage import CrewAssignment, Props, Scenery
+from models.stage import (
+    Crew,
+    CrewAssignment,
+    Props,
+    PropsAllocation,
+    Scenery,
+    SceneryAllocation,
+)
+from utils.show.running_order import OrderedAct, snapshot_from_show, walk_order
 
 
 @dataclass
@@ -46,24 +54,25 @@ def get_ordered_scenes_by_act(show: Show) -> dict[int, List[Scene]]:
     """
     Get all scenes in a show, grouped by act and ordered within each act.
 
+    The order is walked with the running-order engine, so loops, forks and bad links in
+    the stored chains cannot hang or duplicate anything. Items that are not in the
+    running order are left out.
+
     :param show: The show to get scenes for
-    :returns: Dictionary mapping act_id to list of scenes in order
+    :returns: Dictionary mapping act_id to list of scenes in order (acts with no
+        scenes are omitted)
     """
-    result: dict[int, List[Scene]] = {}
+    order = walk_order(snapshot_from_show(show))
+    scene_by_id: dict[int, Scene] = {scene.id: scene for scene in show.scene_list}
+    for act in show.act_list:
+        for scene in act.scene_list:
+            scene_by_id.setdefault(scene.id, scene)
 
-    # Traverse acts in order via linked list
-    act = show.first_act
-    while act:
-        scenes = []
-        scene = act.first_scene
-        while scene:
-            scenes.append(scene)
-            scene = scene.next_scene
-        if scenes:
-            result[act.id] = scenes
-        act = act.next_act
-
-    return result
+    return {
+        act.id: [scene_by_id[scene_id] for scene_id in act.scenes]
+        for act in order.acts
+        if act.scenes
+    }
 
 
 def compute_blocks_for_prop(prop: Props, show: Show) -> List[Block]:
@@ -96,6 +105,43 @@ def compute_blocks_for_scenery(scenery: Scenery, show: Show) -> List[Block]:
     return _compute_blocks(show, allocated_scene_ids)
 
 
+def compute_blocks_from_order(
+    ordered: Sequence[OrderedAct], allocated_scene_ids: Iterable[int]
+) -> List[Block]:
+    """
+    Compute allocation blocks for a given running order.
+
+    :param ordered: The running order, as acts with their scene ids in order
+    :param allocated_scene_ids: Scene IDs where the item is allocated
+    :returns: List of Block objects (never spanning acts)
+    """
+    allocated = set(allocated_scene_ids)
+    blocks: List[Block] = []
+    if not allocated:
+        return blocks
+
+    for act in ordered:
+        current: List[int] = []
+        for scene_id in act.scenes:
+            if scene_id in allocated:
+                current.append(scene_id)
+            elif current:
+                blocks.append(_make_block(act.id, current))
+                current = []
+        if current:
+            blocks.append(_make_block(act.id, current))
+    return blocks
+
+
+def _make_block(act_id: int, scene_ids: List[int]) -> Block:
+    return Block(
+        act_id=act_id,
+        scene_ids=scene_ids.copy(),
+        set_scene_id=scene_ids[0],
+        strike_scene_id=scene_ids[-1],
+    )
+
+
 def _compute_blocks(show: Show, allocated_scene_ids: Set[int]) -> List[Block]:
     """
     Internal function to compute blocks from a set of allocated scene IDs.
@@ -107,40 +153,78 @@ def _compute_blocks(show: Show, allocated_scene_ids: Set[int]) -> List[Block]:
     if not allocated_scene_ids:
         return []
 
-    blocks: List[Block] = []
-    ordered_scenes_by_act = get_ordered_scenes_by_act(show)
+    order = walk_order(snapshot_from_show(show))
+    return compute_blocks_from_order(order.acts, allocated_scene_ids)
 
-    for act_id, scenes in ordered_scenes_by_act.items():
-        current_block_scenes: List[int] = []
 
-        for scene in scenes:
-            if scene.id in allocated_scene_ids:
-                # Scene is allocated - add to current block
-                current_block_scenes.append(scene.id)
-            # Scene is not allocated - end current block if one exists
-            elif current_block_scenes:
-                blocks.append(
-                    Block(
-                        act_id=act_id,
-                        scene_ids=current_block_scenes.copy(),
-                        set_scene_id=current_block_scenes[0],
-                        strike_scene_id=current_block_scenes[-1],
-                    )
-                )
-                current_block_scenes = []
+def find_stranded_crew_assignments(
+    session: Session,
+    show: Show,
+    old_order: Sequence[OrderedAct],
+    new_order: Sequence[OrderedAct],
+    ignore_scene_ids: Iterable[int] = (),
+) -> List[CrewAssignment]:
+    """
+    Find crew assignments that a change of running order would strand.
 
-        # Don't forget the last block in the act
-        if current_block_scenes:
-            blocks.append(
-                Block(
-                    act_id=act_id,
-                    scene_ids=current_block_scenes.copy(),
-                    set_scene_id=current_block_scenes[0],
-                    strike_scene_id=current_block_scenes[-1],
-                )
-            )
+    An assignment is stranded when it sits on a first (SET) or last (STRIKE) scene of
+    an allocation block in *old_order* but no longer does in *new_order*. Assignments
+    that were already off a boundary are left alone, as are those on scenes in
+    *ignore_scene_ids* (scenes that are being deleted, which take their assignments
+    with them).
 
-    return blocks
+    :param session: Database session
+    :param show: The show
+    :param old_order: The running order before the change
+    :param new_order: The proposed running order
+    :param ignore_scene_ids: Scene IDs to leave out of the result
+    :returns: The stranded CrewAssignment objects (not deleted)
+    """
+    ignored = set(ignore_scene_ids)
+    assignments = session.scalars(
+        select(CrewAssignment)
+        .join(Crew, Crew.id == CrewAssignment.crew_id)
+        .where(Crew.show_id == show.id)
+    ).all()
+    if not assignments:
+        return []
+
+    allocations: Dict[Tuple[str, int], Set[int]] = {}
+    for props_id, scene_id in session.execute(
+        select(PropsAllocation.props_id, PropsAllocation.scene_id)
+    ):
+        allocations.setdefault(("prop", props_id), set()).add(scene_id)
+    for scenery_id, scene_id in session.execute(
+        select(SceneryAllocation.scenery_id, SceneryAllocation.scene_id)
+    ):
+        allocations.setdefault(("scenery", scenery_id), set()).add(scene_id)
+
+    def boundaries(item: Tuple[str, int], order: Sequence[OrderedAct]):
+        blocks = compute_blocks_from_order(order, allocations.get(item, ()))
+        return (
+            {b.set_scene_id for b in blocks},
+            {b.strike_scene_id for b in blocks},
+        )
+
+    cache: Dict[Tuple[str, int, int], Tuple[Set[int], Set[int]]] = {}
+    stranded: List[CrewAssignment] = []
+    for assignment in assignments:
+        if assignment.scene_id in ignored:
+            continue
+        item = (
+            ("prop", assignment.prop_id)
+            if assignment.prop_id is not None
+            else ("scenery", assignment.scenery_id)
+        )
+        for which, order in ((0, old_order), (1, new_order)):
+            if (*item, which) not in cache:
+                cache[(*item, which)] = boundaries(item, order)
+        index = 0 if assignment.assignment_type == "set" else 1
+        valid_before = assignment.scene_id in cache[(*item, 0)][index]
+        valid_after = assignment.scene_id in cache[(*item, 1)][index]
+        if valid_before and not valid_after:
+            stranded.append(assignment)
+    return stranded
 
 
 def is_valid_set_boundary(
