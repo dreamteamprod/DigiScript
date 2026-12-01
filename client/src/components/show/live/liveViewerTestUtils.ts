@@ -93,21 +93,33 @@ export function baseProps(overrides: Partial<ViewerProps> = {}): ViewerProps {
 }
 
 /**
- * Props for an Act 2 line whose raw previous line is a fully cut Act 2 line, with an Act 1 line
- * before that. Seeds the script store, so call it after Pinia is active (inside a test).
+ * Props for the last of `lines` (the current line), whose raw previous line is the one before it.
+ * `cutIds` are line ids whose single part is cut (makeLine gives each line one part with the same
+ * id). Seeds the script store, grouping lines by page, so call it after Pinia is active.
  */
-export function cutLineBetweenActsProps(): Partial<ViewerProps> {
-  const first = makeLine(1, 1, 'First act line');
-  const cutLineId = 2; // makeLine gives its single part the same id as the line
-  const cutLine = makeLine(cutLineId, 2, 'Cut line');
-  const current = makeLine(3, 2, 'Current line');
-  useScriptStore().script = { '1': [first, cutLine, current] };
+export function cutWalkProps(lines: ScriptLine[], cutIds: number[]): Partial<ViewerProps> {
+  const pages: Record<string, ScriptLine[]> = {};
+  for (const l of lines) (pages[String(l.page)] ??= []).push(l);
+  useScriptStore().script = pages;
+  const current = lines[lines.length - 1];
+  const previousLine = lines[lines.length - 2];
   return {
     line: current,
-    previousLine: cutLine,
-    previousLineIndex: 1,
-    cuts: [cutLineId],
+    previousLine,
+    previousLineIndex: pages[String(previousLine.page)].indexOf(previousLine),
+    cuts: cutIds,
   };
+}
+
+/**
+ * An Act 1 line, then a fully cut Act 2 line, then the current Act 2 line: the raw previous line
+ * is Act 2 but the line that counts is Act 1.
+ */
+export function cutLineBetweenActsProps(): Partial<ViewerProps> {
+  return cutWalkProps(
+    [makeLine(1, 1, 'First act line'), makeLine(2, 2, 'Cut line'), makeLine(3, 2, 'Current line')],
+    [2]
+  );
 }
 
 /**

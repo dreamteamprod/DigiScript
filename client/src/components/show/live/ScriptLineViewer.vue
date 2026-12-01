@@ -20,7 +20,12 @@
               { 'first-row': isFirstRowIntervalBanner },
             ]"
           >
-            <BButton v-if="isScriptLeader" variant="primary" @click.stop="startInterval">
+            <BButton
+              v-if="isScriptLeader"
+              variant="primary"
+              data-testid="start-interval"
+              @click.stop="startInterval"
+            >
               Start Interval
             </BButton>
           </BCol>
@@ -36,7 +41,12 @@
               { 'first-row': isFirstRowIntervalBanner },
             ]"
           >
-            <BButton v-if="isScriptLeader" variant="primary" @click.stop="startInterval">
+            <BButton
+              v-if="isScriptLeader"
+              variant="primary"
+              data-testid="start-interval"
+              @click.stop="startInterval"
+            >
               Start Interval
             </BButton>
           </BCol>

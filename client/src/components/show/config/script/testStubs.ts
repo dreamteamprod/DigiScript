@@ -63,6 +63,8 @@ export const layoutStubs = {
   BCol: passthrough('div'),
   BButtonGroup: passthrough('div'),
   BButton: passthrough('button'),
+  // Auto-imported icon used by the cue add button; a stub keeps the test output quiet.
+  IMdiPlusBox: passthrough('span'),
 };
 
 /** A BAlert stand-in — renders its default slot only while modelValue is true,

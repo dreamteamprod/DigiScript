@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import ScriptLineViewerCompact from './ScriptLineViewerCompact.vue';
 import {
+  ACTS_WITH_INTERVAL,
   ACTS_WITHOUT_INTERVAL,
   cutLineBetweenActsProps,
   makeAct,
@@ -32,22 +33,33 @@ describe('ScriptLineViewerCompact interval banner', () => {
 
   it('places Start Interval below the banner, for the script leader only', () => {
     const leader = mountViewer();
-    expect(leader.find('.interval-banner + div button').text()).toBe('Start Interval');
+    const button = leader.get('[data-testid="start-interval"]');
+    expect(button.text()).toBe('Start Interval');
+    // DOM order: the banner comes before the button.
+    const banner = leader.get('.interval-banner-block').element;
+    expect(banner.compareDocumentPosition(button.element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const follower = mountViewer({ isScriptLeader: false });
     expect(follower.find('.interval-banner-block').exists()).toBe(true);
-    expect(follower.find('.interval-header button').exists()).toBe(false);
+    expect(follower.find('[data-testid="start-interval"]').exists()).toBe(false);
   });
 
   it('emits start-interval with the id of the act just ended', async () => {
     const wrapper = mountViewer();
-    await wrapper.find('.interval-header button').trigger('click');
+    await wrapper.get('[data-testid="start-interval"]').trigger('click');
     expect(wrapper.emitted('start-interval')).toEqual([[1]]);
+  });
+
+  it('shows the banner once acts arrive after the first render (v-once check)', async () => {
+    const wrapper = mountViewer({ acts: [] });
+    expect(wrapper.find('.interval-banner-block').exists()).toBe(false);
+    await wrapper.setProps({ acts: ACTS_WITH_INTERVAL });
+    expect(wrapper.find('.interval-banner-block').exists()).toBe(true);
   });
 
   it('names the act of the last line that is not fully cut', async () => {
     const wrapper = mountViewer(cutLineBetweenActsProps());
     expect(wrapper.find('.interval-banner-block h3').text()).toBe('Act 1 - Interval');
-    await wrapper.find('.interval-header button').trigger('click');
+    await wrapper.get('[data-testid="start-interval"]').trigger('click');
     expect(wrapper.emitted('start-interval')).toEqual([[1]]);
   });
 });

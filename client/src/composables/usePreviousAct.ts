@@ -22,7 +22,7 @@ export function usePreviousAct(props: PreviousActProps) {
 
   const resolvedPreviousLine = computed<ScriptLine | null>(() => {
     let prev: ScriptLine | null = props.previousLine;
-    while (prev != null && isWholeLineCut(prev, props.cuts as ScriptCut[])) {
+    while (prev != null && isWholeLineCut(prev, props.cuts)) {
       prev = getPreviousLineAcrossPages(prev, scriptStore.getScriptPage);
     }
     return prev;

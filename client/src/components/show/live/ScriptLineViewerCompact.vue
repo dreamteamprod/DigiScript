@@ -15,7 +15,9 @@
           class="d-flex align-items-center justify-content-center"
           style="padding-top: 0.5rem; padding-bottom: 0.5rem"
         >
-          <BButton variant="primary" @click.stop="startInterval">Start Interval</BButton>
+          <BButton variant="primary" data-testid="start-interval" @click.stop="startInterval">
+            Start Interval
+          </BButton>
         </BCol>
       </BRow>
       <BRow v-if="needsActSceneLabel" class="act-scene">

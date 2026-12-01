@@ -47,17 +47,16 @@ describe('ScriptLineViewer interval banner', () => {
   });
 
   it('shows Start Interval only to the script leader', () => {
-    expect(mountViewer({ isScriptLeader: true }).find('.interval-header button').text()).toBe(
-      'Start Interval'
-    );
+    const leader = mountViewer({ isScriptLeader: true });
+    expect(leader.get('[data-testid="start-interval"]').text()).toBe('Start Interval');
     const follower = mountViewer({ isScriptLeader: false });
     expect(follower.find('.interval-banner-block').exists()).toBe(true);
-    expect(follower.find('.interval-header button').exists()).toBe(false);
+    expect(follower.find('[data-testid="start-interval"]').exists()).toBe(false);
   });
 
   it('emits start-interval with the id of the act just ended', async () => {
     const wrapper = mountViewer();
-    await wrapper.find('.interval-header button').trigger('click');
+    await wrapper.get('[data-testid="start-interval"]').trigger('click');
     expect(wrapper.emitted('start-interval')).toEqual([[1]]);
   });
 
@@ -85,7 +84,7 @@ describe('ScriptLineViewer interval banner', () => {
     // The raw previous line is a cut Act 2 line (no interval); the line that counts is Act 1.
     const wrapper = mountViewer(cutLineBetweenActsProps());
     expect(wrapper.find('.interval-banner-block h3').text()).toBe('Act 1 - Interval');
-    await wrapper.find('.interval-header button').trigger('click');
+    await wrapper.get('[data-testid="start-interval"]').trigger('click');
     expect(wrapper.emitted('start-interval')).toEqual([[1]]);
   });
 });
