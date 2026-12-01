@@ -9,6 +9,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import type { Component } from 'vue';
 import { layoutStubs } from '../config/script/testStubs';
 import { LINE_TYPES } from '@/constants/lineTypes';
+import { useScriptStore } from '@/stores/script';
 import type { ScriptLine, ScriptCut, StageDirectionStyle } from '@/types/api/script';
 import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
 import type { Cue, CueType } from '@/types/api/cues';
@@ -88,6 +89,24 @@ export function baseProps(overrides: Partial<ViewerProps> = {}): ViewerProps {
     isScriptLeader: true,
     cueAddMode: false,
     ...overrides,
+  };
+}
+
+/**
+ * Props for an Act 2 line whose raw previous line is a fully cut Act 2 line, with an Act 1 line
+ * before that. Seeds the script store, so call it after Pinia is active (inside a test).
+ */
+export function cutLineBetweenActsProps(): Partial<ViewerProps> {
+  const first = makeLine(1, 1, 'First act line');
+  const cutLineId = 2; // makeLine gives its single part the same id as the line
+  const cutLine = makeLine(cutLineId, 2, 'Cut line');
+  const current = makeLine(3, 2, 'Current line');
+  useScriptStore().script = { '1': [first, cutLine, current] };
+  return {
+    line: current,
+    previousLine: cutLine,
+    previousLineIndex: 1,
+    cuts: [cutLineId],
   };
 }
 

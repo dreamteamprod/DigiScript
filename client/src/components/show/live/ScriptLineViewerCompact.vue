@@ -166,8 +166,9 @@
 
 <script setup lang="ts">
 import IntervalBanner from './IntervalBanner.vue';
+import { usePreviousAct } from '@/composables/usePreviousAct';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { useScriptNavigation, getPreviousLineAcrossPages } from '@/composables/useScriptNavigation';
+import { useScriptNavigation } from '@/composables/useScriptNavigation';
 import { useScriptDisplay } from '@/composables/useScriptDisplay';
 import { useCueDisplay } from '@/composables/useCueDisplay';
 import { useScriptStore } from '@/stores/script';
@@ -228,28 +229,7 @@ const needsActSceneLabel = computed(() =>
   computeNeedsActSceneLabel(props.line, props.previousLine, props.cuts, scriptStore.getScriptPage)
 );
 
-// The previous line that counts: fully cut lines are skipped, so the gate, the label and the
-// Start Interval payload all name the same act.
-const resolvedPreviousLine = computed<ScriptLine | null>(() => {
-  let prev: ScriptLine | null = props.previousLine;
-  while (prev != null && isWholeLineCut(prev, props.cuts)) {
-    prev = getPreviousLineAcrossPages(prev, scriptStore.getScriptPage);
-  }
-  return prev;
-});
-
-const previousAct = computed(
-  () => props.acts.find((a) => a.id === resolvedPreviousLine.value?.act_id) ?? null
-);
-
-const needsIntervalBanner = computed(
-  () =>
-    resolvedPreviousLine.value != null &&
-    resolvedPreviousLine.value.act_id !== props.line.act_id &&
-    previousAct.value?.interval_after === true
-);
-
-const previousActLabel = computed(() => previousAct.value?.name ?? null);
+const { previousAct, needsIntervalBanner, previousActLabel } = usePreviousAct(props);
 const actLabel = computed(() => props.acts.find((a) => a.id === props.line.act_id)?.name ?? null);
 const sceneLabel = computed(
   () => props.scenes.find((s) => s.id === props.line.scene_id)?.name ?? null

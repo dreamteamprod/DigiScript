@@ -2,11 +2,10 @@ import { describe, it, expect } from 'vitest';
 import ScriptLineViewerCompact from './ScriptLineViewerCompact.vue';
 import {
   ACTS_WITHOUT_INTERVAL,
+  cutLineBetweenActsProps,
   makeAct,
-  makeLine,
   useLiveViewerMount,
 } from './liveViewerTestUtils';
-import { useScriptStore } from '@/stores/script';
 
 describe('ScriptLineViewerCompact interval banner', () => {
   const mountViewer = useLiveViewerMount(ScriptLineViewerCompact);
@@ -46,16 +45,7 @@ describe('ScriptLineViewerCompact interval banner', () => {
   });
 
   it('names the act of the last line that is not fully cut', async () => {
-    const first = makeLine(1, 1, 'First act line');
-    const cutLine = makeLine(2, 2, 'Cut line');
-    const current = makeLine(3, 2, 'Current line');
-    useScriptStore().script = { '1': [first, cutLine, current] };
-    const wrapper = mountViewer({
-      line: current,
-      previousLine: cutLine,
-      previousLineIndex: 1,
-      cuts: [cutLine.line_parts[0].id],
-    });
+    const wrapper = mountViewer(cutLineBetweenActsProps());
     expect(wrapper.find('.interval-banner-block h3').text()).toBe('Act 1 - Interval');
     await wrapper.find('.interval-header button').trigger('click');
     expect(wrapper.emitted('start-interval')).toEqual([[1]]);
