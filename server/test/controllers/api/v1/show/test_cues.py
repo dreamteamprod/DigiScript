@@ -1,6 +1,10 @@
-import tornado.escape
-from sqlalchemy import select
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
+import tornado.escape
+from sqlalchemy import select, text
+
+from controllers.api.v1.show.cues import _sample_ids, get_line_positions
 from models.cue import Cue, CueAssociation, CueGroup, CueType
 from models.script import (
     Script,
@@ -1041,6 +1045,51 @@ class TestCueTypesController(DigiScriptTestCase):
             self.assertIsNone(session.get(CueType, cue_type_id))
             self.assertIsNone(session.get(CueGroup, group_id))
 
+    def test_delete_cue_type_cleans_up_rbac_mapping_row(self):
+        """Deleting a cue type removes the RBAC grant auto-created for its creator
+        (per #1154).
+
+        ``CueTypesController.delete()`` has no explicit RBAC cleanup call -- this
+        verifies the ``DigiDBSession`` delete-hook mechanism handles it instead.
+        """
+        response = self.fetch(
+            "/api/v1/show/cues/types",
+            method="POST",
+            body=tornado.escape.json_encode(
+                {"prefix": "SND", "description": "Sound", "colour": "#00ff00"}
+            ),
+            headers={"Authorization": f"Bearer {self.user_token}"},
+        )
+        self.assertEqual(200, response.code)
+        cue_type_id = tornado.escape.json_decode(response.body)["id"]
+
+        with self._app.get_db().sessionmaker() as session:
+            user = session.get(User, self.user_id)
+            cue_type = session.get(CueType, cue_type_id)
+            self.assertTrue(
+                self._app.rbac.has_role(
+                    user, cue_type, Role.READ | Role.WRITE | Role.EXECUTE
+                )
+            )
+
+        response = self.fetch(
+            f"/api/v1/show/cues/types?id={cue_type_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        self.assertEqual(200, response.code)
+
+        with self._app.get_db().sessionmaker() as session:
+            row_count = session.execute(
+                text("SELECT COUNT(*) FROM rbac_user_cuetypes WHERE cuetypes_id = :v"),
+                {"v": cue_type_id},
+            ).scalar()
+            self.assertEqual(
+                0,
+                row_count,
+                "rbac_user_cuetypes row should be removed when the cue type is deleted",
+            )
+
 
 class TestCueGroups(DigiScriptTestCase):
     """Tests for POST/PATCH/DELETE /api/v1/show/cues/groups."""
@@ -1635,54 +1684,65 @@ class TestCueGroups(DigiScriptTestCase):
                 session.commit()
 
 
+def seed_show_with_dialogue_line(session):
+    """Create a show with a current script revision holding one dialogue line.
+
+    :param session: An open database session (not committed by this helper).
+    :returns: A namespace with ``show_id``, ``revision_id``, ``line_id``, ``act_id``
+        and ``scene_id``.
+    """
+    show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+    session.add(show)
+    session.flush()
+
+    script = Script(show_id=show.id)
+    session.add(script)
+    session.flush()
+
+    revision = ScriptRevision(script_id=script.id, revision=1, description="Initial")
+    session.add(revision)
+    session.flush()
+    script.current_revision = revision.id
+
+    act = Act(show_id=show.id, name="Act 1")
+    session.add(act)
+    session.flush()
+    scene = Scene(show_id=show.id, act_id=act.id, name="Scene 1")
+    session.add(scene)
+    session.flush()
+
+    line = ScriptLine(
+        act_id=act.id, scene_id=scene.id, page=1, line_type=ScriptLineType.DIALOGUE
+    )
+    session.add(line)
+    session.flush()
+    session.add(ScriptLineRevisionAssociation(revision_id=revision.id, line_id=line.id))
+
+    return SimpleNamespace(
+        show_id=show.id,
+        revision_id=revision.id,
+        line_id=line.id,
+        act_id=act.id,
+        scene_id=scene.id,
+    )
+
+
 class TestCueLinePositionOrdering(DigiScriptTestCase):
     """Tests that individual cues and cue groups are ordered by line_position."""
 
     def setUp(self):
         super().setUp()
         with self._app.get_db().sessionmaker() as session:
-            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
-            session.add(show)
-            session.flush()
-            self.show_id = show.id
-
-            script = Script(show_id=show.id)
-            session.add(script)
-            session.flush()
-
-            revision = ScriptRevision(
-                script_id=script.id, revision=1, description="Initial"
-            )
-            session.add(revision)
-            session.flush()
-            self.revision_id = revision.id
-            script.current_revision = revision.id
-
-            act = Act(show_id=show.id, name="Act 1")
-            session.add(act)
-            session.flush()
-
-            scene = Scene(show_id=show.id, act_id=act.id, name="Scene 1")
-            session.add(scene)
-            session.flush()
-
-            line = ScriptLine(
-                act_id=act.id,
-                scene_id=scene.id,
-                page=1,
-                line_type=ScriptLineType.DIALOGUE,
-            )
-            session.add(line)
-            session.flush()
-            self.line_id = line.id
-
-            assoc = ScriptLineRevisionAssociation(
-                revision_id=revision.id, line_id=line.id
-            )
-            session.add(assoc)
+            seeded = seed_show_with_dialogue_line(session)
+            self.show_id = seeded.show_id
+            self.revision_id = seeded.revision_id
+            self.line_id = seeded.line_id
 
             cue_type = CueType(
-                show_id=show.id, prefix="LX", description="Lighting", colour="#ff0000"
+                show_id=self.show_id,
+                prefix="LX",
+                description="Lighting",
+                colour="#ff0000",
             )
             session.add(cue_type)
             session.flush()
@@ -1821,3 +1881,841 @@ class TestCueLinePositionOrdering(DigiScriptTestCase):
         # Group must still come before the individual cue
         group_after = next(c for c in cues_after if c["group_id"] is not None)
         self.assertLess(group_after["line_position"], individual_after["line_position"])
+
+    def test_group_patch_new_member_first_keeps_line_position(self):
+        """A member added at the front of a group keeps the group's place on the line.
+
+        Regression test: new members were created without a ``line_position`` so
+        a group whose first member was new sorted to the end of the line.
+        """
+        grp_resp = self._post_group(["G1", "G2"])
+        self.assertEqual(200, grp_resp.code)
+        group_id = tornado.escape.json_decode(grp_resp.body)["id"]
+        self.assertEqual(200, self._post_individual_cue("I1").code)
+
+        cues_before = self._get_cues_for_line()
+        group_before = sorted(
+            (c for c in cues_before if c["group_id"] == group_id),
+            key=lambda c: c["sort_order"],
+        )
+        group_pos = group_before[0]["line_position"]
+        individual = next(c for c in cues_before if c["group_id"] is None)
+        self.assertLess(group_pos, individual["line_position"])
+
+        # New member (no id) is first, existing members follow
+        patch_cues = [{"ident": "G0", "sortOrder": 0}] + [
+            {"id": c["id"], "ident": c["ident"], "sortOrder": i + 1}
+            for i, c in enumerate(group_before)
+        ]
+        patch_resp = self.fetch(
+            "/api/v1/show/cues/groups",
+            method="PATCH",
+            body=tornado.escape.json_encode(
+                {"groupId": group_id, "lineId": self.line_id, "cues": patch_cues}
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(200, patch_resp.code)
+
+        cues_after = self._get_cues_for_line()
+        members = [c for c in cues_after if c["group_id"] == group_id]
+        self.assertEqual(3, len(members))
+        self.assertEqual(
+            {group_pos},
+            {c["line_position"] for c in members},
+            "Every group member, including the new one, shares the group position",
+        )
+        individual_after = next(c for c in cues_after if c["group_id"] is None)
+        self.assertLess(group_pos, individual_after["line_position"])
+
+    def test_group_patch_replacing_all_members_keeps_line_position(self):
+        """Replacing every member still leaves the group where it was."""
+        grp_resp = self._post_group(["G1"])
+        group_id = tornado.escape.json_decode(grp_resp.body)["id"]
+        self.assertEqual(200, self._post_individual_cue("I1").code)
+        group_pos = next(
+            c["line_position"]
+            for c in self._get_cues_for_line()
+            if c["group_id"] == group_id
+        )
+
+        patch_resp = self.fetch(
+            "/api/v1/show/cues/groups",
+            method="PATCH",
+            body=tornado.escape.json_encode(
+                {
+                    "groupId": group_id,
+                    "lineId": self.line_id,
+                    "cues": [{"ident": "N1", "sortOrder": 0}],
+                }
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(200, patch_resp.code)
+
+        members = [c for c in self._get_cues_for_line() if c["group_id"] == group_id]
+        self.assertEqual(["N1"], [c["ident"] for c in members])
+        self.assertEqual(group_pos, members[0]["line_position"])
+
+
+class TestCuePatchPermissions(DigiScriptTestCase):
+    """PATCH /api/v1/show/cues must check write access to old and new cue types."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            seeded = seed_show_with_dialogue_line(session)
+            self.show_id = seeded.show_id
+            self.line_id = seeded.line_id
+            show_id = seeded.show_id
+
+            lx = CueType(show_id=show_id, prefix="LX", colour="#ff0000")
+            snd = CueType(show_id=show_id, prefix="SND", colour="#0000ff")
+            session.add_all([lx, snd])
+            session.flush()
+            self.lx_id = lx.id
+            self.snd_id = snd.id
+
+            lx_cue = Cue(cue_type_id=lx.id, ident="1")
+            snd_cue = Cue(cue_type_id=snd.id, ident="1")
+            session.add_all([lx_cue, snd_cue])
+            session.flush()
+            self.lx_cue_id = lx_cue.id
+            self.snd_cue_id = snd_cue.id
+            session.add_all(
+                [
+                    CueAssociation(
+                        revision_id=seeded.revision_id,
+                        line_id=self.line_id,
+                        cue_id=self.lx_cue_id,
+                        line_position=1,
+                    ),
+                    CueAssociation(
+                        revision_id=seeded.revision_id,
+                        line_id=self.line_id,
+                        cue_id=self.snd_cue_id,
+                        line_position=2,
+                    ),
+                ]
+            )
+            session.commit()
+
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+        self.admin_token = self._create_and_login_admin()
+        self.user_token = self._create_and_login_user(self.admin_token)
+
+        with self._app.get_db().sessionmaker() as session:
+            user = session.scalars(select(User).where(User.username == "user")).first()
+            self._app.rbac.give_role(
+                user, session.get(CueType, self.lx_id), Role.READ | Role.WRITE
+            )
+            self._app.rbac.give_role(user, session.get(CueType, self.snd_id), Role.READ)
+
+    def _patch(self, token, cue_id, cue_type_id, ident="9"):
+        return self.fetch(
+            "/api/v1/show/cues",
+            method="PATCH",
+            body=tornado.escape.json_encode(
+                {
+                    "cueId": cue_id,
+                    "cueType": cue_type_id,
+                    "lineId": self.line_id,
+                    "ident": ident,
+                }
+            ),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    def _cue_type_of(self, cue_id):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(Cue, cue_id).cue_type_id
+
+    def test_cannot_change_unwritable_type_into_writable_type(self):
+        """A user who may write LX but not SND cannot turn a SND cue into LX."""
+        response = self._patch(self.user_token, self.snd_cue_id, self.lx_id)
+        self.assertEqual(403, response.code)
+        self.assertEqual(self.snd_id, self._cue_type_of(self.snd_cue_id))
+
+    def test_cannot_change_writable_type_into_unwritable_type(self):
+        """The requested type must still be writable (existing behaviour)."""
+        response = self._patch(self.user_token, self.lx_cue_id, self.snd_id)
+        self.assertEqual(403, response.code)
+        self.assertEqual(self.lx_id, self._cue_type_of(self.lx_cue_id))
+
+    def test_can_edit_cue_within_writable_type(self):
+        """Editing an LX cue as LX is unaffected."""
+        response = self._patch(self.user_token, self.lx_cue_id, self.lx_id, "7")
+        self.assertEqual(200, response.code)
+
+    def test_admin_can_change_between_types(self):
+        """Admins bypass the type checks."""
+        response = self._patch(self.admin_token, self.snd_cue_id, self.lx_id)
+        self.assertEqual(200, response.code)
+        self.assertEqual(self.lx_id, self._cue_type_of(self.snd_cue_id))
+
+
+class TestCueReplacementIds(DigiScriptTestCase):
+    """PATCH on a cue or cue group reports which record now stands in for the edited one.
+
+    A cue or group shared with another script revision is forked on first edit, so the
+    edited record gets a new id. The response and the LOAD_CUES message carry the mapping.
+    """
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            seeded = seed_show_with_dialogue_line(session)
+            self.show_id = seeded.show_id
+            self.line_id = seeded.line_id
+            self.revision_id = seeded.revision_id
+            self.act_id = seeded.act_id
+            self.scene_id = seeded.scene_id
+
+            script = session.scalars(
+                select(Script).where(Script.show_id == seeded.show_id)
+            ).first()
+            other = ScriptRevision(
+                script_id=script.id, revision=2, description="Other revision"
+            )
+            session.add(other)
+            session.flush()
+            self.other_revision_id = other.id
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=other.id, line_id=seeded.line_id
+                )
+            )
+
+            cue_type = CueType(show_id=seeded.show_id, prefix="LX", colour="#ff0000")
+            session.add(cue_type)
+            session.flush()
+            self.cue_type_id = cue_type.id
+            session.commit()
+
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+        self.token = self._create_and_login_admin()
+
+    def _add_cue(self, ident, *, shared, group_id=None, position=1):
+        """Associate a new cue with the current revision (and the other one if shared)."""
+        with self._app.get_db().sessionmaker() as session:
+            cue = Cue(cue_type_id=self.cue_type_id, ident=ident)
+            session.add(cue)
+            session.flush()
+            for revision_id in (
+                [self.revision_id, self.other_revision_id]
+                if shared
+                else [self.revision_id]
+            ):
+                session.add(
+                    CueAssociation(
+                        revision_id=revision_id,
+                        line_id=self.line_id,
+                        cue_id=cue.id,
+                        group_id=group_id,
+                        line_position=position,
+                        sort_order=int(ident),
+                    )
+                )
+            session.commit()
+            return cue.id
+
+    def _add_group(self, *, shared):
+        with self._app.get_db().sessionmaker() as session:
+            group = CueGroup(cue_type_id=self.cue_type_id)
+            session.add(group)
+            session.flush()
+            session.commit()
+            group_id = group.id
+        cue_ids = [
+            self._add_cue(str(i), shared=shared, group_id=group_id) for i in (1, 2)
+        ]
+        return group_id, cue_ids
+
+    def _patch_cue(self, cue_id, ident="9"):
+        return self._patch(
+            "/api/v1/show/cues",
+            {
+                "cueId": cue_id,
+                "cueType": self.cue_type_id,
+                "lineId": self.line_id,
+                "ident": ident,
+            },
+        )
+
+    def _patch_group(self, group_id, cue_ids):
+        return self._patch(
+            "/api/v1/show/cues/groups",
+            {
+                "groupId": group_id,
+                "lineId": self.line_id,
+                "labelOverride": "Edited",
+                "cues": [
+                    {"id": cue_id, "ident": str(i + 1), "sortOrder": i}
+                    for i, cue_id in enumerate(cue_ids)
+                ],
+            },
+        )
+
+    def _patch(self, url, body):
+        """PATCH and return the decoded body and the LOAD_CUES payload that was sent."""
+        with patch.object(self._app, "ws_send_to_all", new=AsyncMock()) as ws_send:
+            response = self.fetch(
+                url,
+                method="PATCH",
+                body=tornado.escape.json_encode(body),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+        self.assertEqual(200, response.code)
+        ws_send.assert_awaited_once()
+        op, action, data = ws_send.await_args.args
+        self.assertEqual(("NOOP", "LOAD_CUES"), (op, action))
+        return tornado.escape.json_decode(response.body), data
+
+    def test_cue_forked_when_shared_reports_new_id(self):
+        cue_id = self._add_cue("1", shared=True)
+
+        body, ws_data = self._patch_cue(cue_id)
+
+        new_id = body["cue_id"]
+        self.assertNotEqual(cue_id, new_id)
+        self.assertEqual(
+            {str(cue_id): new_id}, {str(k): v for k, v in body["replaced_cues"].items()}
+        )
+        self.assertEqual({cue_id: new_id}, ws_data["replaced_cues"])
+        self.assertEqual({}, body["replaced_groups"])
+        self.assertEqual({}, ws_data["replaced_groups"])
+        with self._app.get_db().sessionmaker() as session:
+            current = session.get(
+                CueAssociation,
+                {
+                    "revision_id": self.revision_id,
+                    "line_id": self.line_id,
+                    "cue_id": new_id,
+                },
+            )
+            self.assertIsNotNone(current)
+
+    def test_cue_edited_in_place_reports_same_id(self):
+        cue_id = self._add_cue("1", shared=False)
+
+        body, ws_data = self._patch_cue(cue_id)
+
+        self.assertEqual(cue_id, body["cue_id"])
+        self.assertEqual({}, body["replaced_cues"])
+        self.assertEqual({"replaced_cues": {}, "replaced_groups": {}}, ws_data)
+
+    def test_group_forked_when_shared_reports_group_and_member_ids(self):
+        group_id, cue_ids = self._add_group(shared=True)
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        new_group_id = body["group_id"]
+        self.assertNotEqual(group_id, new_group_id)
+        self.assertEqual({group_id: new_group_id}, ws_data["replaced_groups"])
+        self.assertEqual(
+            {str(group_id): new_group_id},
+            {str(k): v for k, v in body["replaced_groups"].items()},
+        )
+        # Every member was shared too, so each one got a new id as well.
+        self.assertEqual(set(cue_ids), set(ws_data["replaced_cues"]))
+        self.assertFalse(set(ws_data["replaced_cues"].values()) & set(cue_ids))
+        self.assertEqual(
+            {str(k): v for k, v in ws_data["replaced_cues"].items()},
+            {str(k): v for k, v in body["replaced_cues"].items()},
+        )
+
+    def test_group_edited_in_place_reports_same_group_id(self):
+        group_id, cue_ids = self._add_group(shared=False)
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        self.assertEqual(group_id, body["group_id"])
+        self.assertEqual({}, body["replaced_groups"])
+        self.assertEqual({}, body["replaced_cues"])
+        self.assertEqual({"replaced_cues": {}, "replaced_groups": {}}, ws_data)
+
+    def test_group_in_place_with_shared_member_reports_only_the_member(self):
+        """A group used by one revision can still hold a cue another revision shares."""
+        group_id, cue_ids = self._add_group(shared=False)
+        shared_cue_id = cue_ids[0]
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                CueAssociation(
+                    revision_id=self.other_revision_id,
+                    line_id=self.line_id,
+                    cue_id=shared_cue_id,
+                    line_position=1,
+                )
+            )
+            session.commit()
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        self.assertEqual(group_id, body["group_id"])
+        self.assertEqual({}, ws_data["replaced_groups"])
+        self.assertEqual({shared_cue_id}, set(ws_data["replaced_cues"]))
+
+    def _share_with_other_revision(self, cue_id, group_id=None):
+        """Make the other revision reference an existing cue (and optionally a group)."""
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                CueAssociation(
+                    revision_id=self.other_revision_id,
+                    line_id=self.line_id,
+                    cue_id=cue_id,
+                    group_id=group_id,
+                    line_position=1,
+                )
+            )
+            session.commit()
+
+    def _assoc_pairs(self, revision_id):
+        """The (cue_id, group_id) pairs a revision holds on the line."""
+        with self._app.get_db().sessionmaker() as session:
+            return {
+                (a.cue_id, a.group_id)
+                for a in session.scalars(
+                    select(CueAssociation).where(
+                        CueAssociation.revision_id == revision_id,
+                        CueAssociation.line_id == self.line_id,
+                    )
+                ).all()
+            }
+
+    def test_group_fork_moves_only_the_current_revision(self):
+        """The current revision gets the new group and cues; the other keeps the old."""
+        group_id, cue_ids = self._add_group(shared=True)
+
+        body, _ = self._patch_group(group_id, cue_ids)
+
+        new_group_id = body["group_id"]
+        new_cue_ids = {int(k): v for k, v in body["replaced_cues"].items()}
+        self.assertEqual(
+            {(new_cue_ids[c], new_group_id) for c in cue_ids},
+            self._assoc_pairs(self.revision_id),
+        )
+        self.assertEqual(
+            {(c, group_id) for c in cue_ids},
+            self._assoc_pairs(self.other_revision_id),
+        )
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNotNone(session.get(CueGroup, group_id))
+            for cue_id in cue_ids:
+                self.assertIsNotNone(session.get(Cue, cue_id))
+
+    def test_group_fork_with_only_some_members_shared(self):
+        """A member only this revision uses is edited in place, so is not reported."""
+        group_id, cue_ids = self._add_group(shared=False)
+        self._share_with_other_revision(cue_ids[0], group_id)
+
+        body, ws_data = self._patch_group(group_id, cue_ids)
+
+        self.assertNotEqual(group_id, body["group_id"])
+        self.assertEqual({group_id: body["group_id"]}, ws_data["replaced_groups"])
+        self.assertEqual({cue_ids[0]}, set(ws_data["replaced_cues"]))
+        pairs = self._assoc_pairs(self.revision_id)
+        self.assertIn((cue_ids[1], body["group_id"]), pairs)
+
+    def test_group_fork_that_adds_and_removes_members(self):
+        """New and removed members are in neither map; only the kept, shared one is."""
+        group_id, cue_ids = self._add_group(shared=True)
+        kept, removed = cue_ids
+
+        body, ws_data = self._patch(
+            "/api/v1/show/cues/groups",
+            {
+                "groupId": group_id,
+                "lineId": self.line_id,
+                "labelOverride": "Edited",
+                "cues": [
+                    {"id": kept, "ident": "1", "sortOrder": 0},
+                    {"ident": "7", "sortOrder": 1},
+                ],
+            },
+        )
+
+        self.assertEqual({kept}, set(ws_data["replaced_cues"]))
+        self.assertEqual({group_id: body["group_id"]}, ws_data["replaced_groups"])
+        current = self._assoc_pairs(self.revision_id)
+        self.assertEqual(2, len(current))
+        self.assertTrue(all(g == body["group_id"] for _, g in current))
+        self.assertNotIn(removed, {c for c, _ in current})
+        # The other revision still holds both original members.
+        self.assertEqual(
+            {(c, group_id) for c in cue_ids}, self._assoc_pairs(self.other_revision_id)
+        )
+
+    def test_second_fork_reports_the_latest_replacement_only(self):
+        """Editing the replacement again reports B -> C, not A -> C."""
+        cue_id = self._add_cue("1", shared=True)
+        first, _ = self._patch_cue(cue_id)
+        cue_b = first["cue_id"]
+
+        self._share_with_other_revision(cue_b)
+        second, ws_data = self._patch_cue(cue_b, ident="8")
+
+        cue_c = second["cue_id"]
+        self.assertNotIn(cue_c, (cue_id, cue_b))
+        self.assertEqual({cue_b: cue_c}, ws_data["replaced_cues"])
+
+    def test_cue_on_several_lines_of_one_revision_is_forked_for_this_line_only(self):
+        """A cue on two lines is shared even within one revision, so it forks."""
+        with self._app.get_db().sessionmaker() as session:
+            second_line = ScriptLine(
+                act_id=self.act_id,
+                scene_id=self.scene_id,
+                page=1,
+                line_type=ScriptLineType.DIALOGUE,
+            )
+            session.add(second_line)
+            session.flush()
+            second_line_id = second_line.id
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=second_line_id
+                )
+            )
+            session.commit()
+        cue_id = self._add_cue("1", shared=False)
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                CueAssociation(
+                    revision_id=self.revision_id,
+                    line_id=second_line_id,
+                    cue_id=cue_id,
+                    line_position=1,
+                )
+            )
+            session.commit()
+
+        body, ws_data = self._patch_cue(cue_id)
+
+        self.assertNotEqual(cue_id, body["cue_id"])
+        self.assertEqual({cue_id: body["cue_id"]}, ws_data["replaced_cues"])
+        with self._app.get_db().sessionmaker() as session:
+            untouched = session.get(
+                CueAssociation,
+                {
+                    "revision_id": self.revision_id,
+                    "line_id": second_line_id,
+                    "cue_id": cue_id,
+                },
+            )
+            self.assertIsNotNone(untouched)
+
+
+class TestCueLinePositions(DigiScriptTestCase):
+    """GET /api/v1/show/cues reports where each cued line sits in the script."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            seeded = seed_show_with_dialogue_line(session)
+            self.show_id = seeded.show_id
+            self.revision_id = seeded.revision_id
+            self.act_id = seeded.act_id
+            self.scene_id = seeded.scene_id
+
+            # Script order: line_ids[0], [1] on page 1, then [2], [3] on page 2.
+            self.line_ids = [seeded.line_id]
+            self.line_ids += [self._add_line(session, page) for page in (1, 2, 2)]
+            session.flush()
+            self._link(session, self.line_ids)
+
+            cue_type = CueType(show_id=self.show_id, prefix="LX", colour="#ff0000")
+            session.add(cue_type)
+            session.flush()
+            self.cue_type_id = cue_type.id
+
+            admin = User(username="admin", is_admin=True, password="test")
+            session.add(admin)
+            session.flush()
+            self.user_id = admin.id
+            session.commit()
+
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+        self.token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+
+    def _add_line(self, session, page):
+        """Create a dialogue line in the current revision and flush it."""
+        line = ScriptLine(
+            act_id=self.act_id,
+            scene_id=self.scene_id,
+            page=page,
+            line_type=ScriptLineType.DIALOGUE,
+        )
+        session.add(line)
+        session.flush()
+        session.add(
+            ScriptLineRevisionAssociation(revision_id=self.revision_id, line_id=line.id)
+        )
+        session.flush()
+        return line.id
+
+    def _cue_all_lines(self):
+        for line_id in self.line_ids:
+            self._add_cue(line_id)
+
+    def _page_and_index(self, positions):
+        """(page, index) for each line in ``self.line_ids`` order."""
+        return [
+            (positions[str(line_id)]["page"], positions[str(line_id)]["index"])
+            for line_id in self.line_ids
+        ]
+
+    def _link(self, session, ordered_line_ids, revision_id=None):
+        """Set previous/next pointers so the lines form one chain in this order."""
+        revision_id = revision_id or self.revision_id
+        assocs = {
+            a.line_id: a
+            for a in session.scalars(
+                select(ScriptLineRevisionAssociation).where(
+                    ScriptLineRevisionAssociation.revision_id == revision_id
+                )
+            )
+        }
+        last = len(ordered_line_ids) - 1
+        for i, line_id in enumerate(ordered_line_ids):
+            assocs[line_id].previous_line_id = ordered_line_ids[i - 1] if i else None
+            assocs[line_id].next_line_id = ordered_line_ids[i + 1] if i < last else None
+
+    def _assoc(self, session, line_id):
+        return session.get(
+            ScriptLineRevisionAssociation,
+            {"revision_id": self.revision_id, "line_id": line_id},
+        )
+
+    def _add_cue(self, line_id, ident="1"):
+        response = self.fetch(
+            "/api/v1/show/cues",
+            method="POST",
+            body=tornado.escape.json_encode(
+                {"cueType": self.cue_type_id, "ident": ident, "lineId": line_id}
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(200, response.code)
+
+    def _get_cues_response(self):
+        response = self.fetch("/api/v1/show/cues")
+        self.assertEqual(200, response.code)
+        return tornado.escape.json_decode(response.body)
+
+    def _get_line_positions(self):
+        return self._get_cues_response()["line_positions"]
+
+    def test_no_cues_gives_empty_positions(self):
+        self.assertEqual({}, self._get_line_positions())
+
+    def test_only_cued_lines_are_returned(self):
+        self._add_cue(self.line_ids[0])
+        self._add_cue(self.line_ids[2])
+
+        positions = self._get_line_positions()
+        self.assertEqual(
+            {str(self.line_ids[0]), str(self.line_ids[2])}, set(positions.keys())
+        )
+
+    def test_healthy_chain_logs_nothing(self):
+        self._cue_all_lines()
+
+        with self.assertNoLogs("DigiScript", level="WARNING"):
+            self._get_line_positions()
+
+    def test_index_is_zero_based_within_page_across_pages(self):
+        self._cue_all_lines()
+
+        positions = self._get_line_positions()
+        self.assertEqual(
+            [(1, 0), (1, 1), (2, 0), (2, 1)], self._page_and_index(positions)
+        )
+        self.assertEqual(self.act_id, positions[str(self.line_ids[0])]["act_id"])
+        self.assertEqual(self.scene_id, positions[str(self.line_ids[0])]["scene_id"])
+
+    def test_interleaved_pages_are_counted_per_page(self):
+        """Pages 1, 2, 1, 2 in script order: indexes count per page, not per run."""
+        a, b, c, d = self.line_ids  # pages 1, 1, 2, 2
+        with self._app.get_db().sessionmaker() as session:
+            self._link(session, [a, c, b, d])
+            session.commit()
+        self._cue_all_lines()
+
+        positions = self._get_line_positions()
+        got = {
+            line_id: (positions[str(line_id)]["page"], positions[str(line_id)]["index"])
+            for line_id in self.line_ids
+        }
+        self.assertEqual({a: (1, 0), c: (2, 0), b: (1, 1), d: (2, 1)}, got)
+
+    def test_inserted_line_shifts_following_indexes(self):
+        self._add_cue(self.line_ids[1])
+        self.assertEqual(1, self._get_line_positions()[str(self.line_ids[1])]["index"])
+
+        with self._app.get_db().sessionmaker() as session:
+            inserted = self._add_line(session, 1)
+            self._link(session, [self.line_ids[0], inserted, *self.line_ids[1:]])
+            session.commit()
+
+        self.assertEqual(2, self._get_line_positions()[str(self.line_ids[1])]["index"])
+
+    def test_positions_follow_links_not_line_ids(self):
+        """Reordering the chain changes the result even though ids are unchanged."""
+        self._add_cue(self.line_ids[0])
+        self._add_cue(self.line_ids[1])
+        with self._app.get_db().sessionmaker() as session:
+            self._link(
+                session, [self.line_ids[1], self.line_ids[0], *self.line_ids[2:]]
+            )
+            session.commit()
+
+        positions = self._get_line_positions()
+        self.assertEqual(0, positions[str(self.line_ids[1])]["index"])
+        self.assertEqual(1, positions[str(self.line_ids[0])]["index"])
+
+    def test_only_the_current_revision_is_used(self):
+        """Another revision holding the same lines in reverse must not interfere."""
+        with self._app.get_db().sessionmaker() as session:
+            current = session.get(ScriptRevision, self.revision_id)
+            other = ScriptRevision(
+                script_id=current.script_id, revision=2, description="Other"
+            )
+            session.add(other)
+            session.flush()
+            for line_id in self.line_ids:
+                session.add(
+                    ScriptLineRevisionAssociation(revision_id=other.id, line_id=line_id)
+                )
+            session.flush()
+            self._link(session, list(reversed(self.line_ids)), revision_id=other.id)
+            session.commit()
+
+        self._cue_all_lines()
+
+        positions = self._get_line_positions()
+        self.assertEqual(
+            [(1, 0), (1, 1), (2, 0), (2, 1)], self._page_and_index(positions)
+        )
+
+    def test_several_cues_and_a_group_on_one_line_give_one_entry(self):
+        line_id = self.line_ids[0]
+        self._add_cue(line_id, "1")
+        self._add_cue(line_id, "2")
+        group_response = self.fetch(
+            "/api/v1/show/cues/groups",
+            method="POST",
+            body=tornado.escape.json_encode(
+                {
+                    "cueTypeId": self.cue_type_id,
+                    "lineId": line_id,
+                    "cues": [{"ident": "10", "sortOrder": 0}],
+                }
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(200, group_response.code)
+
+        body = self._get_cues_response()
+        self.assertEqual([str(line_id)], list(body["line_positions"].keys()))
+        self.assertEqual(3, len(body["cues"][str(line_id)]))
+        self.assertEqual(1, len(body["cue_groups"]))
+
+    def test_line_without_a_page_gets_its_own_bucket(self):
+        """``page`` is nullable; such a line reports ``page: null`` without erroring."""
+        with self._app.get_db().sessionmaker() as session:
+            for line_id in self.line_ids[2:]:
+                session.get(ScriptLine, line_id).page = None
+            session.commit()
+        self._cue_all_lines()
+
+        positions = self._get_line_positions()
+        self.assertEqual(
+            [(1, 0), (1, 1), (None, 0), (None, 1)], self._page_and_index(positions)
+        )
+
+    def test_multiple_heads_give_no_positions(self):
+        """A broken chain with two heads reports nothing rather than wrong indexes."""
+        self._cue_all_lines()
+        with self._app.get_db().sessionmaker() as session:
+            self._assoc(session, self.line_ids[2]).previous_line_id = None
+            session.commit()
+
+        with self.assertLogs("DigiScript", level="ERROR") as logs:
+            body = self._get_cues_response()
+        self.assertEqual({}, body["line_positions"])
+        self.assertEqual(len(self.line_ids), len(body["cues"]))
+        self.assertIn("2 heads", "".join(logs.output))
+
+    def test_no_head_gives_no_positions(self):
+        """A chain closed into a loop has no head; nothing can be positioned."""
+        self._cue_all_lines()
+        with self._app.get_db().sessionmaker() as session:
+            self._assoc(session, self.line_ids[0]).previous_line_id = self.line_ids[3]
+            self._assoc(session, self.line_ids[3]).next_line_id = self.line_ids[0]
+            session.commit()
+
+        with self.assertLogs("DigiScript", level="ERROR") as logs:
+            positions = self._get_line_positions()
+        self.assertEqual({}, positions)
+        self.assertIn("0 heads", "".join(logs.output))
+
+    def test_revision_without_associations_gives_no_positions(self):
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertLogs("DigiScript", level="ERROR") as logs:
+                positions = get_line_positions(session, 999999, self.line_ids)
+        self.assertEqual({}, positions)
+        self.assertIn("no line associations", "".join(logs.output))
+
+    def test_cycle_terminates(self):
+        """The last line pointing back into the chain must not hang the request."""
+        self._cue_all_lines()
+        with self._app.get_db().sessionmaker() as session:
+            self._assoc(session, self.line_ids[3]).next_line_id = self.line_ids[1]
+            session.commit()
+
+        # A cycle back into the chain just ends the walk. Every row is still
+        # reached, so there is no inconsistency to warn about.
+        with self.assertNoLogs("DigiScript", level="WARNING"):
+            positions = self._get_line_positions()
+        self.assertEqual(
+            [(1, 0), (1, 1), (2, 0), (2, 1)], self._page_and_index(positions)
+        )
+
+    def test_unreachable_line_is_omitted_and_warned_about(self):
+        """A line hanging off the chain without being linked into it is skipped."""
+        with self._app.get_db().sessionmaker() as session:
+            orphan = self._add_line(session, 2)
+            self._assoc(session, orphan).previous_line_id = self.line_ids[3]
+            session.commit()
+        self._add_cue(self.line_ids[0])
+        self._add_cue(orphan)
+
+        with self.assertLogs("DigiScript", level="WARNING") as logs:
+            positions = self._get_line_positions()
+        self.assertEqual({str(self.line_ids[0])}, set(positions.keys()))
+        self.assertEqual(0, positions[str(self.line_ids[0])]["index"])
+        self.assertIn("4/5 lines reachable", "".join(logs.output))
+        self.assertIn(
+            f"1 requested line(s) unreachable: [{orphan}]", "".join(logs.output)
+        )
+
+    def test_line_not_in_revision_is_omitted_and_warned_about(self):
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertLogs("DigiScript", level="WARNING") as logs:
+                positions = get_line_positions(
+                    session, self.revision_id, [self.line_ids[0], 999999]
+                )
+            self.assertEqual({str(self.line_ids[0])}, set(positions.keys()))
+            self.assertIn(
+                "1 requested line(s) have no association in the revision: [999999]",
+                "".join(logs.output),
+            )
+            self.assertEqual({}, get_line_positions(session, self.revision_id, []))
+
+    def test_logged_id_lists_are_sorted_and_capped(self):
+        self.assertEqual("[1, 2, 3]", _sample_ids({3, 1, 2}))
+        self.assertEqual(str(list(range(20))), _sample_ids(range(19, -1, -1)))
+        self.assertEqual(
+            f"{list(range(20))} (+10 more)", _sample_ids(range(29, -1, -1))
+        )
