@@ -26,7 +26,7 @@ from models.script import (
 )
 from models.show import Act, Scene, Show
 from models.stage import CrewAssignment
-from utils.show.block_computation import find_stranded_crew_assignments
+from utils.show.block_computation import find_affected_crew_assignments
 from utils.show.running_order import (
     ActLink,
     ChainSnapshot,
@@ -206,8 +206,14 @@ def check_script_draft(session: Session, show: Show) -> Optional[Dict[str, Any]]
     return None
 
 
-def serialise_assignment(assignment: CrewAssignment) -> Dict[str, Any]:
-    """Describe a crew assignment for the API (set/strike, item, scene, crew member)."""
+def serialise_assignment(assignment: CrewAssignment, reason: str) -> Dict[str, Any]:
+    """
+    Describe a removed crew assignment for the API.
+
+    :param assignment: The assignment (set/strike, item, scene, crew member)
+    :param reason: ``scene_moved``, ``not_on_boundary`` or ``block_changed``
+    :returns: The JSON-serialisable description
+    """
     item = assignment.prop if assignment.prop_id is not None else assignment.scenery
     scene = assignment.scene
     crew = assignment.crew
@@ -223,6 +229,7 @@ def serialise_assignment(assignment: CrewAssignment) -> Dict[str, Any]:
         "scene_name": scene.name if scene else None,
         "act_id": scene.act_id if scene else None,
         "act_name": scene.act.name if scene and scene.act else None,
+        "reason": reason,
         "crew_id": assignment.crew_id,
         "crew_name": " ".join(
             part for part in (crew.first_name, crew.last_name) if part
@@ -302,13 +309,13 @@ def commit_order(
         raise RuntimeError("Rewritten chains do not reproduce the requested order")
 
     old_order = walk_order(old).acts
-    stranded = find_stranded_crew_assignments(
+    affected = find_affected_crew_assignments(
         session, show, old_order, ordered, ignore_scene_ids=gone_scenes
     )
-    removed = [serialise_assignment(a) for a in stranded]
+    removed = [serialise_assignment(a, reason) for a, reason in affected]
 
     write_chains(session, show, new)
-    for assignment in stranded:
+    for assignment, _reason in affected:
         session.delete(assignment)
     session.flush()
     # The chain columns were written directly; make the ORM relationships reload.

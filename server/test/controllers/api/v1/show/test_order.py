@@ -680,6 +680,7 @@ class TestCrewStranding(OrderTestCase):
             [(self.act, [self.sa, self.sb, self.sc, self.sd, self.sep])]
         )
         removed = body["removed_crew_assignments"]
+        self.assertEqual({"not_on_boundary"}, {r["reason"] for r in removed})
         self.assertEqual(
             [("strike", self.sb), ("set", self.sc)],
             sorted(
@@ -702,10 +703,55 @@ class TestCrewStranding(OrderTestCase):
         self.assertEqual(2, self.assignment_count())
 
     def test_deleting_a_scene_takes_its_own_assignments_without_reporting_them(self):
+        # set@A goes with A (not reported); strike@B is on the boundary of the block A
+        # leaves, so it is removed and reported.
         code, body = self.api("DELETE", f"/api/v1/show/scene?id={self.sa}")
         self.assertEqual(200, code, body)
+        self.assertEqual(
+            [("strike", self.sb, "block_changed")],
+            [
+                (r["assignment_type"], r["scene_id"], r["reason"])
+                for r in body["removed_crew_assignments"]
+            ],
+        )
+        self.assertEqual(2, self.assignment_count())
+
+    def test_moving_an_allocated_scene_removes_everything_related(self):
+        body = self.put_order(
+            [(self.act, [self.sa, self.sep, self.sc, self.sd, self.sb])]
+        )
+        reasons = {
+            (r["assignment_type"], r["scene_id"]): r["reason"]
+            for r in body["removed_crew_assignments"]
+        }
+        self.assertEqual(
+            {
+                ("strike", self.sb): "scene_moved",
+                ("set", self.sa): "block_changed",
+                ("set", self.sc): "block_changed",
+                ("strike", self.sd): "not_on_boundary",
+            },
+            reasons,
+        )
+        self.assertEqual(0, self.assignment_count())
+
+    def test_moving_a_whole_act_removes_nothing(self):
+        other = self.add_act("Act 2")
+        body = self.put_order(
+            [(other, []), (self.act, [self.sa, self.sb, self.sep, self.sc, self.sd])]
+        )
         self.assertEqual([], body["removed_crew_assignments"])
-        self.assertEqual(3, self.assignment_count())
+        self.assertEqual(4, self.assignment_count())
+
+    def test_unrelated_assignments_survive_a_move(self):
+        self.api("POST", "/api/v1/show/scene", {"act_id": self.act, "name": "Free"})
+        free = self.order_of()[0][1][-1]
+        # drag the unallocated trailing scene to the front: no block changes
+        body = self.put_order(
+            [(self.act, [free, self.sa, self.sb, self.sep, self.sc, self.sd])]
+        )
+        self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual(4, self.assignment_count())
 
     def test_a_refused_change_removes_no_assignments(self):
         self.post_page(self.act, self.sa, 1)
@@ -833,3 +879,213 @@ class TestAddAtPosition(OrderTestCase):
         self.assertEqual(200, code)
         self.assertEqual(self.get_order()["token"], body["token"])
         self.assertEqual([], body["removed_crew_assignments"])
+
+
+class TestSuggestionIsCleanOrAbsent(OrderTestCase):
+    def test_clean_suggestion_keeps_the_documented_shape(self):
+        self.make_scripted_pair()
+        loose = self.add_loose_act("Loose")
+        code, body = self.api("GET", "/api/v1/show/order/suggestion")
+        self.assertEqual(200, code)
+        self.assertEqual({"token", "acts"}, set(body))
+        self.assertEqual(loose, body["acts"][-1]["id"])
+        self.assertEqual({"id", "status", "page", "scenes"}, set(body["acts"][0]))
+
+    def test_interleaved_acts_give_no_suggestion_and_name_the_conflict(self):
+        act_a = self.add_act("Act A")
+        act_b = self.add_act("Act B")
+        s1 = self.add_scene(act_a, "S1")
+        s2 = self.add_scene(act_b, "S2")
+        s3 = self.add_scene(act_a, "S3")
+        self.post_page(act_a, s1, 1)
+        self.post_page(act_b, s2, 2)
+        self.post_page(act_a, s3, 3)
+        before = self.db_chains()
+        code, body = self.api("GET", "/api/v1/show/order/suggestion")
+        self.assertEqual(200, code, body)
+        self.assertIsNone(body["suggestion"])
+        self.assertEqual("no_clean_order", body["reason"])
+        self.assertEqual(self.get_order()["token"], body["token"])
+        self.assertNotIn("acts", body)
+        conflict = body["conflicts"][0]
+        self.assertEqual({act_a, act_b}, set(conflict["act_ids"]))
+        self.assertEqual("current", conflict["source"])
+        self.assertEqual(
+            [{"id": self.revision_id, "revision": 1}], conflict["revisions"]
+        )
+        self.assertTrue({s1, s2, s3} >= set(conflict["scene_ids"]))
+        self.assertEqual(before, self.db_chains())
+
+
+class TestAddToOrderEndpoint(OrderTestCase):
+    def add(self, expected=200, token=None, **target):
+        code, body = self.api(
+            "POST",
+            "/api/v1/show/order/add",
+            {"token": token or self.get_order()["token"], **target},
+        )
+        self.assertEqual(expected, code, body)
+        return body
+
+    def test_unscripted_act_goes_last_and_brings_its_scenes(self):
+        a1 = self.add_act("Act 1")
+        loose = self.add_loose_act()
+        first = self.add_loose_scene(loose, "first")
+        second = self.add_loose_scene(loose, "second", previous=first)
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, loose).first_scene_id = first
+            session.commit()
+        body = self.add(act_id=loose)
+        self.assertEqual([a1, loose], [a["id"] for a in body["acts"]])
+        self.assertEqual([first, second], body["acts"][1]["scenes"])
+        self.assertEqual({"acts": [], "scenes": []}, body["not_in_order"])
+        self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual("Successfully added to the running order", body["message"])
+        self.assertEqual(body["token"], self.get_order()["token"])
+
+    def test_scripted_act_is_placed_by_the_script(self):
+        a1 = self.add_act("Act 1")
+        a3 = self.add_act("Act 3")
+        s1 = self.add_scene(a1, "S1")
+        s3 = self.add_scene(a3, "S3")
+        loose = self.add_loose_act("Act 2")
+        s2 = self.add_loose_scene(loose, "S2")
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, loose).first_scene_id = s2
+            session.commit()
+        self.post_page(a1, s1, 1)
+        self.post_page(loose, s2, 2)
+        self.post_page(a3, s3, 3)
+        body = self.add(act_id=loose)
+        self.assertEqual([a1, loose, a3], [a["id"] for a in body["acts"]])
+        self.assertEqual([], body["disagreements"])
+
+    def test_scripted_scene_is_placed_by_the_script(self):
+        act = self.add_act("Act")
+        s1 = self.add_scene(act, "S1")
+        s3 = self.add_scene(act, "S3")
+        s2 = self.add_loose_scene(act, "S2")
+        self.post_page(act, s1, 1)
+        self.post_page(act, s2, 2)
+        self.post_page(act, s3, 3)
+        body = self.add(scene_id=s2)
+        self.assertEqual([s1, s2, s3], body["acts"][0]["scenes"])
+
+    def test_unscripted_scene_goes_last_in_its_act(self):
+        act = self.add_act("Act")
+        s1 = self.add_scene(act, "S1")
+        loose = self.add_loose_scene(act, "Loose")
+        body = self.add(scene_id=loose)
+        self.assertEqual([s1, loose], body["acts"][0]["scenes"])
+
+    def test_other_items_stay_out(self):
+        self.add_act("Act 1")
+        one = self.add_loose_act("One")
+        two = self.add_loose_act("Two")
+        body = self.add(act_id=one)
+        self.assertEqual([two], body["not_in_order"]["acts"])
+
+    def test_no_clean_position_changes_nothing(self):
+        a1 = self.add_act("Act 1")
+        a2 = self.add_act("Act 2")
+        s1 = self.add_scene(a1, "S1")
+        s2 = self.add_scene(a2, "S2")
+        loose = self.add_loose_scene(a1, "Needs to follow S2")
+        self.post_page(a1, s1, 1)
+        self.post_page(a2, s2, 2)
+        self.post_page(a1, loose, 3)
+        before = self.db_chains()
+        body = self.add(expected=409, scene_id=loose)
+        self.assertEqual("no_clean_position", body["reason"])
+        self.assertEqual(before, self.db_chains())
+
+    def test_stale_token(self):
+        a1 = self.add_act()
+        loose = self.add_loose_act()
+        token = self.get_order()["token"]
+        self.add_act("Another")
+        before = self.db_chains()
+        body = self.add(expected=409, token=token, act_id=loose)
+        self.assertEqual("stale", body["reason"])
+        self.assertEqual(a1, body["latest"]["acts"][0]["id"])
+        self.assertEqual(before, self.db_chains())
+
+    def test_bad_requests(self):
+        act = self.add_act()
+        scene = self.add_scene(act)
+        loose_act = self.add_loose_act()
+        orphan = self.add_loose_scene(loose_act, "in an act that is out")
+        token = self.get_order()["token"]
+        before = self.db_chains()
+        malformed = [
+            {"act_id": act},
+            {"token": token},
+            {"token": token, "act_id": act, "scene_id": scene},
+            {"token": token, "act_id": "1"},
+            {"token": token, "act_id": True},
+        ]
+        for body in malformed:
+            with self.subTest(body):
+                code, response = self.api("POST", "/api/v1/show/order/add", body)
+                self.assertEqual(400, code)
+                self.assertEqual("malformed", response["reason"])
+        invalid = [
+            {"act_id": 999},
+            {"scene_id": 999},
+            {"act_id": act},
+            {"scene_id": scene},
+            {"scene_id": orphan},
+        ]
+        for target in invalid:
+            with self.subTest(target):
+                response = self.add(expected=400, token=token, **target)
+                self.assertEqual("invalid_item", response["reason"])
+        self.assertEqual(before, self.db_chains())
+
+    def test_permissions_draft_hook_and_live_session(self):
+        loose = self.add_loose_act()
+        self.add_act()
+        token = self.get_order()["token"]
+        with self._app.get_db().sessionmaker() as session:
+            user = User(username="regular", is_admin=False, password="test")
+            session.add(user)
+            session.flush()
+            user_id = user.id
+            session.commit()
+        user_token = self._app.jwt_service.create_access_token({"user_id": user_id})
+        code, _ = self.api(
+            "POST",
+            "/api/v1/show/order/add",
+            {"token": token, "act_id": loose},
+            token=user_token,
+        )
+        self.assertEqual(403, code)
+
+        before = self.db_chains()
+        blocking = [lambda _session, _show: {"kind": "unsaved_draft"}]
+        with mock.patch.object(running_order_service, "DRAFT_CHECKS", blocking):
+            body = self.add(expected=409, token=token, act_id=loose)
+        self.assertEqual("draft", body["reason"])
+        self.assertEqual(before, self.db_chains())
+
+        with self._app.get_db().sessionmaker() as session:
+            show_session = ShowSession(
+                show_id=self.show_id, script_revision_id=self.revision_id
+            )
+            session.add(show_session)
+            session.flush()
+            session.get(Show, self.show_id).current_session_id = show_session.id
+            session.commit()
+        self.add(expected=409, token=token, act_id=loose)
+        self.assertEqual(before, self.db_chains())
+
+    def test_sends_websocket_notifications(self):
+        self.add_act()
+        loose = self.add_loose_act()
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            self.add(act_id=loose)
+        actions = {call.args[1] for call in sender.await_args_list}
+        self.assertTrue(
+            {"GET_ACT_LIST", "GET_SCENE_LIST", "GET_RUNNING_ORDER"} <= actions
+        )

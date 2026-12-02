@@ -31,6 +31,8 @@ export interface RemovedCrewAssignment {
   scene_name: string | null;
   act_id: number | null;
   act_name: string | null;
+  /** Why it was removed: it sat on a moved scene, stopped being a block boundary, or sat on the boundary of a block a moved/deleted scene left or joined. */
+  reason: 'scene_moved' | 'not_on_boundary' | 'block_changed';
   crew_id: number;
   crew_name: string | null;
 }
@@ -79,7 +81,8 @@ export type RunningOrderRefusal =
       violations: RunningOrderViolation[];
     }
   | { reason: 'stale'; message: string; latest: RunningOrder }
-  | { reason: 'draft'; message: string; details: Record<string, unknown> };
+  | { reason: 'draft'; message: string; details: Record<string, unknown> }
+  | { reason: 'no_clean_position'; message: string; details: Record<string, never> };
 
 /** 400 body when a PUT is malformed. */
 export interface RunningOrderMalformed {
@@ -94,8 +97,7 @@ export interface RunningOrderMalformed {
 
 export type SuggestedStatus = 'in_order' | 'moved' | 'added_script' | 'added_created';
 
-/** Response of `GET /api/v1/show/order/suggestion`. */
-export interface SuggestedRunningOrder {
+export interface SuggestedRunningOrderClean {
   token: string;
   acts: {
     id: number;
@@ -103,4 +105,33 @@ export interface SuggestedRunningOrder {
     page: number | null;
     scenes: { id: number; status: SuggestedStatus; page: number | null }[];
   }[];
+}
+
+export interface RunningOrderConflict {
+  scene_ids: [number, number];
+  act_ids: (number | null)[];
+  required_earlier: number;
+  required_later: number;
+  source: 'current' | 'other_revision';
+  revision_ids: number[];
+  revisions: { id: number; revision: number | null }[];
+  pages: Record<string, PageRange | null>;
+}
+
+/** Returned instead of a suggestion when no order avoids every disagreement. */
+export interface SuggestedRunningOrderNone {
+  token: string;
+  suggestion: null;
+  reason: 'no_clean_order';
+  conflicts: RunningOrderConflict[];
+}
+
+/** Response of `GET /api/v1/show/order/suggestion`. */
+export type SuggestedRunningOrder = SuggestedRunningOrderClean | SuggestedRunningOrderNone;
+
+/** Body of `POST /api/v1/show/order/add` (exactly one of act_id / scene_id). */
+export interface AddToRunningOrder {
+  token: string;
+  act_id?: number;
+  scene_id?: number;
 }
