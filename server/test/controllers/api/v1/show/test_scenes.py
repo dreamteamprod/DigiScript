@@ -2,6 +2,7 @@ import tornado.escape
 
 from models.show import Act, Scene, Show, ShowScriptType
 from test.conftest import DigiScriptTestCase
+from test.helpers.order_fixtures import RunningOrderApiMixin
 
 
 class TestSceneController(DigiScriptTestCase):
@@ -63,3 +64,113 @@ class TestSceneController(DigiScriptTestCase):
         scene_names = [scene["name"] for scene in response_body["scenes"]]
         self.assertIn("Scene 1", scene_names)
         self.assertIn("Scene 2", scene_names)
+
+
+class TestSceneRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
+    """Scenes can no longer corrupt the running order (hand-off section 4)."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+        self.a1 = self.add_act("A1")
+        self.a2 = self.add_act("A2")
+
+    def test_adding_with_form_defaults_keeps_everything_in_order(self):
+        s1 = self.add_scene(self.a1, previous_scene_id=None)
+        s2 = self.add_scene(self.a1, previous_scene_id=None)
+        self.assertEqual([(self.a1, [s1, s2]), (self.a2, [])], self.order_of())
+        self.assertEqual({"acts": [], "scenes": []}, self.get_order()["not_in_order"])
+
+    def test_client_supplied_previous_scene_is_ignored(self):
+        s1 = self.add_scene(self.a1)
+        s2 = self.add_scene(self.a1)
+        s3 = self.add_scene(self.a1, previous_scene_id=s1)  # would fork if honoured
+        self.assertEqual([s1, s2, s3], dict(self.order_of())[self.a1])
+
+    def test_patch_ignores_previous_scene(self):
+        s1 = self.add_scene(self.a1)
+        s2 = self.add_scene(self.a1)
+        for previous in (None, s2, s1):
+            code, _ = self.api(
+                "PATCH",
+                "/api/v1/show/scene",
+                {
+                    "scene_id": s2,
+                    "act_id": self.a1,
+                    "name": "S2",
+                    "previous_scene_id": previous,
+                },
+            )
+            self.assertEqual(200, code)
+            self.assertEqual([s1, s2], dict(self.order_of())[self.a1])
+
+    def test_patch_renames_without_touching_order(self):
+        s1 = self.add_scene(self.a1)
+        before = self.get_order()["token"]
+        code, _ = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": s1, "act_id": self.a1, "name": "Renamed"},
+        )
+        self.assertEqual(200, code)
+        self.assertEqual(before, self.get_order()["token"])
+        code, body = self.api("GET", "/api/v1/show/scene")
+        self.assertEqual("Renamed", body["scenes"][0]["name"])
+
+    def test_two_scenes_cannot_follow_the_same_scene(self):
+        s1 = self.add_scene(self.a1)
+        s2 = self.add_scene(self.a1, previous_scene_id=s1)
+        s3 = self.add_scene(self.a1, previous_scene_id=s1)
+        self.assertEqual([s1, s2, s3], dict(self.order_of())[self.a1])
+
+    def test_moving_a_scene_to_another_act_keeps_both_chains(self):
+        s1 = self.add_scene(self.a1)
+        s2 = self.add_scene(self.a1)
+        s3 = self.add_scene(self.a1)
+        t1 = self.add_scene(self.a2)
+        code, _ = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": s2, "act_id": self.a2, "name": "S2"},
+        )
+        self.assertEqual(200, code)
+        self.assertEqual([(self.a1, [s1, s3]), (self.a2, [t1, s2])], self.order_of())
+        code, body = self.api("GET", "/api/v1/show/scene")
+        self.assertEqual(self.a2, {s["id"]: s for s in body["scenes"]}[s2]["act"])
+
+    def test_patch_to_an_unknown_act_is_refused(self):
+        s1 = self.add_scene(self.a1)
+        code, _ = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": s1, "act_id": 999, "name": "S1"},
+        )
+        self.assertEqual(404, code)
+        self.assertEqual([(self.a1, [s1]), (self.a2, [])], self.order_of())
+
+    def test_deleting_the_first_scene_promotes_the_next(self):
+        s1 = self.add_scene(self.a1)
+        s2 = self.add_scene(self.a1)
+        s3 = self.add_scene(self.a1)
+        self.api("DELETE", f"/api/v1/show/scene?id={s1}")
+        self.assertEqual([s2, s3], dict(self.order_of())[self.a1])
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(s2, session.get(Act, self.a1).first_scene_id)
+
+    def test_deleting_a_middle_scene_joins_up(self):
+        s1 = self.add_scene(self.a1)
+        s2 = self.add_scene(self.a1)
+        s3 = self.add_scene(self.a1)
+        self.api("DELETE", f"/api/v1/show/scene?id={s2}")
+        self.assertEqual([s1, s3], dict(self.order_of())[self.a1])
+
+    def test_deleting_the_only_scene_leaves_an_empty_act(self):
+        s1 = self.add_scene(self.a1)
+        self.api("DELETE", f"/api/v1/show/scene?id={s1}")
+        self.assertEqual([(self.a1, []), (self.a2, [])], self.order_of())
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Act, self.a1).first_scene_id)
+
+    def test_delete_of_unknown_scene(self):
+        code, _ = self.api("DELETE", "/api/v1/show/scene?id=999")
+        self.assertEqual(404, code)

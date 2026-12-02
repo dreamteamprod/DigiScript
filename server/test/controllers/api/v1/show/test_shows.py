@@ -9,6 +9,7 @@ from models.show import Act, Character, CharacterGroup, Scene, Show, ShowScriptT
 from models.user import User
 from rbac.role import Role
 from test.conftest import DigiScriptTestCase
+from test.helpers.order_fixtures import RunningOrderApiMixin
 
 
 class TestShowsController(DigiScriptTestCase):
@@ -193,6 +194,54 @@ class TestShowsController(DigiScriptTestCase):
             headers={"Authorization": f"Bearer {self.token}"},
         )
         self.assertEqual(200, response.code)
+
+
+class TestShowPatchFirstAct(RunningOrderApiMixin, DigiScriptTestCase):
+    """Saving the show's details never changes the first act (hand-off check 7)."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+        self.a1 = self.add_act("A1")
+        self.a2 = self.add_act("A2")
+        self.a3 = self.add_act("A3")
+        self.details = {
+            "name": "Renamed",
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-02",
+        }
+
+    def first_act_id(self):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(Show, self.show_id).first_act_id
+
+    def test_patch_without_first_act_leaves_it_alone(self):
+        code, _ = self.api("PATCH", "/api/v1/show", self.details)
+        self.assertEqual(200, code)
+        self.assertEqual(self.a1, self.first_act_id())
+        self.assertEqual("Renamed", self.api("GET", "/api/v1/show")[1]["name"])
+
+    def test_patch_ignores_a_first_act_in_the_middle(self):
+        code, _ = self.api(
+            "PATCH", "/api/v1/show", {**self.details, "first_act_id": self.a3}
+        )
+        self.assertEqual(200, code)
+        self.assertEqual(self.a1, self.first_act_id())
+        self.assertEqual([self.a1, self.a2, self.a3], [a for a, _ in self.order_of()])
+
+    def test_patch_ignores_an_unknown_first_act(self):
+        code, _ = self.api(
+            "PATCH", "/api/v1/show", {**self.details, "first_act_id": 99999}
+        )
+        self.assertEqual(200, code)
+        self.assertEqual(self.a1, self.first_act_id())
+
+    def test_patch_ignores_null_first_act(self):
+        code, _ = self.api(
+            "PATCH", "/api/v1/show", {**self.details, "first_act_id": None}
+        )
+        self.assertEqual(200, code)
+        self.assertEqual(self.a1, self.first_act_id())
 
 
 class TestShowDeletionController(DigiScriptTestCase):
