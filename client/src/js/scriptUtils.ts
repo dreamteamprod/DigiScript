@@ -1,7 +1,7 @@
 import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
-export function isWholeLineCut(line: ScriptLine, cuts: (number | null)[]): boolean {
+export function isWholeLineCut(line: ScriptLine, cuts: readonly (number | null)[]): boolean {
   if (line.line_type === LINE_TYPES.CUE_LINE) {
     return false;
   }
