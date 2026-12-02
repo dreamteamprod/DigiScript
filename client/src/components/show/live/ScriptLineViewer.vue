@@ -8,9 +8,7 @@
       <BRow v-if="needsIntervalBanner" class="interval-header">
         <template v-if="cuePositionRight">
           <BCol cols="9" class="interval-banner">
-            <BAlert variant="warning" style="margin: 0">
-              <h3>{{ previousActLabel }} - Interval</h3>
-            </BAlert>
+            <IntervalBanner :act-label="previousActLabel" />
           </BCol>
           <BCol
             cols="3"
@@ -22,7 +20,12 @@
               { 'first-row': isFirstRowIntervalBanner },
             ]"
           >
-            <BButton v-if="isScriptLeader" variant="primary" @click.stop="startInterval">
+            <BButton
+              v-if="isScriptLeader"
+              variant="primary"
+              data-testid="start-interval"
+              @click.stop="startInterval"
+            >
               Start Interval
             </BButton>
           </BCol>
@@ -38,14 +41,17 @@
               { 'first-row': isFirstRowIntervalBanner },
             ]"
           >
-            <BButton v-if="isScriptLeader" variant="primary" @click.stop="startInterval">
+            <BButton
+              v-if="isScriptLeader"
+              variant="primary"
+              data-testid="start-interval"
+              @click.stop="startInterval"
+            >
               Start Interval
             </BButton>
           </BCol>
           <BCol cols="9" class="interval-banner">
-            <BAlert variant="warning" style="margin: 0">
-              <h3>{{ previousActLabel }} - Interval</h3>
-            </BAlert>
+            <IntervalBanner :act-label="previousActLabel" />
           </BCol>
         </template>
       </BRow>
@@ -270,8 +276,10 @@
 </template>
 
 <script setup lang="ts">
+import IntervalBanner from './IntervalBanner.vue';
+import { usePreviousAct } from '@/composables/usePreviousAct';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { useScriptNavigation, getPreviousLineAcrossPages } from '@/composables/useScriptNavigation';
+import { useScriptNavigation } from '@/composables/useScriptNavigation';
 import { useScriptDisplay } from '@/composables/useScriptDisplay';
 import { useCueDisplay } from '@/composables/useCueDisplay';
 import { useUserStore } from '@/stores/user';
@@ -338,18 +346,7 @@ const needsActSceneLabel = computed(() =>
   computeNeedsActSceneLabel(props.line, props.previousLine, props.cuts, scriptStore.getScriptPage)
 );
 
-const needsIntervalBanner = computed(() => {
-  let prev: ScriptLine | null = props.previousLine;
-  while (prev != null && isWholeLineCut(prev, props.cuts)) {
-    prev = getPreviousLineAcrossPages(prev, scriptStore.getScriptPage);
-  }
-  if (prev == null) return false;
-  return prev.act_id !== props.line.act_id;
-});
-
-const previousActLabel = computed(
-  () => props.acts.find((a) => a.id === props.previousLine?.act_id)?.name ?? null
-);
+const { previousAct, needsIntervalBanner, previousActLabel } = usePreviousAct(props);
 const actLabel = computed(() => props.acts.find((a) => a.id === props.line.act_id)?.name ?? null);
 const sceneLabel = computed(
   () => props.scenes.find((s) => s.id === props.line.scene_id)?.name ?? null
@@ -395,9 +392,7 @@ function addNewCue(): void {
 }
 
 function startInterval(): void {
-  if (!props.previousLine) return;
-  const actId = props.acts.find((a) => a.id === props.previousLine!.act_id)?.id;
-  if (actId != null) emit('start-interval', actId);
+  if (previousAct.value) emit('start-interval', previousAct.value.id);
 }
 
 function onClassChange(classAttrValue: string | null, oldClassAttrValue: string | null): void {
