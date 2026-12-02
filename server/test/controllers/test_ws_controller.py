@@ -4811,6 +4811,36 @@ class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
             )
 
     @gen_test
+    async def test_invalid_since_is_answered_with_reset_and_logged(self):
+        ws, _ = await self._connect_and_auth()
+        self._app.event_log.record("demo", "DO_IT", {})
+        for since in (True, "0"):
+            with self.assertLogs("DigiScript", level="WARNING") as logs:
+                data = await self._replay(ws, "demo", since)
+            self.assertTrue(data["reset"])
+            self.assertEqual([], data["events"])
+            self.assertIn("invalid channel or since", "".join(logs.output))
+
+    @gen_test
+    async def test_broadcast_survives_a_client_leaving_during_it(self):
+        sent = []
+
+        class Client:
+            def __init__(self, clients):
+                self.clients = clients
+
+            async def write_message(self, message):
+                sent.append(self)
+                self.clients.remove(self)
+
+        clients = []
+        clients.extend([Client(clients), Client(clients)])
+        event = self._app.event_log.record("demo", "DO_IT", {})
+        with mock.patch.object(self._app, "clients", clients):
+            await self._app.ws_send_event(event)
+        self.assertEqual(2, len(sent))
+
+    @gen_test
     async def test_user_audience_event_only_reaches_that_user(self):
         ws_alice, _ = await self._connect_and_auth(self.alice_id)
         ws_bob, _ = await self._connect_and_auth(self.bob_id)

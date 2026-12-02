@@ -189,6 +189,7 @@
             :line-label="lineLabel"
             :cue="shownCue"
             :type-id="null"
+            :checking="checking"
             @cancel="emit('close-card')"
             @done="emit('close-card')"
             @busy="(value) => (cardBusy = value)"
@@ -211,6 +212,7 @@
             :group="shownGroup.group"
             :group-cues="shownGroup.cues"
             :type-id="null"
+            :checking="checking"
             @cancel="emit('cancel-card')"
             @done="emit('close-card')"
             @dirty="(value) => emit('dirty', value)"
@@ -547,6 +549,7 @@ const targetGone = computed(
       ? !targetGroup.value
       : props.activeCard?.cueId != null && !targetCue.value)
 );
+const checking = computed(() => targetGone.value && scriptStore.cueSyncState === 'waiting');
 watch([targetGone, () => scriptStore.cueSyncState], ([gone, syncState]) => {
   if (!gone || syncState === 'waiting') return;
   if (!followReplacement()) emit('target-gone');

@@ -20,9 +20,14 @@ Enabling numbered events for another broadcast (nothing in the framework changes
    ``await self.application.ws_send_event(event)`` where the broadcast was. Pass
    ``audience_user`` for per-user (``ws_send_to_user``) channels.
 2. Snapshot endpoint: spread ``**self.event_position(channel)`` into the GET response
-   (after the DB read) and ``**self.event_fields(event)`` into mutating responses.
-3. Client store: call ``getEventChannel(data.channel).adoptSnapshot(data, scope)`` in
-   the load action (``client/src/js/eventChannel.ts``).
+   (after the DB read; for a per-user channel pass ``audience_user=`` too) and
+   ``**self.event_fields(event)`` into mutating responses. If you use a scope, the GET
+   must return its value itself: ``event_position`` does not include it.
+3. Client store (``client/src/js/eventChannel.ts``): subscribe with
+   ``getEventChannel(name).onEvent(cb)`` (the only way replayed events are delivered)
+   and ``onStale(cb)`` to reload, call ``adoptSnapshot(data, scope)`` after a
+   successful load, and check ``channel.state`` before acting on a possibly incomplete
+   snapshot.
 
 Replay authorization comes from the audience stored here, never the channel string.
 Only use this for messages carrying data a plain refetch cannot reconstruct; ordinary
@@ -87,7 +92,12 @@ class EventLog:
 
     @staticmethod
     def user_channel(base: str, user_id: int) -> str:
-        """Return the namespaced channel name for a per-user channel."""
+        """Return the namespaced channel name for a per-user channel.
+
+        :param base: Base channel name.
+        :param user_id: The only recipient.
+        :return: The full channel name.
+        """
         return f"{base}@user:{user_id}"
 
     def record(
@@ -110,6 +120,7 @@ class EventLog:
         :param scope: Optional opaque scope string.
         :param audience_user: Restrict the channel to this user id.
         :param op: Websocket ``OP``.
+        :return: The recorded event.
         :raises ValueError: If the audience differs from the channel's.
         """
         if audience_user is not None:
@@ -135,16 +146,21 @@ class EventLog:
         return event
 
     def audience(self, channel: str) -> Tuple[bool, Optional[int]]:
-        """Return ``(known, audience_user_id)`` for a full channel name."""
+        """Look up who may read a channel.
+
+        :param channel: Full channel name.
+        :return: ``(known, audience_user_id)``.
+        """
         state = self._channels.get(channel)
         if state is None:
             return False, None
         return True, state.audience_user_id
 
     def current(self, channel: str) -> Tuple[str, int]:
-        """Return ``(epoch, version)``; version is 0 for an unused channel.
+        """Return a channel's position.
 
-        For a per-user channel pass the full (namespaced) name.
+        :param channel: Full channel name (namespaced for a per-user channel).
+        :return: ``(epoch, version)``; version is 0 for an unused channel.
         """
         state = self._channels.get(channel)
         return self.epoch, state.version if state else 0
@@ -152,15 +168,22 @@ class EventLog:
     def position(
         self, channel: str, audience_user: Optional[int] = None
     ) -> Dict[str, Any]:
-        """Return ``{"channel", "epoch", "version"}`` for a snapshot response."""
+        """Return a channel's position for a snapshot response.
+
+        :param channel: Base channel name.
+        :param audience_user: User id for a per-user channel.
+        :return: ``{"channel", "epoch", "version"}``.
+        """
         if audience_user is not None:
             channel = self.user_channel(channel, audience_user)
         epoch, version = self.current(channel)
         return {"channel": channel, "epoch": epoch, "version": version}
 
     def since(self, channel: str, version: int) -> Optional[List[Event]]:
-        """Return events with ``version > since`` in ascending order.
+        """Return the events after a version, in ascending order.
 
+        :param channel: Full channel name.
+        :param version: Return events with a higher version than this.
         :return: ``None`` if the channel is unknown or the range has aged out.
         """
         state = self._channels.get(channel)
@@ -173,7 +196,10 @@ class EventLog:
         return [e for e in state.events if e.version > version]
 
     def clear_user_events(self, user_id: int) -> None:
-        """Drop every buffered event for a user's channels, keeping the counters."""
+        """Drop every buffered event for a user's channels, keeping the counters.
+
+        :param user_id: The user whose channels are cleared.
+        """
         for state in self._channels.values():
             if state.audience_user_id == user_id:
                 state.events.clear()

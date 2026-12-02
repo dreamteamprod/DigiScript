@@ -611,31 +611,40 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         """
         data = message.get("DATA")
         if not isinstance(data, dict):
+            get_logger().warning("Ignored EVENTS_REPLAY: DATA must be an object")
             return
         channel = data.get("channel")
         epoch = data.get("epoch")
         since = data.get("since")
         request_id = data.get("request_id")
+        event_log = self.application.event_log
         if (
             not isinstance(channel, str)
             or not isinstance(since, int)
             or isinstance(since, bool)
         ):
+            get_logger().warning("Ignored EVENTS_REPLAY: invalid channel or since")
+            # With a request_id the client can be told, rather than left to time out.
+            if isinstance(request_id, str):
+                await self._send_events_replay(channel, request_id, 0, None)
             return
 
-        event_log = self.application.event_log
         _, version = event_log.current(channel)
-        events = None
         known, audience_user = event_log.audience(channel)
         allowed = known and (
             audience_user is None or audience_user == self.current_user_id
         )
-        if allowed and epoch == event_log.epoch:
+        events = None
+        if not allowed:
+            reason = "unknown channel or not permitted"
+        elif epoch != event_log.epoch:
+            reason = "different epoch"
+        else:
             events = event_log.since(channel, since)
+            reason = "events aged out"
 
-        payload = []
         if events is not None:
-            payload = [
+            events = [
                 {
                     "version": e.version,
                     "action": e.action,
@@ -644,21 +653,39 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 }
                 for e in events
             ]
-            if len(json.dumps(payload)) > self.REPLAY_MAX_BYTES:
+            if len(json.dumps(events)) > self.REPLAY_MAX_BYTES:
                 events = None
-                payload = []
+                reason = "reply too large"
 
+        if events is None:
+            get_logger().info(
+                f"EVENTS_REPLAY reset for channel {channel!r} since {since}: {reason}"
+            )
+        await self._send_events_replay(
+            channel, request_id, version if allowed else 0, events
+        )
+
+    async def _send_events_replay(
+        self, channel, request_id, version: int, events: Optional[list]
+    ) -> None:
+        """Send an ``EVENTS_REPLAY`` reply to this socket.
+
+        :param channel: Channel as the client named it.
+        :param request_id: Echoed so the client can match the reply.
+        :param version: The channel's current version (0 when not disclosed).
+        :param events: Serialised events, or ``None`` to tell the client to reset.
+        """
         await self.write_message(
             {
                 "OP": "EVENTS_REPLAY",
                 "ACTION": "NOOP",
                 "DATA": {
                     "channel": channel,
-                    "epoch": event_log.epoch,
-                    "version": version if allowed else 0,
+                    "epoch": self.application.event_log.epoch,
+                    "version": version,
                     "request_id": request_id,
                     "reset": events is None,
-                    "events": payload,
+                    "events": events or [],
                 },
             }
         )

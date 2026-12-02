@@ -155,14 +155,16 @@ class BaseController(DatabaseMixin, RequestHandler):
         return self.application.event_log.position(channel, audience_user)
 
     def event_fields(self, event) -> dict:
-        """Return ``{"channel", "epoch", "version"}`` for a mutating response.
+        """Return the event's position and scope for a mutating response.
 
         :param event: Event returned by ``event_log.record``.
+        :return: ``{"channel", "epoch", "version", "scope"}`` to spread into the response.
         """
         return {
             "channel": event.channel,
             "epoch": event.epoch,
             "version": event.version,
+            "scope": event.scope,
         }
 
     def get_current_show(self) -> Optional[dict]:

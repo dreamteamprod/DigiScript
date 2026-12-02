@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import log from 'loglevel';
 import { flushPromises, mount } from '@vue/test-utils';
 import CueCard from './CueCard.vue';
+import CueGroupCard from './CueGroupCard.vue';
 import ScriptLineCueEditor from './ScriptLineCueEditor.vue';
 import { passthrough } from '@/components/show/config/script/testStubs';
 import { useScriptStore } from '@/stores/script';
@@ -965,6 +966,7 @@ describe('ScriptLineCueEditor while the cue snapshot is behind the cue events', 
   afterEach(() => {
     setEventChannelSender(() => false);
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   /** Mount a card on cue 5 with the cue channel adopted at version 1, as after a first load. */
@@ -1005,7 +1007,78 @@ describe('ScriptLineCueEditor while the cue snapshot is behind the cue events', 
     expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
   });
 
-  it('drops mappings from another revision', async () => {
+  it('does not close the card when a forked snapshot lands before its event', async () => {
+    const body = (cues: object, version: number) => ({
+      cues,
+      cue_groups: [],
+      line_positions: {},
+      channel: 'cues',
+      epoch: EPOCH,
+      version,
+      revision_id: 1,
+    });
+    const bodies = [body({ '1': [cueOn(5, 1, '14')] }, 1), body({ '1': [cueOn(6, 1, '14')] }, 2)];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => bodies.shift() }))
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+    const w = mountLine(dialogue(), { realCards: true, activeCard: editCard });
+    await nextTick();
+
+    await store.loadCues();
+    await nextTick();
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.text()).toContain('Checking for changes');
+
+    getEventChannel('cues').ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_cues: { '5': 6 } },
+      scope: '1',
+    });
+    await nextTick();
+    expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
+  });
+
+  it('keeps a group card while waiting, with changes held, then follows the new group', async () => {
+    const store = useScriptStore();
+    store.subscribeToCueEvents();
+    const member = (id: number, groupId: number) =>
+      cueOn(id, 1, '14', { group_id: groupId, sort_order: 0, line_position: 1 });
+    const group = (id: number) => ({ id, cue_type_id: 1, label_override: null }) as never;
+    store.cues = { '1': [member(7, 9)] };
+    store.cueGroups = [group(9)];
+    const channel = getEventChannel('cues');
+    channel.adoptSnapshot({ epoch: EPOCH, version: 1 }, '1');
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-group', groupId: 9 },
+    });
+    await nextTick();
+
+    store.cues = { '1': [member(8, 12)] };
+    store.cueGroups = [group(12)];
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, '1');
+    await nextTick();
+    expect(w.findComponent(CueGroupCard).exists()).toBe(true);
+    expect(w.findComponent(CueGroupCard).props('checking')).toBe(true);
+    expect(w.emitted('target-gone')).toBeUndefined();
+
+    channel.ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_groups: { '9': 12 } },
+      scope: '1',
+    });
+    await nextTick();
+    expect(w.emitted('follow')).toEqual([[{ groupId: 12 }]]);
+  });
+
+  it('drops subscribed mappings from another revision', async () => {
     const { store, channel } = await mountOnCue5();
     channel.ingest({
       epoch: EPOCH,

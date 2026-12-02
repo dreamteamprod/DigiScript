@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 import tornado.escape
 from sqlalchemy import select, text
 
+from controllers.api.v1.show import cues as cues_controller
 from controllers.api.v1.show.cues import _sample_ids, get_line_positions
 from models.cue import Cue, CueAssociation, CueGroup, CueType
 from models.script import (
@@ -2751,10 +2752,15 @@ class TestCueEventVersioning(DigiScriptTestCase):
                 headers={"Authorization": f"Bearer {self.token}"},
             )
         self.assertEqual(200, response.code)
-        return (
-            tornado.escape.json_decode(response.body),
-            [call.args[0] for call in ws_send.await_args_list],
-        )
+        decoded = tornado.escape.json_decode(response.body)
+        events = [call.args[0] for call in ws_send.await_args_list]
+        # Every cue mutation broadcasts exactly one event, matching its response.
+        self.assertEqual(1, len(events))
+        self.assertEqual(("NOOP", "LOAD_CUES"), (events[0].op, events[0].action))
+        self.assertEqual(decoded["version"], events[0].version)
+        self.assertEqual(str(self.revision_id), events[0].scope)
+        self.assertEqual(str(self.revision_id), decoded["scope"])
+        return decoded, events
 
     def _post_cue(self, ident="1"):
         return self._call(
@@ -2778,6 +2784,39 @@ class TestCueEventVersioning(DigiScriptTestCase):
         response = self.fetch("/api/v1/show/cues")
         self.assertEqual(200, response.code)
         return tornado.escape.json_decode(response.body)
+
+    def test_event_is_recorded_only_after_the_commit(self):
+        committed = []
+        original = self._app.event_log.record
+
+        def record(*args, **kwargs):
+            with self._app.get_db().sessionmaker() as session:
+                committed.append(len(session.scalars(select(Cue.id)).all()))
+            return original(*args, **kwargs)
+
+        with patch.object(self._app.event_log, "record", new=record):
+            self._post_cue("1")
+        self.assertEqual([1], committed)
+
+    def test_get_reads_the_position_after_the_cues(self):
+        order = []
+        original_positions = cues_controller.get_line_positions
+        original_position = self._app.event_log.position
+
+        def line_positions(*args, **kwargs):
+            order.append("read")
+            return original_positions(*args, **kwargs)
+
+        def position(*args, **kwargs):
+            order.append("position")
+            return original_position(*args, **kwargs)
+
+        with (
+            patch.object(cues_controller, "get_line_positions", new=line_positions),
+            patch.object(self._app.event_log, "position", new=position),
+        ):
+            self._get()
+        self.assertEqual(["read", "position"], order)
 
     def test_get_reports_position_and_revision(self):
         body = self._get()

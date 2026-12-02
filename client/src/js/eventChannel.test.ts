@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   EventChannel,
   GAP_WAIT_MS,
+  MAX_REPLAY_RETRIES,
   REPLAY_TIMEOUT_MS,
   getEventChannel,
   resetEventChannels,
@@ -156,7 +157,7 @@ describe('EventChannel', () => {
     channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
     channel.adoptSnapshot({ epoch: EPOCH, version: 4 });
     vi.advanceTimersByTime(GAP_WAIT_MS);
-    channel.handleReplay(reply({ events: [ev(1), ev(2)] }));
+    channel.handleReplay(reply({ version: 4, events: [ev(1), ev(2)] }));
     expect(channel.state.value).toBe('unknown');
     channel.ingest(ev(5));
     expect(seen).toEqual([1, 2, 5]);
@@ -222,9 +223,114 @@ describe('EventChannel', () => {
     channel.adoptSnapshot({ epoch: EPOCH, version: 5 });
     expect(send).toHaveBeenCalledTimes(1);
 
-    // The reply only reaches the old target, which no longer satisfies the extended one.
-    channel.handleReplay(reply({ events: [ev(1), ev(2), ev(3), ev(4)] }));
+    // The server answered before version 5 existed: wait for it, and ask again if need be.
+    channel.handleReplay(reply({ version: 4, events: [ev(1), ev(2), ev(3), ev(4)] }));
+    expect(channel.state.value).toBe('waiting');
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    channel.ingest(ev(5));
+    expect(channel.state.value).toBe('settled');
+    expect(seen).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('arms only one gap timer however many newer snapshots arrive', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    vi.advanceTimersByTime(GAP_WAIT_MS / 2);
+    channel.adoptSnapshot({ epoch: EPOCH, version: 3 });
+    vi.advanceTimersByTime(GAP_WAIT_MS * 2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after a bounded number of replies that predate the snapshot', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    for (let i = 0; i <= MAX_REPLAY_RETRIES; i++) {
+      vi.advanceTimersByTime(GAP_WAIT_MS);
+      channel.handleReplay(reply({ version: 1 }));
+    }
+    expect(send).toHaveBeenCalledTimes(MAX_REPLAY_RETRIES + 1);
     expect(channel.state.value).toBe('unknown');
+  });
+
+  it('delivers events it did receive when it gives up on the ones between', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.ingest(ev(3));
+    channel.ingest(ev(2));
+    channel.adoptSnapshot({ epoch: EPOCH, version: 3 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.handleReplay(reply({ reset: true }));
+    expect(seen).toEqual([2, 3]);
+    expect(channel.state.value).toBe('unknown');
+  });
+
+  it('moves on to events beyond the snapshot that were waiting when it gave up', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.ingest(ev(4));
+    channel.adoptSnapshot({ epoch: EPOCH, version: 3 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.handleReplay(reply({ reset: true }));
+    expect(seen).toEqual([4]);
+    expect(channel.state.value).toBe('settled');
+  });
+
+  it('settles again from unknown on a snapshot with nothing missing', () => {
+    send.mockReturnValue(false);
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(channel.state.value).toBe('unknown');
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    expect(channel.state.value).toBe('settled');
+  });
+
+  it('cancels a replay in flight when the scope changes', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 }, 'one');
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, 'one');
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    const abandoned = lastRequestId();
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, 'two');
+    channel.handleReplay(reply({ request_id: abandoned, reset: true }));
+    vi.advanceTimersByTime(REPLAY_TIMEOUT_MS);
+    expect(channel.state.value).toBe('settled');
+  });
+
+  it('passes the scope of replayed events to listeners', () => {
+    const scopes: unknown[] = [];
+    channel.onEvent((e) => scopes.push(e.scope));
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 1 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.handleReplay(reply({ version: 1, events: [ev(1, { scope: 'one' })] }));
+    expect(scopes).toEqual(['one']);
+  });
+
+  it('reports the snapshot stale only when a replay goes beyond it', () => {
+    const stale = vi.fn();
+    channel.onStale(stale);
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 1 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.handleReplay(reply({ version: 1, events: [ev(1)] }));
+    expect(stale).not.toHaveBeenCalled();
+
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.handleReplay(reply({ version: 3, events: [ev(2), ev(3)] }));
+    expect(stale).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps the events and epochs held for snapshots not yet adopted', () => {
+    for (let v = 1; v <= 501; v++) channel.ingest(ev(v));
+    // Version 1 was evicted, so adopting just below it leaves nothing contiguous.
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    expect(seen).toEqual([]);
+
+    for (const epoch of ['b', 'c', 'd', 'e']) channel.ingest(ev(1, { epoch }));
+    channel.adoptSnapshot({ epoch: 'b', version: 0 });
+    expect(seen).toEqual([]);
+    channel.adoptSnapshot({ epoch: 'e', version: 0 });
+    expect(seen).toEqual([1]);
   });
 
   it('settles on the extended target when the reply covers it', () => {

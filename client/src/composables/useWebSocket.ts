@@ -8,7 +8,7 @@ import { useUserStore } from '@/stores/user';
 import { useShowStore } from '@/stores/show';
 import router from '@/router';
 import { getWebSocketURL } from '@/js/utils';
-import { getEventChannel, setEventChannelSender } from '@/js/eventChannel';
+import { getEventChannel, setEventChannelSender, markEventChannelsStale } from '@/js/eventChannel';
 import type { EventsReplayReply } from '@/types/api/events';
 import type { WsMessage } from '@/types/api/websocket';
 
@@ -20,6 +20,8 @@ const STABLE_CONNECTION_MS = 30000;
 
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+// Whether any socket has opened yet: every later open is a reconnect.
+let hasConnected = false;
 let errorCount = 0;
 // Consecutive 1009 closes. Kept apart from errorCount, which a successful authentication resets,
 // so a client that keeps tripping the limit still backs off. Cleared once a connection has stayed
@@ -223,6 +225,9 @@ function connect(): void {
         stableTimer = null;
         tooBigCount = 0;
       }, STABLE_CONNECTION_MS);
+      // Any reconnect, clean close included, may have lost events.
+      if (hasConnected) markEventChannelsStale();
+      hasConnected = true;
       if (wasErrored) {
         const showStore = useShowStore();
         if (showStore.currentSession != null) {

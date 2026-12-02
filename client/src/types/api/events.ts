@@ -37,5 +37,14 @@ export interface EventsReplayReply {
   events: ReplayedEvent[];
 }
 
+/** The part of a position a channel needs to adopt a snapshot. */
+export type SnapshotPosition = Pick<EventPosition, 'epoch' | 'version'>;
+
+/** A replay request. */
+export interface EventsReplayRequest {
+  OP: 'EVENTS_REPLAY';
+  DATA: { channel: string; epoch: string; since: number; request_id: string };
+}
+
 /** The send function for a replay request. Returns false when the socket is not open. */
-export type EventSender = (message: object) => boolean;
+export type EventSender = (message: EventsReplayRequest) => boolean;

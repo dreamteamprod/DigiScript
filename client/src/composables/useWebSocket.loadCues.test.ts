@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { watch } from 'vue';
 import { useWebSocket } from './useWebSocket';
 import { useScriptStore } from '@/stores/script';
 import { useWebSocketStore } from '@/stores/websocket';
-import { getEventChannel, resetEventChannels } from '@/js/eventChannel';
+import { getEventChannel, markEventChannelsStale, resetEventChannels } from '@/js/eventChannel';
 
 // A forked cue or group is only reported to other clients through the DATA of a `LOAD_CUES`
 // message. The store tests call `loadCues(payload)` directly, so if the dispatcher stopped
@@ -137,8 +138,9 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
       version: 3,
       request_id: 'r1',
       reset: false,
-      events: [],
+      events: [{ version: 3, action: 'LOAD_CUES', data: {}, scope: null }],
     };
+    const loadCues = vi.spyOn(useScriptStore(), 'loadCues');
 
     socket.onmessage?.({
       data: JSON.stringify({ OP: 'EVENTS_REPLAY', ACTION: 'NOOP', DATA: reply }),
@@ -146,6 +148,65 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(handleReplay).toHaveBeenCalledWith(reply);
+    expect(loadCues).not.toHaveBeenCalled();
+  });
+
+  it('ingests the EVENT before the action reloads, so the reload never looks short of it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ cues: {}, channel: 'cues', epoch: 'e1', version: 2, revision_id: 1 }),
+      }))
+    );
+    const store = useScriptStore();
+    getEventChannel('cues').adoptSnapshot({ epoch: 'e1', version: 1 }, '1');
+    const states: string[] = [];
+    const stop = watch(
+      () => store.cueSyncState,
+      (state) => states.push(state),
+      { flush: 'sync' }
+    );
+
+    await deliver(
+      socket,
+      'LOAD_CUES',
+      {},
+      { EVENT: { channel: 'cues', epoch: 'e1', version: 2, scope: '1' } }
+    );
+    stop();
+
+    expect(store.cuesLoaded).toBe(true);
+    expect(states).toEqual([]);
+  });
+
+  it('reloads loaded cues when channels are marked stale after a reconnect', async () => {
+    const store = useScriptStore();
+    await store.loadCues();
+    getEventChannel('cues');
+    markEventChannelsStale();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks channels stale on a reconnect, but not on the first open', async () => {
+    const stale = vi.fn();
+    getEventChannel('widgets').onStale(stale);
+    vi.useFakeTimers();
+    try {
+      socket.onopen?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stale).not.toHaveBeenCalled();
+      socket.readyState = 3;
+      socket.onclose?.();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const reopened = FakeWebSocket.instances.at(-1)!;
+      expect(reopened).not.toBe(socket);
+      reopened.onopen?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stale).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sends replay requests over the socket, and reports false when it is not open', async () => {

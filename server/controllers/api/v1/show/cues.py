@@ -1,6 +1,6 @@
 import collections
 import difflib
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Optional
 
 from sqlalchemy import func, select
 from tornado import escape
@@ -43,19 +43,28 @@ from utils.web.web_decorators import no_live_session, requires_show
 CUE_EVENT_CHANNEL = "cues"
 
 
-def _record_cue_event(controller, revision_id: int, data: dict):
-    """Record a ``LOAD_CUES`` event for a revision.
+async def _finish_with_cue_event(
+    controller: BaseAPIController,
+    revision_id: int,
+    body: dict,
+    data: Optional[dict] = None,
+) -> None:
+    """Number a committed cue change, answer the request and broadcast ``LOAD_CUES``.
 
-    Must be called directly after ``session.commit()``, before any ``await``.
+    Must be awaited directly after ``session.commit()``: the event is recorded before
+    the first ``await``.
 
     :param controller: The request handler.
     :param revision_id: Script revision the change belongs to (used as scope).
+    :param body: Response body; the event's position and scope are added to it.
     :param data: Broadcast payload.
-    :return: The recorded event.
     """
-    return controller.application.event_log.record(
-        CUE_EVENT_CHANNEL, "LOAD_CUES", data, scope=str(revision_id)
+    event = controller.application.event_log.record(
+        CUE_EVENT_CHANNEL, "LOAD_CUES", data or {}, scope=str(revision_id)
     )
+    controller.set_status(200)
+    await controller.finish({**body, **controller.event_fields(event)})
+    await controller.application.ws_send_event(event)
 
 
 @ApiRoute("show/cues/types", ApiVersion.V1)
@@ -526,14 +535,13 @@ class CueController(BaseAPIController):
                     )
                 )
                 session.commit()
-                event = _record_cue_event(self, revision.id, {})
-
-                self.set_status(200)
-                await self.finish(
-                    {"message": "Successfully added cue", **self.event_fields(event)}
+                await _finish_with_cue_event(
+                    self,
+                    revision.id,
+                    {
+                        "message": "Successfully added cue",
+                    },
                 )
-
-                await self.application.ws_send_event(event)
 
             else:
                 self.set_status(404)
@@ -645,22 +653,17 @@ class CueController(BaseAPIController):
                     result_cue_id = new_cue.id
 
                 session.commit()
-                event = _record_cue_event(
+                await _finish_with_cue_event(
                     self,
                     revision.id,
-                    {"replaced_cues": replaced_cues, "replaced_groups": {}},
-                )
-                self.set_status(200)
-                await self.finish(
                     {
                         "message": "Successfully edited cue",
                         "cue_id": result_cue_id,
                         "replaced_cues": replaced_cues,
                         "replaced_groups": {},
-                        **self.event_fields(event),
-                    }
+                    },
+                    {"replaced_cues": replaced_cues, "replaced_groups": {}},
                 )
-                await self.application.ws_send_event(event)
 
             else:
                 self.set_status(404)
@@ -728,16 +731,13 @@ class CueController(BaseAPIController):
                 if association_object:
                     session.delete(association_object)
                     session.commit()
-                    event = _record_cue_event(self, revision.id, {})
-
-                    self.set_status(200)
-                    await self.finish(
+                    await _finish_with_cue_event(
+                        self,
+                        revision.id,
                         {
                             "message": "Successfully deleted cue",
-                            **self.event_fields(event),
-                        }
+                        },
                     )
-                    await self.application.ws_send_event(event)
                 else:
                     self.set_status(400)
                     await self.finish(
@@ -1042,16 +1042,14 @@ class CueGroupController(BaseAPIController):
                 )
 
             session.commit()
-            event = _record_cue_event(self, revision.id, {})
-            self.set_status(200)
-            await self.finish(
+            await _finish_with_cue_event(
+                self,
+                revision.id,
                 {
                     "id": group.id,
                     "message": "Successfully added cue group",
-                    **self.event_fields(event),
-                }
+                },
             )
-            await self.application.ws_send_event(event)
 
     @requires_show
     @no_live_session
@@ -1212,22 +1210,17 @@ class CueGroupController(BaseAPIController):
                     CueAssociation.cleanup_orphaned_cue(session, cue_id, flush=False)
 
             session.commit()
-            event = _record_cue_event(
+            await _finish_with_cue_event(
                 self,
                 revision.id,
-                {"replaced_cues": replaced_cues, "replaced_groups": replaced_groups},
-            )
-            self.set_status(200)
-            await self.finish(
                 {
                     "message": "Successfully edited cue group",
                     "group_id": group.id,
                     "replaced_cues": replaced_cues,
                     "replaced_groups": replaced_groups,
-                    **self.event_fields(event),
-                }
+                },
+                {"replaced_cues": replaced_cues, "replaced_groups": replaced_groups},
             )
-            await self.application.ws_send_event(event)
 
     @requires_show
     @no_live_session
@@ -1314,12 +1307,10 @@ class CueGroupController(BaseAPIController):
                 session.delete(group)
 
             session.commit()
-            event = _record_cue_event(self, revision.id, {})
-            self.set_status(200)
-            await self.finish(
+            await _finish_with_cue_event(
+                self,
+                revision.id,
                 {
                     "message": "Successfully deleted cue group",
-                    **self.event_fields(event),
-                }
+                },
             )
-            await self.application.ws_send_event(event)
