@@ -3,7 +3,7 @@
  * `ScriptLineViewerCompact` take the same props): line and act fixtures, and a mount helper
  * with the shared teardown. Not a test file itself.
  */
-import { afterEach, beforeEach } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import type { Component } from 'vue';
@@ -99,10 +99,13 @@ export function baseProps(overrides: Partial<ViewerProps> = {}): ViewerProps {
  */
 export function cutWalkProps(lines: ScriptLine[], cutIds: number[]): Partial<ViewerProps> {
   const pages: Record<string, ScriptLine[]> = {};
-  for (const l of lines) (pages[String(l.page)] ??= []).push(l);
+  for (const l of lines) {
+    const key = String(l.page);
+    pages[key] = [...(pages[key] ?? []), l];
+  }
   useScriptStore().script = pages;
-  const current = lines[lines.length - 1];
-  const previousLine = lines[lines.length - 2];
+  const current = lines.at(-1)!;
+  const previousLine = lines.at(-2)!;
   return {
     line: current,
     previousLine,
@@ -143,4 +146,59 @@ export function useLiveViewerMount(component: Component) {
     wrapper = mount(component, { props: baseProps(overrides), global: { stubs: layoutStubs } });
     return wrapper;
   };
+}
+
+/** The Start Interval button in both viewers. */
+export const START_INTERVAL = '[data-testid="start-interval"]';
+
+type MountViewer = (overrides?: Partial<ViewerProps>) => VueWrapper;
+
+/**
+ * The interval banner behaviour both viewers share (the gate, the label, the Start Interval
+ * payload and reactivity to late-arriving acts). Call inside a describe block with the mount
+ * function from `useLiveViewerMount`; each test file keeps only its layout-specific tests.
+ */
+export function registerSharedIntervalTests(mountViewer: MountViewer): void {
+  it('names the act just ended in a solid amber block, not a BAlert', () => {
+    const wrapper = mountViewer();
+    expect(wrapper.find('.interval-banner-block h3').text()).toBe('Act 1 - Interval');
+    expect(wrapper.find('.alert').exists()).toBe(false);
+  });
+
+  it('shows neither banner nor Start Interval when the previous act has no interval', () => {
+    const wrapper = mountViewer({ acts: ACTS_WITHOUT_INTERVAL });
+    expect(wrapper.find('.interval-banner-block').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('Start Interval');
+  });
+
+  it('shows no banner without a previous line, or when the previous act is missing', () => {
+    expect(mountViewer({ previousLine: null }).find('.interval-banner-block').exists()).toBe(false);
+    const missing = mountViewer({ acts: [makeAct(2, false)] });
+    expect(missing.find('.interval-banner-block').exists()).toBe(false);
+  });
+
+  it('shows Start Interval only to the script leader, and emits the act just ended', async () => {
+    const leader = mountViewer();
+    expect(leader.get(START_INTERVAL).text()).toBe('Start Interval');
+    await leader.get(START_INTERVAL).trigger('click');
+    expect(leader.emitted('start-interval')).toEqual([[1]]);
+    const follower = mountViewer({ isScriptLeader: false });
+    expect(follower.find('.interval-banner-block').exists()).toBe(true);
+    expect(follower.find(START_INTERVAL).exists()).toBe(false);
+  });
+
+  it('shows the banner once acts arrive after the first render (v-once check)', async () => {
+    const wrapper = mountViewer({ acts: [] });
+    expect(wrapper.find('.interval-banner-block').exists()).toBe(false);
+    await wrapper.setProps({ acts: ACTS_WITH_INTERVAL });
+    expect(wrapper.find('.interval-banner-block').exists()).toBe(true);
+  });
+
+  it('names the act of the last line that is not fully cut', async () => {
+    // The raw previous line is a cut Act 2 line (no interval); the line that counts is Act 1.
+    const wrapper = mountViewer(cutLineBetweenActsProps());
+    expect(wrapper.find('.interval-banner-block h3').text()).toBe('Act 1 - Interval');
+    await wrapper.get(START_INTERVAL).trigger('click');
+    expect(wrapper.emitted('start-interval')).toEqual([[1]]);
+  });
 }
