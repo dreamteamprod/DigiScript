@@ -84,11 +84,6 @@ function mountEditor(current: ScriptLine, previous: ScriptLine | null, page: Scr
         BButton: passthrough('button'),
         BButtonGroup: passthrough('div'),
         BAlert: passthrough('div'),
-        BModal: true,
-        BTabs: true,
-        CueGroupEditModal: true,
-        CueGroupForm: true,
-        IMdiPlusBox: true,
       },
     },
   });
@@ -175,6 +170,9 @@ function mountLine(
     realCards?: boolean;
     /** Called when the line asks for its card to be closed (as CueEditor does). */
     onCloseCard?: () => void;
+    previousLine?: ScriptLine | null;
+    scenes?: { id: number; name: string }[];
+    acts?: { id: number; name: string }[];
   } = {}
 ) {
   const {
@@ -185,6 +183,9 @@ function mountLine(
     filterTypeId = null,
     realCards = false,
     onCloseCard,
+    previousLine = null,
+    scenes = [{ id: 1, name: 'Scene 1' }],
+    acts = [{ id: 1, name: 'Act 1' }],
   } = opts;
   useShowStore().cueTypes = [LXT, SNDT];
   useSystemStore().rbacRoles = [{ key: 'WRITE', value: 2 }];
@@ -196,9 +197,9 @@ function mountLine(
     props: {
       line: current,
       lineIndex: 0,
-      previousLine: null,
-      acts: [{ id: 1, name: 'Act 1' }] as never[],
-      scenes: [{ id: 1, name: 'Scene 1' }] as never[],
+      previousLine,
+      acts: acts as never[],
+      scenes: scenes as never[],
       characters,
       characterGroups: [],
       cues: scriptStore.cuesForLine(current.id),
@@ -1113,5 +1114,244 @@ describe('ScriptLineCueEditor while the cue snapshot is behind the cue events', 
     store.cues = { '1': [] };
     await nextTick();
     expect(w.emitted('target-gone')).toHaveLength(1);
+  });
+});
+
+// ── The script looks as it did on today's cue page (acceptance checks 15, 17 and 18) ────────────
+
+describe('ScriptLineCueEditor act and scene row', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  const ACTS = [
+    { id: 1, name: 'Act 1' },
+    { id: 2, name: 'Act 2' },
+  ];
+  const SCENES = [
+    { id: 1, name: 'Scene 1' },
+    { id: 2, name: 'Scene 2' },
+  ];
+
+  it('shows at the top of a page, where there is no line before it', () => {
+    const w = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'), { acts: ACTS, scenes: SCENES });
+
+    expect(w.find('h4').text()).toBe('Act 1 - Scene 1');
+  });
+
+  it('is not repeated while the act and scene stay the same', () => {
+    const before = line(1, LINE_TYPES.DIALOGUE, 1, 'Hello');
+    const w = mountLine(line(2, LINE_TYPES.DIALOGUE, 2, 'Hi'), {
+      previousLine: before,
+      acts: ACTS,
+      scenes: SCENES,
+    });
+
+    expect(w.find('h4').exists()).toBe(false);
+  });
+
+  it('shows again when the scene changes', () => {
+    const before = line(1, LINE_TYPES.DIALOGUE, 1, 'Hello');
+    const w = mountLine(line(2, LINE_TYPES.DIALOGUE, 2, 'Hi', { scene_id: 2 }), {
+      previousLine: before,
+      acts: ACTS,
+      scenes: SCENES,
+    });
+
+    expect(w.find('h4').text()).toBe('Act 1 - Scene 2');
+  });
+
+  it('shows again when the act changes', () => {
+    const before = line(1, LINE_TYPES.DIALOGUE, 1, 'Hello');
+    const w = mountLine(line(2, LINE_TYPES.DIALOGUE, 2, 'Hi', { act_id: 2 }), {
+      previousLine: before,
+      acts: ACTS,
+      scenes: SCENES,
+    });
+
+    expect(w.find('h4').text()).toBe('Act 2 - Scene 1');
+  });
+
+  it('shows on a stage direction and a spacing line too, where they begin a scene', () => {
+    const before = line(1, LINE_TYPES.DIALOGUE, 1, 'Hello');
+    const direction = mountLine(
+      line(2, LINE_TYPES.STAGE_DIRECTION, null, 'Exit', { scene_id: 2 }),
+      { previousLine: before, acts: ACTS, scenes: SCENES }
+    );
+    const spacing = mountLine(line(3, LINE_TYPES.SPACING, null, '', { scene_id: 2 }), {
+      previousLine: before,
+      acts: ACTS,
+      scenes: SCENES,
+    });
+
+    expect(direction.find('h4').text()).toBe('Act 1 - Scene 2');
+    expect(spacing.find('h4').text()).toBe('Act 1 - Scene 2');
+  });
+});
+
+describe('ScriptLineCueEditor text alignment', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  const aligned = (w: ReturnType<typeof mountLine>, selector: string) =>
+    w.findAll(selector).map((el) => el.element.parentElement?.getAttribute('style') ?? '');
+
+  it.each([
+    [1, 'left'],
+    [2, 'center'],
+    [3, 'right'],
+  ])('setting %i aligns the names, the text and a stage direction %s', (setting, css) => {
+    useUserStore().userSettings = { script_text_alignment: setting } as never;
+    const dialogue = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'));
+    const direction = mountLine(line(2, LINE_TYPES.STAGE_DIRECTION, null, 'Exit'));
+
+    expect(aligned(dialogue, 'b')[0]).toContain(`text-align: ${css}`);
+    expect(aligned(dialogue, 'p.viewable-line')[0]).toContain(`text-align: ${css}`);
+    expect(aligned(direction, 'i.viewable-line')[0]).toContain(`text-align: ${css}`);
+  });
+
+  it('is centred when the person has not chosen', () => {
+    useUserStore().userSettings = {} as never;
+    const w = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'));
+
+    expect(aligned(w, 'p.viewable-line')[0]).toContain('text-align: center');
+  });
+
+  it('aligns each speaker of a line with several speakers', () => {
+    useUserStore().userSettings = { script_text_alignment: 3 } as never;
+    const two = line(1, LINE_TYPES.DIALOGUE, 1, 'Hello', {
+      line_parts: [
+        {
+          id: 10,
+          line_id: 1,
+          part_index: 0,
+          character_id: 1,
+          character_group_id: null,
+          line_text: 'Hello',
+        },
+        {
+          id: 11,
+          line_id: 1,
+          part_index: 1,
+          character_id: 2,
+          character_group_id: null,
+          line_text: 'Hi',
+        },
+      ] as never,
+    });
+    const w = mountLine(two);
+
+    const names = aligned(w, 'b');
+    expect(names).toHaveLength(2);
+    for (const style of [...names, ...aligned(w, 'p.viewable-line')]) {
+      expect(style).toContain('text-align: right');
+    }
+    expect(w.findAll('p.viewable-line').map((p) => p.text())).toEqual(['Hello', 'Hi']);
+  });
+
+  it('shows a cut part struck through', () => {
+    const w = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'), { cuts: [10] });
+
+    expect(w.find('p.viewable-line').classes()).toContain('cut-line-part');
+  });
+});
+
+describe('ScriptLineCueEditor cue colours and stage direction styles', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('draws a cue and a group in the type colour, with readable text', () => {
+    const store = useScriptStore();
+    store.cues = {
+      '1': [
+        cueOn(5, 1, '14'),
+        cueOn(6, 1, '15', { group_id: 9, sort_order: 0 }),
+        cueOn(7, 1, '16', { group_id: 9, sort_order: 1 }),
+      ],
+    };
+    store.cueGroups = [{ id: 9, cue_type_id: 1, label_override: null }];
+    const w = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'));
+
+    expect(w.find('[data-cue-id="5"]').attributes('style')).toContain(
+      'background-color: rgb(255, 210, 63)'
+    );
+    expect(w.find('[data-cue-id="5"]').attributes('style')).toContain('color: rgb(0, 0, 0)');
+    expect(w.find('[data-group-id="9"]').attributes('style')).toContain(
+      'background-color: rgb(255, 210, 63)'
+    );
+  });
+
+  it('uses a person\u2019s own colour for a cue type, for single cues and for groups', () => {
+    const store = useScriptStore();
+    store.cues = {
+      '1': [cueOn(5, 1, '14'), cueOn(6, 1, '15', { group_id: 9, sort_order: 0 }), cueOn(7, 2, '3')],
+    };
+    store.cueGroups = [{ id: 9, cue_type_id: 1, label_override: null }];
+    useUserStore().cueColourOverrides = [{ cue_type_id: 1, colour: '#123456' }] as never;
+    const w = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'));
+
+    expect(w.find('[data-cue-id="5"]').attributes('style')).toContain(
+      'background-color: rgb(18, 52, 86)'
+    );
+    expect(w.find('[data-cue-id="5"]').attributes('style')).toContain('color: rgb(255, 255, 255)');
+    expect(w.find('[data-group-id="9"]').attributes('style')).toContain(
+      'background-color: rgb(18, 52, 86)'
+    );
+    // A type with no override of its own keeps the show's colour.
+    expect(w.find('[data-cue-id="7"]').attributes('style')).toContain(
+      'background-color: rgb(37, 99, 201)'
+    );
+  });
+
+  const STYLE = {
+    id: 5,
+    script_id: 1,
+    description: 'Lights',
+    bold: true,
+    italic: false,
+    underline: true,
+    text_format: 'upper',
+    text_colour: '#ff0000',
+    enable_background_colour: true,
+    background_colour: '#00ff00',
+  };
+
+  it('applies a stage direction style: weight, underline, colours and capitals', () => {
+    useScriptStore().stageDirectionStyles = [STYLE] as never;
+    const w = mountLine(
+      line(1, LINE_TYPES.STAGE_DIRECTION, null, 'lights up', { stage_direction_style_id: 5 })
+    );
+
+    const direction = w.find('i.viewable-line');
+    expect(direction.attributes('style')).toContain('font-weight: bold');
+    expect(direction.attributes('style')).toContain('text-decoration-line: underline');
+    expect(direction.attributes('style')).toContain('color: rgb(255, 0, 0)');
+    expect(direction.attributes('style')).toContain('background-color: rgb(0, 255, 0)');
+    expect(direction.text()).toBe('LIGHTS UP');
+  });
+
+  it('lets a person\u2019s own version of the style win', () => {
+    useScriptStore().stageDirectionStyles = [STYLE] as never;
+    useUserStore().stageDirectionStyleOverrides = [
+      { settings: { ...STYLE, bold: false, text_format: 'lower', text_colour: '#0000ff' } },
+    ] as never;
+    const w = mountLine(
+      line(1, LINE_TYPES.STAGE_DIRECTION, null, 'LIGHTS UP', { stage_direction_style_id: 5 })
+    );
+
+    const direction = w.find('i.viewable-line');
+    expect(direction.attributes('style')).toContain('font-weight: normal');
+    expect(direction.attributes('style')).toContain('color: rgb(0, 0, 255)');
+    expect(direction.text()).toBe('lights up');
+  });
+
+  it('shows a stage direction with no style in the default way', () => {
+    const w = mountLine(line(1, LINE_TYPES.STAGE_DIRECTION, null, 'Exit'));
+
+    const direction = w.find('i.viewable-line');
+    expect(direction.attributes('style')).toContain('font-style: italic');
+    expect(direction.text()).toBe('Exit');
   });
 });

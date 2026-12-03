@@ -904,6 +904,23 @@ describe('CueEditor paging, loading and vanished lines', () => {
     expect(firstLine(w).props('activeCard')).toEqual({ lineId: 2, kind: 'add' });
   });
 
+  it('tells each line the one before it, and the first line of a page none, so the act and scene row shows at the top of every page', async () => {
+    const { scriptStore, loadPage } = setup();
+    const w = await mountEditor();
+    const lines = scriptStore.getScriptPage(1);
+    expect(lines.length).toBeGreaterThan(1);
+
+    const rendered = w.findAllComponents(ScriptLineCueEditor);
+    expect(rendered[0].props('previousLine')).toBeNull();
+    expect(rendered[1].props('previousLine')).toEqual(lines[0]);
+
+    // On the next page the first line again has none, whatever ended the page before.
+    loadPage.mockClear();
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    expect(w.findAllComponents(ScriptLineCueEditor)[0].props('previousLine')).toBeNull();
+  });
+
   it('keys lines by id, so a line inserted above keeps the other lines’ state', async () => {
     const { scriptStore } = setup();
     const w = await mountEditor();

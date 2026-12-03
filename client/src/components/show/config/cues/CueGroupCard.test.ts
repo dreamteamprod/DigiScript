@@ -409,6 +409,39 @@ describe('CueGroupCard (edit)', () => {
     expect(button(w as never, 'Delete Group')!.attributes('disabled')).toBeDefined();
   });
 
+  it('updates when a session starts and ends with the card open', async () => {
+    const { showStore } = setup();
+    const w = mountEdit();
+    await flushPromises();
+    await w.find('[aria-label="Move cue 15 later"]').trigger('click');
+    expect(button(w as never, 'Delete Group')!.attributes('disabled')).toBeUndefined();
+
+    showStore.currentSession = { id: 7 } as never;
+    await flushPromises();
+    expect(button(w as never, 'Save Group')!.attributes('disabled')).toBeDefined();
+    expect(button(w as never, 'Delete Group')!.attributes('disabled')).toBeDefined();
+
+    showStore.currentSession = null;
+    await flushPromises();
+    expect(button(w as never, 'Save Group')!.attributes('disabled')).toBeUndefined();
+    expect(button(w as never, 'Delete Group')!.attributes('disabled')).toBeUndefined();
+  });
+
+  it('still adds a group during a live session', async () => {
+    const { scriptStore } = setup(true);
+    const add = vi.spyOn(scriptStore, 'addCueGroup').mockResolvedValue(true);
+    const w = mountAdd();
+    await flushPromises();
+    await addRange(w, '1', '3');
+
+    const addButton = button(w, 'Add Group of 3')!;
+    expect(addButton.attributes('disabled')).toBeUndefined();
+    await addButton.trigger('click');
+    await flushPromises();
+
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
   it('holds a long group (100 cues) in one labelled scrolling list, all still editable', async () => {
     setup();
     const w = mountAdd();
