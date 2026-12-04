@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { watch } from 'vue';
 import { useWebSocket } from './useWebSocket';
 import { useScriptStore } from '@/stores/script';
 import { useWebSocketStore } from '@/stores/websocket';
+import { getEventChannel, markEventChannelsStale, resetEventChannels } from '@/js/eventChannel';
 
 // A forked cue or group is only reported to other clients through the DATA of a `LOAD_CUES`
 // message. The store tests call `loadCues(payload)` directly, so if the dispatcher stopped
@@ -29,11 +31,21 @@ class FakeWebSocket {
     FakeWebSocket.instances.push(this);
   }
 
-  send(): void {}
+  sent: string[] = [];
+  send(data: string): void {
+    this.sent.push(data);
+  }
 }
 
-async function deliver(socket: FakeWebSocket, action: string, data: object): Promise<void> {
-  socket.onmessage?.({ data: JSON.stringify({ OP: 'NOOP', ACTION: action, DATA: data }) });
+async function deliver(
+  socket: FakeWebSocket,
+  action: string,
+  data: object,
+  extra: object = {}
+): Promise<void> {
+  socket.onmessage?.({
+    data: JSON.stringify({ OP: 'NOOP', ACTION: action, DATA: data, ...extra }),
+  });
   // handleMessage is async; let its dispatch settle.
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -51,6 +63,7 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
       }))
     );
     setActivePinia(createPinia());
+    resetEventChannels();
     useWebSocketStore().isConnected = true;
     useWebSocketStore().authenticated = true;
     // useWebSocket keeps one module-level socket for the life of the module, so the
@@ -87,5 +100,137 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
 
     expect(store.replacedCueIds).toEqual({});
     expect(store.cuesLoaded).toBe(true);
+  });
+
+  it('ingests the EVENT envelope of a message into its channel', async () => {
+    const store = useScriptStore();
+    // A snapshot at version 1 (the stubbed fetch has no position, so adopt it directly).
+    getEventChannel('cues').adoptSnapshot({ epoch: 'e1', version: 1 }, '1');
+    store.subscribeToCueEvents();
+
+    await deliver(
+      socket,
+      'LOAD_CUES',
+      { replaced_cues: { '5': 6 } },
+      { EVENT: { channel: 'cues', epoch: 'e1', version: 2, scope: '1' } }
+    );
+
+    expect(store.replacementCueId(5)).toBe(6);
+    // Ingested once: the version-2 event is not replayed to listeners a second time.
+    const seen: number[] = [];
+    getEventChannel('cues').onEvent((e) => seen.push(e.version));
+    getEventChannel('cues').ingest({
+      epoch: 'e1',
+      version: 2,
+      action: 'LOAD_CUES',
+      data: {},
+      scope: '1',
+    });
+    expect(seen).toEqual([]);
+  });
+
+  it('routes an EVENTS_REPLAY reply to its channel and does not dispatch an action', async () => {
+    const channel = getEventChannel('widgets');
+    const handleReplay = vi.spyOn(channel, 'handleReplay');
+    const reply = {
+      channel: 'widgets',
+      epoch: 'e1',
+      version: 3,
+      request_id: 'r1',
+      reset: false,
+      events: [{ version: 3, action: 'LOAD_CUES', data: {}, scope: null }],
+    };
+    const loadCues = vi.spyOn(useScriptStore(), 'loadCues');
+
+    socket.onmessage?.({
+      data: JSON.stringify({ OP: 'EVENTS_REPLAY', ACTION: 'NOOP', DATA: reply }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(handleReplay).toHaveBeenCalledWith(reply);
+    expect(loadCues).not.toHaveBeenCalled();
+  });
+
+  it('ingests the EVENT before the action reloads, so the reload never looks short of it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ cues: {}, channel: 'cues', epoch: 'e1', version: 2, revision_id: 1 }),
+      }))
+    );
+    const store = useScriptStore();
+    getEventChannel('cues').adoptSnapshot({ epoch: 'e1', version: 1 }, '1');
+    const states: string[] = [];
+    const stop = watch(
+      () => store.cueSyncState,
+      (state) => states.push(state),
+      { flush: 'sync' }
+    );
+
+    await deliver(
+      socket,
+      'LOAD_CUES',
+      {},
+      { EVENT: { channel: 'cues', epoch: 'e1', version: 2, scope: '1' } }
+    );
+    stop();
+
+    expect(store.cuesLoaded).toBe(true);
+    expect(states).toEqual([]);
+  });
+
+  it('reloads loaded cues when channels are marked stale after a reconnect', async () => {
+    const store = useScriptStore();
+    await store.loadCues();
+    getEventChannel('cues');
+    markEventChannelsStale();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks channels stale on a reconnect, but not on the first open', async () => {
+    const stale = vi.fn();
+    getEventChannel('widgets').onStale(stale);
+    vi.useFakeTimers();
+    try {
+      socket.onopen?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stale).not.toHaveBeenCalled();
+      socket.readyState = 3;
+      socket.onclose?.();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const reopened = FakeWebSocket.instances.at(-1)!;
+      expect(reopened).not.toBe(socket);
+      reopened.onopen?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stale).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends replay requests over the socket, and reports false when it is not open', async () => {
+    vi.useFakeTimers();
+    try {
+      const channel = getEventChannel('widgets');
+      channel.adoptSnapshot({ epoch: 'e1', version: 0 });
+      channel.adoptSnapshot({ epoch: 'e1', version: 2 });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(socket.sent.map((m) => JSON.parse(m))).toContainEqual({
+        OP: 'EVENTS_REPLAY',
+        DATA: expect.objectContaining({ channel: 'widgets', epoch: 'e1', since: 0 }),
+      });
+
+      // A closed socket cannot carry the request: the channel gives up rather than wait.
+      socket.readyState = 3;
+      const other = getEventChannel('gadgets');
+      other.adoptSnapshot({ epoch: 'e1', version: 0 });
+      other.adoptSnapshot({ epoch: 'e1', version: 2 });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(other.state.value).toBe('unknown');
+    } finally {
+      socket.readyState = FakeWebSocket.OPEN;
+      vi.useRealTimers();
+    }
   });
 });

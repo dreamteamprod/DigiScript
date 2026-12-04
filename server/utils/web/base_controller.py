@@ -143,6 +143,30 @@ class BaseController(DatabaseMixin, RequestHandler):
             if not self.application.rbac.has_role(user, resource, role):
                 raise HTTPError(403, log_message="Not authorised")
 
+    def event_position(self, channel: str, audience_user: Optional[int] = None) -> dict:
+        """Return the event-log position for a snapshot response.
+
+        Must be called *after* the handler's database read.
+
+        :param channel: Base channel name.
+        :param audience_user: User id for a per-user channel.
+        :return: ``{"channel", "epoch", "version"}`` to spread into the response.
+        """
+        return self.application.event_log.position(channel, audience_user)
+
+    def event_fields(self, event) -> dict:
+        """Return the event's position and scope for a mutating response.
+
+        :param event: Event returned by ``event_log.record``.
+        :return: ``{"channel", "epoch", "version", "scope"}`` to spread into the response.
+        """
+        return {
+            "channel": event.channel,
+            "epoch": event.epoch,
+            "version": event.version,
+            "scope": event.scope,
+        }
+
     def get_current_show(self) -> Optional[dict]:
         return self.current_show
 

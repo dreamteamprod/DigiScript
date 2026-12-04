@@ -189,6 +189,7 @@
             :line-label="lineLabel"
             :cue="shownCue"
             :type-id="null"
+            :checking="checking"
             @cancel="emit('close-card')"
             @done="emit('close-card')"
             @busy="(value) => (cardBusy = value)"
@@ -211,6 +212,7 @@
             :group="shownGroup.group"
             :group-cues="shownGroup.cues"
             :type-id="null"
+            :checking="checking"
             @cancel="emit('cancel-card')"
             @done="emit('close-card')"
             @dirty="(value) => emit('dirty', value)"
@@ -527,24 +529,31 @@ const viewGroupLabel = computed(() =>
     ? cueGroupLabel(targetGroup.value.group, targetGroup.value.cues)
     : null
 );
-const shownCue = computed(() => targetCue.value ?? (cardBusy.value ? cueSnapshot.value : null));
+// While the cues are known to be missing an event (see `cueSyncState`), a target that is gone
+// may only have been forked, so the card keeps what it last showed rather than unmounting.
+const holdCard = computed(() => cardBusy.value || scriptStore.cueSyncState === 'waiting');
+const shownCue = computed(() => targetCue.value ?? (holdCard.value ? cueSnapshot.value : null));
 const shownGroup = computed(
-  () => targetGroup.value ?? (cardBusy.value ? groupSnapshot.value : null)
+  () => targetGroup.value ?? (holdCard.value ? groupSnapshot.value : null)
 );
 
 // If a reload removes the cue or group being edited (and nothing has replaced it), the page
-// closes the card and says so.
-watch(
+// closes the card and says so. While the cue snapshot is ahead of the events received
+// (`waiting`) the replacement may simply not have been heard yet, so nothing is decided until
+// that resolves, one way or the other (`settled`, or `unknown` when it could not be resolved).
+const targetGone = computed(
   () =>
     cardHere.value &&
     !cardBusy.value &&
     (props.activeCard?.groupId != null
       ? !targetGroup.value
-      : props.activeCard?.cueId != null && !targetCue.value),
-  (gone) => {
-    if (gone && !followReplacement()) emit('target-gone');
-  }
+      : props.activeCard?.cueId != null && !targetCue.value)
 );
+const checking = computed(() => targetGone.value && scriptStore.cueSyncState === 'waiting');
+watch([targetGone, () => scriptStore.cueSyncState], ([gone, syncState]) => {
+  if (!gone || syncState === 'waiting') return;
+  if (!followReplacement()) emit('target-gone');
+});
 
 function switchToSingle(): void {
   // The group card (and anything typed into it) goes away, so nothing is left to lose.

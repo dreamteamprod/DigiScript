@@ -183,13 +183,14 @@
       </button>
     </output>
     <div v-if="error" class="cue-error mt-2" role="alert">{{ error }}</div>
+    <div v-if="checking" class="text-muted small mt-2" role="status">Checking for changes…</div>
 
     <div class="cue-card-actions">
       <button
         v-if="mode === 'edit'"
         type="button"
         class="btn btn-danger"
-        :disabled="isLive || submitting"
+        :disabled="isLive || submitting || checking"
         @click="onDelete"
       >
         Delete Group
@@ -206,7 +207,7 @@
       <button
         type="button"
         class="btn btn-success"
-        :disabled="!valid || submitting || (mode === 'edit' && (isLive || !dirty))"
+        :disabled="!valid || submitting || checking || (mode === 'edit' && (isLive || !dirty))"
         @click="submit"
       >
         {{ primaryLabel }}
@@ -244,6 +245,8 @@ const props = defineProps<{
   group?: CueGroup | null;
   groupCues?: Cue[];
   typeId: number | null;
+  /** The group shown may have been replaced or deleted: hold changes until that is known. */
+  checking?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -473,7 +476,7 @@ const primaryLabel = computed(() => {
 
 async function submit(): Promise<void> {
   const typeId = selectedTypeId.value;
-  if (!valid.value || typeId == null || submitting.value) return;
+  if (!valid.value || typeId == null || submitting.value || props.checking) return;
   submitting.value = true;
   emit('busy', true);
   error.value = null;
@@ -516,7 +519,7 @@ async function submit(): Promise<void> {
 }
 
 async function onDelete(): Promise<void> {
-  if (!props.group || isLive.value || submitting.value) return;
+  if (!props.group || isLive.value || submitting.value || props.checking) return;
   const confirmed = await confirm(
     `Delete ${previewLabel.value} and its ${members.value.length} cues?\nOn the line “${props.lineLabel}”\nThey are removed from the current script revision. Other revisions keep them.`,
     { title: 'Delete Cue Group', okVariant: 'danger', okTitle: 'Delete Group' }

@@ -103,6 +103,7 @@
       {{ duplicateText }}
     </output>
     <div v-if="error" class="cue-error mt-2" role="alert">{{ error }}</div>
+    <div v-if="checking" class="text-muted small mt-2" role="status">Checking for changes…</div>
 
     <div class="cue-card-actions">
       <span v-if="mode === 'add'" class="cue-card-caption">
@@ -112,7 +113,7 @@
         v-if="mode === 'edit'"
         type="button"
         class="btn btn-danger"
-        :disabled="isLive || submitting"
+        :disabled="isLive || submitting || checking"
         @click="onDelete"
       >
         Delete Cue
@@ -138,7 +139,9 @@
       <button
         type="button"
         class="btn btn-success"
-        :disabled="!canSubmit || submitting || (mode === 'edit' && (isLive || !changed))"
+        :disabled="
+          !canSubmit || submitting || checking || (mode === 'edit' && (isLive || !changed))
+        "
         @click="mode === 'add' ? submitAdd(false) : submitEdit()"
       >
         {{ primaryLabel }}
@@ -171,6 +174,8 @@ const props = defineProps<{
   typeId: number | null;
   /** For a view-only group: the group's label, shown in place of the sample cue's. */
   groupLabel?: string | null;
+  /** The cue shown may have been replaced or deleted: hold changes until that is known. */
+  checking?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -378,7 +383,8 @@ async function submitAdd(stay: boolean): Promise<void> {
 }
 
 async function submitEdit(): Promise<void> {
-  if (!props.cue || selectedTypeId.value == null || !trimmedIdent.value || submitting.value) return;
+  if (props.checking || submitting.value) return;
+  if (!props.cue || selectedTypeId.value == null || !trimmedIdent.value) return;
   submitting.value = true;
   emit('busy', true);
   error.value = null;
@@ -407,7 +413,7 @@ async function submitEdit(): Promise<void> {
 }
 
 async function onDelete(): Promise<void> {
-  if (!props.cue || isLive.value || submitting.value) return;
+  if (!props.cue || isLive.value || submitting.value || props.checking) return;
   const confirmed = await confirm(
     `Delete ${editLabel.value}?\nOn the line “${props.lineLabel}”\nIt is removed from the current script revision. Other revisions keep it.`,
     { title: 'Delete Cue', okVariant: 'danger', okTitle: 'Delete Cue' }

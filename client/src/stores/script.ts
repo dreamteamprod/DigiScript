@@ -9,7 +9,16 @@ import type {
   CompiledScript,
   ScriptCut,
 } from '@/types/api/script';
-import type { Cue, CueGroup, CueReplacements, LinePosition } from '@/types/api/cues';
+import type {
+  Cue,
+  CueGroup,
+  CueReplacements,
+  LinePosition,
+  CueChangeResponse,
+  CuesResponse,
+} from '@/types/api/cues';
+import type { ChannelEvent, EventPosition } from '@/types/api/events';
+import { getEventChannel } from '@/js/eventChannel';
 
 /**
  * Read `{ old_id: new_id }` pairs from a server payload. Anything malformed is dropped, and
@@ -44,6 +53,14 @@ function followIdMap(map: Record<number, number>, id: number): number {
   return current;
 }
 
+/** Name of the numbered-event channel the cue endpoints and `LOAD_CUES` messages belong to. */
+const CUES_CHANNEL = 'cues';
+
+// One subscription to the cue channel, owned by whichever store instance used it last. The
+// channel is a module-level singleton, so a store must not leave a listener behind when a
+// different Pinia (a test, say) takes over.
+let cueSubscription: { owner: unknown; off: () => void } | null = null;
+
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
@@ -68,9 +85,13 @@ export const useScriptStore = defineStore('script', {
      */
     replacedCueIds: {} as Record<number, number>,
     replacedGroupIds: {} as Record<number, number>,
+    /** The event-log position of the cues shown (null until a load reports one). */
+    cuesPosition: null as EventPosition | null,
   }),
 
   getters: {
+    /** Whether the cue snapshot is missing events (`waiting`), or may have lost some (`unknown`). */
+    cueSyncState: () => getEventChannel(CUES_CHANNEL).state.value,
     getScriptPage:
       (state) =>
       (page: number | string): ScriptLine[] =>
@@ -401,7 +422,39 @@ export const useScriptStore = defineStore('script', {
       Object.assign(this.replacedGroupIds, readIdMap(replaced_groups));
     },
 
-    /** Forget every recorded replacement (the revision changed, or the editor was reopened). */
+    /**
+     * Feed the replacements of every cue event to `recordCueReplacements`, including replayed
+     * ones, which never arrive as `LOAD_CUES` messages, and reload when the channel says the
+     * cues may be out of date.
+     *
+     * Events for another revision are dropped here. Live `LOAD_CUES` messages and change
+     * responses are also recorded directly, unfiltered: followers only accept a replacement
+     * that is on their own line.
+     */
+    subscribeToCueEvents(): void {
+      if (cueSubscription?.owner === this) return;
+      cueSubscription?.off();
+      const channel = getEventChannel(CUES_CHANNEL);
+      const offEvent = channel.onEvent((event: ChannelEvent) => {
+        if (event.action !== 'LOAD_CUES') return;
+        if (event.scope != null && event.scope !== channel.scope) return;
+        this.recordCueReplacements(event.data);
+      });
+      const offStale = channel.onStale(() => {
+        if (this.cuesLoaded) void this.loadCues();
+      });
+      const off = () => {
+        offEvent();
+        offStale();
+      };
+      cueSubscription = { owner: this, off };
+    },
+
+    /**
+     * Forget every recorded replacement (the revision changed, or the editor was reopened).
+     * Deliberately leaves the event cursor alone: it tracks what has been received, which has
+     * nothing to do with how long a mapping is kept.
+     */
     clearCueReplacements(): void {
       this.replacedCueIds = {};
       this.replacedGroupIds = {};
@@ -424,6 +477,7 @@ export const useScriptStore = defineStore('script', {
      * replaced. That is recorded first, so it is known by the time the reload drops the old ids.
      */
     async loadCues(replacements?: unknown): Promise<boolean> {
+      this.subscribeToCueEvents();
       this.recordCueReplacements(replacements);
       try {
         const response = await fetch(makeURL('/api/v1/show/cues'));
@@ -431,12 +485,31 @@ export const useScriptStore = defineStore('script', {
           log.error('Unable to load cues');
           return false;
         }
-        const data = await response.json();
-        this.cues = data.cues as Record<string, Cue[]>;
-        this.cueGroups = (data.cue_groups ?? []) as CueGroup[];
+        const data = (await response.json()) as CuesResponse;
+        const { channel, epoch, version } = data;
+        const position =
+          channel != null && epoch != null && typeof version === 'number'
+            ? { channel, epoch, version }
+            : null;
+        // Responses can arrive out of order: never put an older snapshot over a newer one.
+        const shown = this.cuesPosition;
+        if (position && shown?.epoch === position.epoch && position.version < shown.version) {
+          return true;
+        }
+        this.cues = data.cues;
+        this.cueGroups = data.cue_groups ?? [];
         // Missing entries mean "position unknown", never "first line".
-        this.linePositions = (data.line_positions ?? {}) as Record<string, LinePosition>;
+        this.linePositions = data.line_positions ?? {};
         this.cuesLoaded = true;
+        this.cuesPosition = position;
+        // In the same tick as the assignment, so a watcher reacting to the new cues already
+        // sees whether the snapshot is ahead of the events received.
+        if (position) {
+          getEventChannel(position.channel).adoptSnapshot(
+            position,
+            data.revision_id != null ? String(data.revision_id) : null
+          );
+        }
         return true;
       } catch (error) {
         log.error('Unable to load cues', error);
@@ -444,11 +517,14 @@ export const useScriptStore = defineStore('script', {
       }
     },
 
-    /** Record the replacements in a PATCH response. Never throws: the change itself succeeded. */
+    /**
+     * Record the replacements and event position in a cue change's response. Never throws: the
+     * change itself succeeded.
+     */
     async recordReplacementsFrom(response: Response): Promise<void> {
-      let body: unknown;
+      let body: CueChangeResponse | null;
       try {
-        body = await response.json();
+        body = (await response.json()) as CueChangeResponse | null;
       } catch (error) {
         // The `LOAD_CUES` message normally carries the same mapping, but if that is late or
         // lost too, a forked record will look deleted: leave a trace of why.
@@ -456,6 +532,17 @@ export const useScriptStore = defineStore('script', {
         return;
       }
       this.recordCueReplacements(body);
+      const { channel, epoch, version, scope, replaced_cues, replaced_groups } = body ?? {};
+      if (channel != null && epoch != null && typeof version === 'number') {
+        this.subscribeToCueEvents();
+        getEventChannel(channel).ingest({
+          epoch,
+          version,
+          action: 'LOAD_CUES',
+          data: { replaced_cues, replaced_groups },
+          scope: scope ?? null,
+        });
+      }
     },
 
     /**

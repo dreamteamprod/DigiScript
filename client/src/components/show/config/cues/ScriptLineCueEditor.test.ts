@@ -1,11 +1,20 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import log from 'loglevel';
 import { flushPromises, mount } from '@vue/test-utils';
 import CueCard from './CueCard.vue';
+import CueGroupCard from './CueGroupCard.vue';
 import ScriptLineCueEditor from './ScriptLineCueEditor.vue';
 import { passthrough } from '@/components/show/config/script/testStubs';
 import { useScriptStore } from '@/stores/script';
+import {
+  GAP_WAIT_MS,
+  REPLAY_TIMEOUT_MS,
+  getEventChannel,
+  resetEventChannels,
+  setEventChannelSender,
+} from '@/js/eventChannel';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
@@ -937,6 +946,173 @@ describe('ScriptLineCueEditor default cue type, view-only groups and changed cue
     useScriptStore().cues = { '1': [] };
     await flushPromises();
 
+    expect(w.emitted('target-gone')).toHaveLength(1);
+  });
+});
+
+describe('ScriptLineCueEditor while the cue snapshot is behind the cue events', () => {
+  const EPOCH = 'epoch-a';
+  const dialogue = () => line(1, LINE_TYPES.DIALOGUE, 1, 'Hello');
+  const editCard = { lineId: 1, kind: 'edit-cue', cueId: 5 } as const;
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    resetEventChannels();
+    confirmMock.mockReset();
+    localStorage.clear();
+    vi.useFakeTimers();
+    setEventChannelSender(() => true);
+  });
+
+  afterEach(() => {
+    setEventChannelSender(() => false);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** Mount a card on cue 5 with the cue channel adopted at version 1, as after a first load. */
+  async function mountOnCue5() {
+    const store = useScriptStore();
+    store.subscribeToCueEvents();
+    store.cues = { '1': [cueOn(5, 1, '14')] };
+    getEventChannel('cues').adoptSnapshot({ epoch: EPOCH, version: 1 }, '1');
+    const w = mountLine(dialogue(), { realCards: true, activeCard: editCard });
+    await nextTick();
+    return { w, store, channel: getEventChannel('cues') };
+  }
+
+  it('keeps the card while waiting, then follows the replacement once its event arrives', async () => {
+    const { w, store, channel } = await mountOnCue5();
+
+    // An unrelated reload lands after the fork was committed: cue 5 is gone, 6 is there, and the
+    // LOAD_CUES message naming the mapping has not arrived yet.
+    store.cues = { '1': [cueOn(6, 1, '14')] };
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, '1');
+    await nextTick();
+    expect(store.cueSyncState).toBe('waiting');
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.findComponent(CueCard).exists()).toBe(true);
+
+    // The message arrives (as the WS layer would ingest it, ahead of the reload).
+    channel.ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_cues: { '5': 6 }, replaced_groups: {} },
+      scope: '1',
+    });
+    await nextTick();
+
+    expect(store.cueSyncState).toBe('settled');
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
+  });
+
+  it('does not close the card when a forked snapshot lands before its event', async () => {
+    const body = (cues: object, version: number) => ({
+      cues,
+      cue_groups: [],
+      line_positions: {},
+      channel: 'cues',
+      epoch: EPOCH,
+      version,
+      revision_id: 1,
+    });
+    const bodies = [body({ '1': [cueOn(5, 1, '14')] }, 1), body({ '1': [cueOn(6, 1, '14')] }, 2)];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => bodies.shift() }))
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+    const w = mountLine(dialogue(), { realCards: true, activeCard: editCard });
+    await nextTick();
+
+    await store.loadCues();
+    await nextTick();
+    expect(w.emitted('target-gone')).toBeUndefined();
+    expect(w.text()).toContain('Checking for changes');
+
+    getEventChannel('cues').ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_cues: { '5': 6 } },
+      scope: '1',
+    });
+    await nextTick();
+    expect(w.emitted('follow')).toEqual([[{ cueId: 6 }]]);
+  });
+
+  it('keeps a group card while waiting, with changes held, then follows the new group', async () => {
+    const store = useScriptStore();
+    store.subscribeToCueEvents();
+    const member = (id: number, groupId: number) =>
+      cueOn(id, 1, '14', { group_id: groupId, sort_order: 0, line_position: 1 });
+    const group = (id: number) => ({ id, cue_type_id: 1, label_override: null }) as never;
+    store.cues = { '1': [member(7, 9)] };
+    store.cueGroups = [group(9)];
+    const channel = getEventChannel('cues');
+    channel.adoptSnapshot({ epoch: EPOCH, version: 1 }, '1');
+    const w = mountLine(dialogue(), {
+      realCards: true,
+      activeCard: { lineId: 1, kind: 'edit-group', groupId: 9 },
+    });
+    await nextTick();
+
+    store.cues = { '1': [member(8, 12)] };
+    store.cueGroups = [group(12)];
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, '1');
+    await nextTick();
+    expect(w.findComponent(CueGroupCard).exists()).toBe(true);
+    expect(w.findComponent(CueGroupCard).props('checking')).toBe(true);
+    expect(w.emitted('target-gone')).toBeUndefined();
+
+    channel.ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_groups: { '9': 12 } },
+      scope: '1',
+    });
+    await nextTick();
+    expect(w.emitted('follow')).toEqual([[{ groupId: 12 }]]);
+  });
+
+  it('drops subscribed mappings from another revision', async () => {
+    const { store, channel } = await mountOnCue5();
+    channel.ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'LOAD_CUES',
+      data: { replaced_cues: { '5': 6 } },
+      scope: '99',
+    });
+    expect(store.replacedCueIds).toEqual({});
+  });
+
+  it('closes the card, as before, once the missing event is given up on', async () => {
+    const { w, store, channel } = await mountOnCue5();
+
+    store.cues = { '1': [] };
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 }, '1');
+    await nextTick();
+    expect(w.emitted('target-gone')).toBeUndefined();
+
+    // Nothing ever fills the gap: the replay goes out and its reply never comes.
+    await vi.advanceTimersByTimeAsync(GAP_WAIT_MS);
+    expect(store.cueSyncState).toBe('waiting');
+    expect(w.emitted('target-gone')).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(REPLAY_TIMEOUT_MS);
+
+    expect(store.cueSyncState).toBe('unknown');
+    expect(w.emitted('target-gone')).toHaveLength(1);
+  });
+
+  it('closes at once for a cue deleted while nothing is missing', async () => {
+    const { w, store } = await mountOnCue5();
+    store.cues = { '1': [] };
+    await nextTick();
     expect(w.emitted('target-gone')).toHaveLength(1);
   });
 });
