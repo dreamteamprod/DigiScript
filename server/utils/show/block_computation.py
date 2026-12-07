@@ -24,6 +24,7 @@ from models.stage import (
 )
 from utils.show.running_order import (
     OrderedAct,
+    scenes_by_id,
     snapshot_from_show,
     walk_order,
 )
@@ -64,10 +65,7 @@ def get_ordered_scenes_by_act(show: Show) -> dict[int, List[Scene]]:
         scenes are omitted)
     """
     order = walk_order(snapshot_from_show(show))
-    scene_by_id: dict[int, Scene] = {scene.id: scene for scene in show.scene_list}
-    for act in show.act_list:
-        for scene in act.scene_list:
-            scene_by_id.setdefault(scene.id, scene)
+    scene_by_id: dict[int, Scene] = scenes_by_id(show)
 
     return {
         act.id: [scene_by_id[scene_id] for scene_id in act.scenes]

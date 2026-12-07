@@ -67,7 +67,7 @@ class TestSceneController(DigiScriptTestCase):
 
 
 class TestSceneRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
-    """Scenes can no longer corrupt the running order (hand-off section 4)."""
+    """Adding, editing and deleting scenes keeps the running order intact."""
 
     def setUp(self):
         super().setUp()
@@ -220,3 +220,94 @@ class TestAddSceneAtPosition(RunningOrderApiMixin, DigiScriptTestCase):
         self.assertEqual({first, second}, set(order["scenes"]))
         # the scene added through the API is the act's walked scene
         self.assertEqual([second], self.walked().detached_scene_walks[loose])
+
+
+class TestSceneOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
+    """Scenes outside the order, and other shows' scenes."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+
+    def test_deleting_a_scene_that_is_not_in_the_order(self):
+        built = self.build_broken_show()
+        fork_scene = built["scenes"][-1]
+        self.assertIn(fork_scene, self.not_in_order()["scenes"])
+        before = self.order_of()
+        code, body = self.api("DELETE", f"/api/v1/show/scene?id={fork_scene}")
+        self.assertEqual(200, code, body)
+        self.assertEqual(before, self.order_of())
+        self.assertNotIn(fork_scene, self.chain_pointers().scenes)
+
+    def test_scene_out_of_the_order_changes_act_and_stays_out(self):
+        a1 = self.add_act("A1")
+        a2 = self.add_act("A2")
+        s1 = self.add_scene(a1)
+        t1 = self.add_scene(a2)
+        loose = self.add_loose_scene(a1, "Loose")
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": loose, "act_id": a2, "name": "Loose"},
+        )
+        self.assertEqual(200, code, body)
+        self.assertEqual([(a1, [s1]), (a2, [t1])], self.order_of())
+        self.assertIn(loose, self.not_in_order()["scenes"])
+        pointers = self.chain_pointers()
+        self.assertEqual(a2, pointers.scenes[loose].act_id)
+        self.assertIsNone(pointers.scenes[loose].previous_scene_id)
+
+    def test_scene_moved_into_an_act_out_of_the_order_joins_its_chain(self):
+        a1 = self.add_act("A1")
+        s1 = self.add_scene(a1)
+        s2 = self.add_scene(a1)
+        loose_act = self.add_loose_act()
+        first = self.add_scene(loose_act, "First")
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": s2, "act_id": loose_act, "name": "S2"},
+        )
+        self.assertEqual(200, code, body)
+        self.assertEqual([(a1, [s1])], self.order_of())
+        self.assertEqual([first, s2], self.walked().detached_scene_walks[loose_act])
+
+    def test_position_for_a_scene_in_an_act_out_of_the_order_is_refused(self):
+        self.add_act("A1")
+        loose_act = self.add_loose_act()
+        first = self.add_scene(loose_act, "First")
+        before = self.db_chains()
+        for position in ({"index": 0}, {"after_scene_id": first}):
+            with self.subTest(position=position):
+                code, _ = self.api(
+                    "POST",
+                    "/api/v1/show/scene",
+                    {"act_id": loose_act, "name": "n", **position},
+                )
+                self.assertEqual(400, code)
+                self.assertEqual(before, self.db_chains())
+
+    def test_another_shows_scenes_cannot_be_changed(self):
+        mine = self.add_act("Mine")
+        my_scene = self.add_scene(mine)
+        other_show, other_act, other_scene = self.make_other_show()
+        before = (self.db_chains(), self.db_chains(other_show))
+        requests = [
+            ("POST", "/api/v1/show/scene", {"act_id": other_act, "name": "n"}),
+            ("DELETE", f"/api/v1/show/scene?id={other_scene}", None),
+            (
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": other_scene, "act_id": mine, "name": "n"},
+            ),
+            (
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": my_scene, "act_id": other_act, "name": "n"},
+            ),
+        ]
+        for method, path, body in requests:
+            with self.subTest(method, body=body):
+                code, _ = self.api(method, path, body)
+                self.assertEqual(404, code)
+                self.assertEqual(before, (self.db_chains(), self.db_chains(other_show)))

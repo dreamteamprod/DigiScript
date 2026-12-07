@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 
 # =============================================================================
@@ -66,9 +66,6 @@ class OrderedAct:
     id: int
     scenes: List[int] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
-        return {"id": self.id, "scenes": list(self.scenes)}
-
 
 @dataclass
 class RunningOrder:
@@ -95,11 +92,12 @@ class RunningOrder:
 
 class OrderStructureError(ValueError):
     """
-    A proposed order is structurally invalid (unknown ids, duplicates, omissions).
+    A proposed order is structurally invalid (unknown or duplicate ids).
 
     :param message: human readable description
-    :param details: machine readable description, with the keys ``unknown``,
-        ``duplicates`` and ``missing`` where relevant
+    :param details: machine readable description: ``unknown`` (the ids that do not
+        exist, were removed, or may not be used there) or ``duplicates`` (``acts`` /
+        ``scenes`` listed more than once)
     """
 
     def __init__(self, message: str, details: Optional[Dict[str, Any]] = None):
@@ -133,6 +131,24 @@ def snapshot_from_show(show: Any) -> ChainSnapshot:
     for scene in show.scene_list:
         scenes[scene.id] = SceneLink(scene.act_id, scene.previous_scene_id)
     return ChainSnapshot(show.first_act_id, acts, scenes)
+
+
+def scenes_by_id(show: Any) -> Dict[int, Any]:
+    """
+    Map every scene :func:`snapshot_from_show` can see to its object (duck typed).
+
+    Scenes are collected from the show and from each of its acts, so a scene attached
+    to one of the show's acts but not to the show itself (old data) is still found
+    when the walk lists it.
+
+    :param show: an object with ``act_list`` and ``scene_list``
+    :returns: scene id to scene
+    """
+    found = {scene.id: scene for scene in show.scene_list}
+    for act in show.act_list:
+        for scene in act.scene_list:
+            found.setdefault(scene.id, scene)
+    return found
 
 
 # =============================================================================
@@ -231,6 +247,103 @@ def walk_order(snapshot: ChainSnapshot) -> RunningOrder:
 # =============================================================================
 
 
+def _gone_scenes(
+    snapshot: ChainSnapshot, gone_acts: Set[int], removed_scenes: Iterable[int]
+) -> Set[int]:
+    """Return the removed scenes plus every scene of a removed act."""
+    gone = set(removed_scenes)
+    gone.update(s for s, link in snapshot.scenes.items() if link.act_id in gone_acts)
+    return gone
+
+
+def _check_listed(
+    snapshot: ChainSnapshot,
+    ordered: List[OrderedAct],
+    gone_acts: Set[int],
+    gone_scenes: Set[int],
+) -> None:
+    """Refuse an order that lists an item twice, or an unknown or removed item."""
+    listed_acts = [a.id for a in ordered]
+    listed_scenes = [s for a in ordered for s in a.scenes]
+    duplicates = {
+        "acts": sorted({a for a in listed_acts if listed_acts.count(a) > 1}),
+        "scenes": sorted({s for s in listed_scenes if listed_scenes.count(s) > 1}),
+    }
+    if any(duplicates.values()):
+        raise OrderStructureError(
+            "The order lists an act or scene more than once",
+            {"duplicates": duplicates},
+        )
+    bad = [a for a in listed_acts if a not in snapshot.acts or a in gone_acts] + [
+        s for s in listed_scenes if s not in snapshot.scenes or s in gone_scenes
+    ]
+    if bad:
+        raise OrderStructureError(
+            "The order refers to acts or scenes that do not exist",
+            {"unknown": {"ids": sorted(set(bad))}},
+        )
+
+
+def _check_side_inputs(
+    snapshot: ChainSnapshot,
+    listed_acts: Set[int],
+    listed_scenes: Set[int],
+    gone_acts: Set[int],
+    gone_scenes: Set[int],
+    append_to_detached: Mapping[int, List[int]],
+    reassign_acts: Mapping[int, int],
+) -> None:
+    """
+    Refuse side inputs that do not describe items outside the order.
+
+    ``append_to_detached`` must name surviving acts that are not listed, and surviving
+    scenes that are not listed; ``reassign_acts`` must move surviving, unlisted scenes
+    to surviving acts.
+    """
+    live_acts = set(snapshot.acts) - gone_acts
+    live_scenes = set(snapshot.scenes) - gone_scenes
+    bad_acts = {a for a in append_to_detached if a not in live_acts or a in listed_acts}
+    bad_acts.update(a for a in reassign_acts.values() if a not in live_acts)
+    bad_scenes = {
+        s
+        for scenes in append_to_detached.values()
+        for s in scenes
+        if s not in live_scenes or s in listed_scenes
+    }
+    bad_scenes.update(
+        s for s in reassign_acts if s not in live_scenes or s in listed_scenes
+    )
+    if bad_acts or bad_scenes:
+        raise OrderStructureError(
+            "Items placed outside the order must exist and not be in the order",
+            {"unknown": {"acts": sorted(bad_acts), "scenes": sorted(bad_scenes)}},
+        )
+
+
+def _relinked_scene(
+    snapshot: ChainSnapshot,
+    scene_id: int,
+    act_id: int,
+    excluded: Set[int],
+    reassign_acts: Mapping[int, int],
+) -> SceneLink:
+    """
+    Return the link of a scene that is left outside the order.
+
+    Its previous scene is kept only if that scene is also outside the order, survives,
+    and ends up in the same act, so no fork or cross-act link can be made.
+    """
+    previous = snapshot.scenes[scene_id].previous_scene_id
+    previous_link = snapshot.scenes.get(previous) if previous is not None else None
+    keep = (
+        previous_link is not None
+        and previous not in excluded
+        and reassign_acts.get(previous, previous_link.act_id) == act_id
+        and previous != scene_id
+    )
+    return SceneLink(act_id, previous if keep else None)
+
+
 def rebuild_snapshot(
     snapshot: ChainSnapshot,
     ordered: List[OrderedAct],
@@ -254,91 +367,73 @@ def rebuild_snapshot(
         removed too)
     :param append_to_detached: scenes to add to the end of an act that is not in the
         order (act id to scene ids), so a scene can be added to such an act
+    :param reassign_acts: scenes that change act without being listed in *ordered*
+        (scene id to new act id); they stay out of the order
     :returns: the new chains
-    :raises OrderStructureError: if *ordered* refers to unknown or removed items, or
-        lists an item twice
+    :raises OrderStructureError: if *ordered* refers to unknown or removed items or
+        lists an item twice, or if a side input names an item that is unknown,
+        removed or listed in *ordered*
     """
+    append_to_detached = append_to_detached or {}
+    reassign_acts = reassign_acts or {}
     gone_acts = set(removed_acts)
-    gone_scenes = set(removed_scenes)
-    for act_id in gone_acts:
-        gone_scenes.update(
-            s for s, link in snapshot.scenes.items() if link.act_id == act_id
-        )
+    gone_scenes = _gone_scenes(snapshot, gone_acts, removed_scenes)
+    _check_listed(snapshot, ordered, gone_acts, gone_scenes)
+    listed_acts = {a.id for a in ordered}
+    listed_scenes = {s for a in ordered for s in a.scenes}
+    _check_side_inputs(
+        snapshot,
+        listed_acts,
+        listed_scenes,
+        gone_acts,
+        gone_scenes,
+        append_to_detached,
+        reassign_acts,
+    )
 
     # Detached walks must be taken before anything is removed.
     previous_walk = walk_order(snapshot)
     walks: Dict[int, List[int]] = {a.id: list(a.scenes) for a in previous_walk.acts}
     walks.update({a: list(s) for a, s in previous_walk.detached_scene_walks.items()})
 
-    listed_acts = [a.id for a in ordered]
-    listed_scene_ids = [s for a in ordered for s in a.scenes]
-    if len(set(listed_acts)) != len(listed_acts) or len(set(listed_scene_ids)) != len(
-        listed_scene_ids
-    ):
-        raise OrderStructureError("The order lists an act or scene more than once")
-    bad = [a for a in listed_acts if a not in snapshot.acts or a in gone_acts] + [
-        s for s in listed_scene_ids if s not in snapshot.scenes or s in gone_scenes
-    ]
-    if bad:
-        raise OrderStructureError(
-            "The order refers to acts or scenes that do not exist",
-            {"unknown": {"ids": sorted(set(bad))}},
-        )
-
-    listed_scene_set = set(listed_scene_ids)
-    survivors_acts = [a for a in snapshot.acts if a not in gone_acts]
-    unlisted_acts = {a for a in survivors_acts if a not in set(listed_acts)}
-
     new_acts: Dict[int, ActLink] = {}
     new_scenes: Dict[int, SceneLink] = {}
-    placed_scenes: Set[int] = set()
 
     def link_scenes(act_id: int, scene_ids: List[int]) -> Optional[int]:
         previous = None
         for scene_id in scene_ids:
             new_scenes[scene_id] = SceneLink(act_id, previous)
-            placed_scenes.add(scene_id)
             previous = scene_id
         return scene_ids[0] if scene_ids else None
 
     previous_act: Optional[int] = None
     for act in ordered:
-        first_scene = link_scenes(act.id, list(act.scenes))
-        new_acts[act.id] = ActLink(previous_act, first_scene)
+        new_acts[act.id] = ActLink(previous_act, link_scenes(act.id, list(act.scenes)))
         previous_act = act.id
 
+    unlisted_acts = set(snapshot.acts) - gone_acts - listed_acts
     for act_id in sorted(unlisted_acts):
-        old_link = snapshot.acts[act_id]
-        previous = old_link.previous_act_id
-        keep_previous = (
-            previous is not None and previous != act_id and previous in unlisted_acts
-        )
+        previous = snapshot.acts[act_id].previous_act_id
+        keep_previous = previous != act_id and previous in unlisted_acts
         kept = [
             s
-            for s in walks.get(act_id, [])
-            + list((append_to_detached or {}).get(act_id, []))
+            for s in walks.get(act_id, []) + list(append_to_detached.get(act_id, []))
             if s not in gone_scenes
-            and s not in listed_scene_set
-            and (reassign_acts or {}).get(s, act_id) == act_id
+            and s not in listed_scenes
+            and reassign_acts.get(s, act_id) == act_id
         ]
-        first_scene = link_scenes(act_id, kept)
-        new_acts[act_id] = ActLink(previous if keep_previous else None, first_scene)
-
-    for scene_id, link in snapshot.scenes.items():
-        if scene_id in gone_scenes or scene_id in placed_scenes:
-            continue
-        moved = reassign_acts or {}
-        act_id = moved.get(scene_id, link.act_id)
-        previous = link.previous_scene_id
-        previous_link = snapshot.scenes.get(previous) if previous is not None else None
-        keep = (
-            previous_link is not None
-            and previous not in gone_scenes
-            and previous not in placed_scenes
-            and moved.get(previous, previous_link.act_id) == act_id
-            and previous != scene_id
+        new_acts[act_id] = ActLink(
+            previous if keep_previous else None, link_scenes(act_id, kept)
         )
-        new_scenes[scene_id] = SceneLink(act_id, previous if keep else None)
+
+    excluded = gone_scenes | set(new_scenes)
+    for scene_id, link in snapshot.scenes.items():
+        if scene_id in excluded:
+            continue
+        act_id = reassign_acts.get(scene_id, link.act_id)
+        new_scenes[scene_id] = _relinked_scene(
+            snapshot, scene_id, act_id, excluded, reassign_acts
+        )
 
     first_act = ordered[0].id if ordered else None
     return ChainSnapshot(first_act, new_acts, new_scenes)
@@ -431,6 +526,31 @@ def remove_items(
         for a in ordered
         if a.id not in gone_acts
     ]
+
+
+def plan_scene_act_change(
+    current: RunningOrder, scene_id: int, act_id: int
+) -> Tuple[List[OrderedAct], Optional[Dict[int, int]], Optional[Dict[int, List[int]]]]:
+    """
+    Work out the order for moving a scene to another act.
+
+    If the scene and its new act are both in the order, the scene goes to the end of
+    the new act. Otherwise the scene is out of the order, or its new act is: it
+    changes act without joining the order (and, if the new act is out of the order,
+    joins the end of that act's own chain).
+
+    :param current: the walk of the persisted chains
+    :param scene_id: the scene that changes act
+    :param act_id: its new act
+    :returns: ``(ordered, reassign_acts, append_to_detached)``, the arguments for
+        rewriting the chains
+    """
+    ordered = to_ordered(current)
+    in_order_acts = {a.id for a in current.acts}
+    if scene_id in current.flat_scenes() and act_id in in_order_acts:
+        return move_scene_to_act(ordered, scene_id, act_id), None, None
+    detached = {act_id: [scene_id]} if act_id not in in_order_acts else None
+    return remove_items(ordered, scene_ids=[scene_id]), {scene_id: act_id}, detached
 
 
 def move_scene_to_act(
