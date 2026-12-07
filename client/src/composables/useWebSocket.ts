@@ -219,8 +219,12 @@ function connect(): void {
   ws = socket;
 
   ws.onopen = async () => {
-    // First, and outside the try: nothing below may leave the channels offline.
+    // First, and outside the try, so nothing below can leave the channels offline or skip the
+    // reload. Any reconnect, clean close included, may have lost events. (`markStale` guards
+    // each listener, so neither call throws.)
     markEventChannelsConnected();
+    if (hasConnected) markEventChannelsStale();
+    hasConnected = true;
     try {
       const attempts = Math.max(errorCount, tooBigCount);
       const wasErrored = attempts > 0;
@@ -234,9 +238,6 @@ function connect(): void {
         stableTimer = null;
         tooBigCount = 0;
       }, STABLE_CONNECTION_MS);
-      // Any reconnect, clean close included, may have lost events.
-      if (hasConnected) markEventChannelsStale();
-      hasConnected = true;
       if (wasErrored) {
         const showStore = useShowStore();
         if (showStore.currentSession != null) {

@@ -208,9 +208,11 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
     }
   });
 
-  it('resumes channels on open even if the reconnect toast throws', async () => {
+  it('resumes channels, and reloads them, on open even if the reconnect toast throws', async () => {
     vi.useFakeTimers();
     try {
+      socket.onopen?.();
+      await vi.advanceTimersByTimeAsync(0);
       socket.onerror?.();
       socket.readyState = 3;
       socket.onclose?.();
@@ -218,12 +220,15 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
       const next = FakeWebSocket.instances.at(-1)!;
       const channel = getEventChannel('widgets');
       const connected = vi.spyOn(channel, 'connected');
+      const stale = vi.fn();
+      channel.onStale(stale);
       vi.mocked(toast.success).mockImplementationOnce(() => {
         throw new Error('toast failed');
       });
       await next.onopen?.();
       expect(toast.success).toHaveBeenCalled();
       expect(connected).toHaveBeenCalledTimes(1);
+      expect(stale).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

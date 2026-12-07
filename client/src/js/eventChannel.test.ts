@@ -286,6 +286,22 @@ describe('EventChannel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('drops a request left by a socket that never reported its close', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // No disconnected(): the new socket opens while the old one is still closing.
+    channel.connected();
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    channel.handleReplay(reply({ version: 2, events: [ev(1), ev(2)] }));
+    // The old request's timeout was cleared with it.
+    vi.advanceTimersByTime(REPLAY_TIMEOUT_MS * 2);
+    expect(channel.state.value).toBe('settled');
+  });
+
   it('does nothing on a reconnect with nothing missing', () => {
     channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
     channel.disconnected();
