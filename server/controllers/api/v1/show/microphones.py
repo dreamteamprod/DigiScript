@@ -16,7 +16,7 @@ from controllers.api.constants import (
 )
 from models.mics import Microphone, MicrophoneAllocation
 from models.script import Script, ScriptRevision
-from models.show import Act, Character, Scene, Show
+from models.show import Character, Scene, Show
 from rbac.role import Role
 from schemas.schemas import MicrophoneAllocationSchema, MicrophoneSchema
 from utils.show.mic_assignment import (
@@ -24,6 +24,7 @@ from utils.show.mic_assignment import (
     collect_character_appearances,
     find_best_mic,
 )
+from utils.show.running_order import snapshot_from_show, walk_order
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -326,24 +327,23 @@ class MicrophoneAutoAssignmentController(BaseAPIController):
 
                 # Get all scenes in the show, and construct a list of lists, where each inner list
                 # is a list of scenes in order which are not separated by an interval
-                ordered_acts: List[Act] = []
-                iter_act: Act = show.first_act
-                if not iter_act:
+                # Walked with the running-order engine, so a loop or fork in the stored
+                # chains cannot hang the request.
+                running_order = walk_order(snapshot_from_show(show))
+                if not running_order.acts:
                     self.set_status(400)
                     await self.finish({"message": "No acts in show"})
                     return
-                while iter_act:
-                    ordered_acts.append(iter_act)
-                    iter_act = iter_act.next_act
 
+                scene_by_id = {scene.id: scene for scene in show.scene_list}
+                act_by_id = {act.id: act for act in show.act_list}
                 ordered_scenes: List[List[Scene]] = []
                 current_scenes = []
-                for act in ordered_acts:
-                    iter_scene = act.first_scene
-                    while iter_scene:
-                        current_scenes.append(iter_scene)
-                        iter_scene = iter_scene.next_scene
-                    if act.interval_after:
+                for ordered_act in running_order.acts:
+                    current_scenes.extend(
+                        scene_by_id[scene_id] for scene_id in ordered_act.scenes
+                    )
+                    if act_by_id[ordered_act.id].interval_after:
                         ordered_scenes.append(current_scenes)
                         current_scenes = []
                 if current_scenes:

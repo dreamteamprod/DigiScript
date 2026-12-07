@@ -11,13 +11,22 @@ For each block:
 """
 
 from dataclasses import dataclass
-from typing import List, Set
+from typing import Iterable, List, Sequence, Set
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.show import Scene, Show
-from models.stage import CrewAssignment, Props, Scenery
+from models.stage import (
+    CrewAssignment,
+    Props,
+    Scenery,
+)
+from utils.show.running_order import (
+    OrderedAct,
+    snapshot_from_show,
+    walk_order,
+)
 
 
 @dataclass
@@ -46,24 +55,25 @@ def get_ordered_scenes_by_act(show: Show) -> dict[int, List[Scene]]:
     """
     Get all scenes in a show, grouped by act and ordered within each act.
 
+    The order is walked with the running-order engine, so loops, forks and bad links in
+    the stored chains cannot hang or duplicate anything. Items that are not in the
+    running order are left out.
+
     :param show: The show to get scenes for
-    :returns: Dictionary mapping act_id to list of scenes in order
+    :returns: Dictionary mapping act_id to list of scenes in order (acts with no
+        scenes are omitted)
     """
-    result: dict[int, List[Scene]] = {}
+    order = walk_order(snapshot_from_show(show))
+    scene_by_id: dict[int, Scene] = {scene.id: scene for scene in show.scene_list}
+    for act in show.act_list:
+        for scene in act.scene_list:
+            scene_by_id.setdefault(scene.id, scene)
 
-    # Traverse acts in order via linked list
-    act = show.first_act
-    while act:
-        scenes = []
-        scene = act.first_scene
-        while scene:
-            scenes.append(scene)
-            scene = scene.next_scene
-        if scenes:
-            result[act.id] = scenes
-        act = act.next_act
-
-    return result
+    return {
+        act.id: [scene_by_id[scene_id] for scene_id in act.scenes]
+        for act in order.acts
+        if act.scenes
+    }
 
 
 def compute_blocks_for_prop(prop: Props, show: Show) -> List[Block]:
@@ -96,6 +106,43 @@ def compute_blocks_for_scenery(scenery: Scenery, show: Show) -> List[Block]:
     return _compute_blocks(show, allocated_scene_ids)
 
 
+def compute_blocks_from_order(
+    ordered: Sequence[OrderedAct], allocated_scene_ids: Iterable[int]
+) -> List[Block]:
+    """
+    Compute allocation blocks for a given running order.
+
+    :param ordered: The running order, as acts with their scene ids in order
+    :param allocated_scene_ids: Scene IDs where the item is allocated
+    :returns: List of Block objects (never spanning acts)
+    """
+    allocated = set(allocated_scene_ids)
+    blocks: List[Block] = []
+    if not allocated:
+        return blocks
+
+    for act in ordered:
+        current: List[int] = []
+        for scene_id in act.scenes:
+            if scene_id in allocated:
+                current.append(scene_id)
+            elif current:
+                blocks.append(_make_block(act.id, current))
+                current = []
+        if current:
+            blocks.append(_make_block(act.id, current))
+    return blocks
+
+
+def _make_block(act_id: int, scene_ids: List[int]) -> Block:
+    return Block(
+        act_id=act_id,
+        scene_ids=scene_ids.copy(),
+        set_scene_id=scene_ids[0],
+        strike_scene_id=scene_ids[-1],
+    )
+
+
 def _compute_blocks(show: Show, allocated_scene_ids: Set[int]) -> List[Block]:
     """
     Internal function to compute blocks from a set of allocated scene IDs.
@@ -107,40 +154,8 @@ def _compute_blocks(show: Show, allocated_scene_ids: Set[int]) -> List[Block]:
     if not allocated_scene_ids:
         return []
 
-    blocks: List[Block] = []
-    ordered_scenes_by_act = get_ordered_scenes_by_act(show)
-
-    for act_id, scenes in ordered_scenes_by_act.items():
-        current_block_scenes: List[int] = []
-
-        for scene in scenes:
-            if scene.id in allocated_scene_ids:
-                # Scene is allocated - add to current block
-                current_block_scenes.append(scene.id)
-            # Scene is not allocated - end current block if one exists
-            elif current_block_scenes:
-                blocks.append(
-                    Block(
-                        act_id=act_id,
-                        scene_ids=current_block_scenes.copy(),
-                        set_scene_id=current_block_scenes[0],
-                        strike_scene_id=current_block_scenes[-1],
-                    )
-                )
-                current_block_scenes = []
-
-        # Don't forget the last block in the act
-        if current_block_scenes:
-            blocks.append(
-                Block(
-                    act_id=act_id,
-                    scene_ids=current_block_scenes.copy(),
-                    set_scene_id=current_block_scenes[0],
-                    strike_scene_id=current_block_scenes[-1],
-                )
-            )
-
-    return blocks
+    order = walk_order(snapshot_from_show(show))
+    return compute_blocks_from_order(order.acts, allocated_scene_ids)
 
 
 def is_valid_set_boundary(

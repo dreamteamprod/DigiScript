@@ -225,8 +225,9 @@ class ShowController(BaseAPIController):
                 show.start_date = start_date
                 show.end_date = end_date
 
-                # First act
-                show.first_act_id = data.get("first_act_id", None)
+                # ``first_act_id`` is deliberately ignored: the first act is whichever act
+                # is at the top of the running order, which only the running-order
+                # engine writes, and saving the show's details must leave it as it is.
 
                 show.edited_at = datetime.now(UTC)
                 session.commit()
