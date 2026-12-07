@@ -7,15 +7,24 @@ from utils.show.running_order import (
     KIND_CHANGE_OF_ACT,
     KIND_OTHER_REVISION,
     KIND_SCRIPT_ORDER,
+    STATUS_ADDED_CREATED,
+    STATUS_ADDED_SCRIPT,
+    STATUS_IN_ORDER,
+    STATUS_MOVED,
     ActLink,
     ChainSnapshot,
+    NoCleanOrder,
+    NoCleanPosition,
     OrderedAct,
     OrderStructureError,
     PositionError,
     RevisionScript,
     SceneLink,
     ScriptContext,
+    Suggestion,
+    add_to_order,
     check_structure,
+    flatten,
     insert_act,
     insert_scene,
     move_scene_to_act,
@@ -23,6 +32,8 @@ from utils.show.running_order import (
     order_token,
     rebuild_snapshot,
     remove_items,
+    suggest_clean_order,
+    suggest_order,
     to_ordered,
     validate_change,
     walk_order,
@@ -340,6 +351,176 @@ class TestValidateChange(unittest.TestCase):
         )
 
 
+class TestSuggestOrder(unittest.TestCase):
+    def test_clean_order_is_unchanged(self):
+        snap = linked([(1, [10, 11]), (2, [12])])
+        result = suggest_order(snap, ScriptContext.empty())
+        self.assertEqual(
+            [(1, [10, 11]), (2, [12])], [(a, s) for a, s in _plain(result)]
+        )
+        self.assertTrue(all(a.status == STATUS_IN_ORDER for a in result.acts))
+        self.assertTrue(
+            all(s.status == STATUS_IN_ORDER for a in result.acts for s in a.scenes)
+        )
+
+    def test_items_left_out_come_after_in_creation_order(self):
+        snap = raw(
+            1,
+            {1: (None, 10), 2: (None, None), 3: (None, None)},
+            {10: (1, None), 11: (1, None), 12: (1, None)},
+        )
+        result = suggest_order(snap, ScriptContext.empty())
+        self.assertEqual([(1, [10, 11, 12]), (2, []), (3, [])], _plain(result))
+        self.assertEqual(
+            [STATUS_IN_ORDER, STATUS_ADDED_CREATED, STATUS_ADDED_CREATED],
+            [a.status for a in result.acts],
+        )
+
+    def test_linked_items_stay_together(self):
+        # 5 follows 7 by a link although it was created first
+        snap = raw(None, {5: (7, None), 6: (None, None), 7: (None, None)}, {})
+        result = suggest_order(snap, ScriptContext.empty())
+        self.assertEqual([6, 7, 5], [a.id for a in result.acts])
+
+    def test_loop_with_no_head_is_included_once(self):
+        snap = raw(None, {1: (3, None), 2: (1, None), 3: (2, None)}, {})
+        result = suggest_order(snap, ScriptContext.empty())
+        self.assertEqual([1, 2, 3], [a.id for a in result.acts])
+
+    def test_script_puts_scenes_in_required_order(self):
+        snap = linked([(1, [S3, S1, S2])])
+        ctx = script((1, [S1, S2, S3]), current=1)
+        result = suggest_order(snap, ctx)
+        self.assertEqual([(1, [S1, S2, S3])], _plain(result))
+        statuses = {s.id: s.status for s in result.acts[0].scenes}
+        self.assertEqual(
+            {S1: STATUS_MOVED, S2: STATUS_MOVED, S3: STATUS_MOVED}, statuses
+        )
+
+    def test_added_scene_is_placed_by_the_script_and_unscripted_follow_predecessor(
+        self,
+    ):
+        # Scene 4 is not in the order and is in the script between S1 and S2; 20 is
+        # not in the script and was created after S1 originally listed.
+        snap = raw(
+            1,
+            {1: (None, S1)},
+            {S1: (1, None), 20: (1, S1), S2: (1, 20), 4: (1, None)},
+        )
+        ctx = script((1, [S1, 4, S2]), current=1)
+        result = suggest_order(snap, ctx)
+        self.assertEqual([(1, [S1, 20, 4, S2])], _plain(result))
+        statuses = {s.id: s.status for s in result.acts[0].scenes}
+        self.assertEqual(STATUS_ADDED_SCRIPT, statuses[4])
+        self.assertEqual(STATUS_IN_ORDER, statuses[20])
+        self.assertEqual(2, result.acts[0].scenes[2].page)
+
+    def test_acts_are_sorted_by_flattened_script_order(self):
+        snap = linked([(1, [S2]), (2, [S1]), (3, [X])])
+        ctx = script((1, [S1, S2]), current=1)
+        result = suggest_order(snap, ctx)
+        self.assertEqual([2, 3, 1], [a.id for a in result.acts])
+
+    def test_suggestion_has_no_disagreements(self):
+        snap = linked([(1, [S3, S2]), (2, [S1, X])])
+        ctx = script((1, [S1, S2, S3]), current=1)
+        flat = flatten(suggest_order(snap, ctx).ordered())
+        self.assertEqual([], ctx.disagreements(flat))
+
+    def test_scenes_of_acts_out_of_order_are_added(self):
+        snap = raw(1, {1: (None, None), 2: (None, 20)}, {20: (2, None)})
+        result = suggest_order(snap, ScriptContext.empty())
+        act = result.acts[1]
+        self.assertEqual(STATUS_ADDED_CREATED, act.status)
+        self.assertEqual(STATUS_ADDED_CREATED, act.scenes[0].status)
+
+    def test_suggestion_satisfies_a_consistent_script_across_revisions(self):
+        """Random shows whose script is satisfiable always get a suggestion without
+        disagreements, however many revisions see parts of it (each revision is a
+        subsequence of one global order, the acts are contiguous in it)."""
+        rng = random.Random(2026)
+        for _ in range(200):
+            scene_ids = list(range(10, 10 + rng.randint(2, 12)))
+            global_order = scene_ids[:]
+            rng.shuffle(global_order)
+            cuts = sorted(
+                rng.sample(
+                    range(1, len(global_order)),
+                    rng.randint(0, min(2, len(global_order) - 1)),
+                )
+            )
+            chunks = [global_order[i:j] for i, j in zip([0, *cuts], [*cuts, None])]
+            act_ids = list(range(1, len(chunks) + 1))
+            scene_act = {s: a for a, chunk in zip(act_ids, chunks) for s in chunk}
+            unscripted = [100 + i for i in range(rng.randint(0, 3))]
+            for i, s in enumerate(unscripted):
+                scene_act[s] = rng.choice(act_ids)
+
+            # the stored order is a random mess
+            listed = list(scene_act)
+            rng.shuffle(listed)
+            shuffled_acts = act_ids[:]
+            rng.shuffle(shuffled_acts)
+            snap = rebuild_snapshot(
+                ChainSnapshot(
+                    None,
+                    {a: ActLink(None, None) for a in act_ids},
+                    {s: SceneLink(a, None) for s, a in scene_act.items()},
+                ),
+                [
+                    OrderedAct(a, [s for s in listed if scene_act[s] == a])
+                    for a in shuffled_acts
+                ],
+            )
+
+            revisions = []
+            for rid in range(1, rng.randint(2, 4)):
+                keep = [s for s in global_order if rng.random() < 0.7]
+                revisions.append((rid, keep))
+            revisions.append((9, global_order))  # the current revision sees it all
+            ctx = script(*revisions, current=rng.choice([r[0] for r in revisions]))
+
+            result = suggest_clean_order(snap, ctx)
+            self.assertIsInstance(result, Suggestion, (revisions, snap))
+            self.assertEqual(
+                [], ctx.disagreements(flatten(result.ordered())), (revisions, snap)
+            )
+            old = to_ordered(walk_order(snap))
+            acts = {s: link.act_id for s, link in snap.scenes.items()}
+            self.assertEqual([], validate_change(old, result.ordered(), acts, ctx))
+
+    def test_suggestion_is_always_a_complete_partition(self):
+        rng = random.Random(99)
+        for _ in range(100):
+            act_ids = list(range(1, rng.randint(2, 6)))
+            scene_ids = list(range(10, 10 + rng.randint(0, 8)))
+            acts = {
+                a: (rng.choice([None, *act_ids]), rng.choice([None, *scene_ids]))
+                for a in act_ids
+            }
+            scenes = {
+                s: (rng.choice(act_ids), rng.choice([None, *scene_ids]))
+                for s in scene_ids
+            }
+            snap = raw(rng.choice([None, *act_ids]), acts, scenes)
+            shuffled = scene_ids[:]
+            rng.shuffle(shuffled)
+            ctx = script((1, shuffled[: len(shuffled) // 2]), current=1)
+            result = suggest_order(snap, ctx)
+            self.assertEqual(sorted(acts), sorted(a.id for a in result.acts))
+            self.assertEqual(
+                sorted(scenes),
+                sorted(s.id for a in result.acts for s in a.scenes),
+            )
+            # and it can be written and walked back
+            rebuilt = rebuild_snapshot(snap, result.ordered())
+            self.assertEqual([(a, s) for a, s in _plain(result)], walked(rebuilt))
+
+
+def _plain(suggestion):
+    return [(a.id, [s.id for s in a.scenes]) for a in suggestion.acts]
+
+
 class TestRebuildSnapshot(unittest.TestCase):
     def test_round_trip_on_random_orders(self):
         rng = random.Random(7)
@@ -473,6 +654,182 @@ class TestCheckStructure(unittest.TestCase):
         for name, structure in cases.items():
             with self.subTest(name), self.assertRaises(OrderStructureError):
                 check_structure(self.snap, structure, current)
+
+
+class TestSuggestCleanOrder(unittest.TestCase):
+    def test_clean_when_possible(self):
+        snap = linked([(1, [S3, S1, S2])])
+        result = suggest_clean_order(snap, script((1, [S1, S2, S3]), current=1))
+        self.assertIsInstance(result, Suggestion)
+        self.assertEqual([(1, [S1, S2, S3])], _plain(result))
+
+    def test_non_transitive_revisions_have_no_clean_order(self):
+        # 1<2, 2<3 and 3<1 are each required by a different old revision; the current
+        # revision has none of them, so nothing arbitrates.
+        snap = linked([(1, [1, 2, 3])])
+        ctx = script((1, [1, 2]), (2, [2, 3]), (3, [3, 1]), (4, [9]), current=4)
+        result = suggest_clean_order(snap, ctx)
+        self.assertIsInstance(result, NoCleanOrder)
+        payload = result.to_payload()
+        self.assertIsNone(payload["suggestion"])
+        self.assertEqual("no_clean_order", payload["reason"])
+        conflict = payload["conflicts"][0]
+        self.assertEqual("other_revision", conflict["source"])
+        self.assertTrue(set(conflict["scene_ids"]) <= {1, 2, 3})
+        self.assertTrue(conflict["revision_ids"])
+        self.assertEqual(
+            {
+                "id": conflict["revision_ids"][0],
+                "revision": conflict["revision_ids"][0],
+            },
+            conflict["revisions"][0],
+        )
+
+    def test_interleaved_acts_have_no_clean_order(self):
+        # the script reaches act 1, then act 2, then act 1 again
+        snap = linked([(1, [S1, S3]), (2, [S2])])
+        result = suggest_clean_order(snap, script((1, [S1, S2, S3]), current=1))
+        self.assertIsInstance(result, NoCleanOrder)
+        pairs = {tuple(c["scene_ids"]) for c in result.conflicts}
+        self.assertTrue(pairs)
+        self.assertEqual([1, 2], sorted(result.conflicts[0]["act_ids"]))
+
+    def test_whatever_is_returned_is_clean_and_can_be_saved(self):
+        rng = random.Random(55)
+        for _ in range(300):
+            scene_ids = list(range(10, 10 + rng.randint(2, 8)))
+            act_ids = list(range(1, rng.randint(2, 4)))
+            scene_act = {s: rng.choice(act_ids) for s in scene_ids}
+            snap = rebuild_snapshot(
+                ChainSnapshot(
+                    None,
+                    {a: ActLink(None, None) for a in act_ids},
+                    {s: SceneLink(a, None) for s, a in scene_act.items()},
+                ),
+                [
+                    OrderedAct(a, [s for s in scene_ids if scene_act[s] == a])
+                    for a in act_ids
+                ],
+            )
+            revisions = []
+            for rid in range(1, rng.randint(2, 4)):
+                keep = [s for s in scene_ids if rng.random() < 0.7]
+                rng.shuffle(keep)
+                revisions.append((rid, keep))
+            ctx = script(*revisions, current=rng.choice([r[0] for r in revisions]))
+            result = suggest_clean_order(snap, ctx)
+            if isinstance(result, NoCleanOrder):
+                self.assertTrue(result.conflicts)
+                continue
+            self.assertEqual([], ctx.disagreements(flatten(result.ordered())))
+            old = to_ordered(walk_order(snap))
+            acts = {s: link.act_id for s, link in snap.scenes.items()}
+            self.assertEqual([], validate_change(old, result.ordered(), acts, ctx))
+
+
+class TestAddToOrder(unittest.TestCase):
+    ctx = script((1, [S1, S2, S3]), current=1)
+
+    def snapshot(self, in_order, extra_acts=(), extra_scenes=()):
+        """An in-order structure plus unlinked acts/scenes ``(id, ...)`` left out."""
+        acts = {a: ActLink(None, None) for a, _ in in_order}
+        scenes = {s: SceneLink(a, None) for a, ss in in_order for s in ss}
+        acts.update({a: ActLink(None, None) for a in extra_acts})
+        scenes.update({s: SceneLink(a, None) for s, a in extra_scenes})
+        built = rebuild_snapshot(
+            ChainSnapshot(None, acts, scenes),
+            [OrderedAct(a, list(ss)) for a, ss in in_order],
+        )
+        return built
+
+    def test_scene_table(self):
+        rows = [
+            (
+                "scripted scene goes before the first the script places after it",
+                [(1, [S1, S3])],
+                S2,
+                [(1, [S1, S2, S3])],
+            ),
+            (
+                "scripted scene with nothing after goes last",
+                [(1, [S1, X])],
+                S3,
+                [(1, [S1, X, S3])],
+            ),
+            (
+                "scripted scene first in the script goes first",
+                [(1, [S2, S3])],
+                S1,
+                [(1, [S1, S2, S3])],
+            ),
+            ("unscripted scene goes last", [(1, [S1, S2])], X, [(1, [S1, S2, X])]),
+        ]
+        for name, in_order, scene, expected in rows:
+            with self.subTest(name):
+                act_id = in_order[0][0]
+                snap = self.snapshot(in_order, extra_scenes=[(scene, act_id)])
+                result = add_to_order(snap, self.ctx, scene_id=scene)
+                self.assertEqual(expected, [(a.id, a.scenes) for a in result])
+
+    def test_act_brings_its_scenes_in_script_order(self):
+        snap = self.snapshot(
+            [(1, [S1]), (2, [])],
+            extra_acts=[5],
+            extra_scenes=[(S3, 5), (S2, 5)],
+        )
+        # the loose act's scenes are not linked: 5's scenes are listed by the script
+        result = add_to_order(snap, self.ctx, act_id=5)
+        self.assertEqual([1, 2, 5], [a.id for a in result])
+        self.assertEqual([S2, S3], result[2].scenes)
+
+    def test_scripted_act_goes_before_the_first_act_the_script_places_after_it(self):
+        ctx = script((1, [S1, S2, S3]), current=1)
+        snap = self.snapshot(
+            [(1, [S1]), (2, [S3])], extra_acts=[5], extra_scenes=[(S2, 5)]
+        )
+        result = add_to_order(snap, ctx, act_id=5)
+        self.assertEqual([1, 5, 2], [a.id for a in result])
+
+    def test_unscripted_act_goes_last(self):
+        snap = self.snapshot(
+            [(1, [S1]), (2, [])], extra_acts=[5], extra_scenes=[(X, 5)]
+        )
+        result = add_to_order(snap, self.ctx, act_id=5)
+        self.assertEqual([1, 2, 5], [a.id for a in result])
+        self.assertEqual([X], result[2].scenes)
+
+    def test_other_items_stay_out(self):
+        snap = self.snapshot([(1, [S1])], extra_acts=[5, 6])
+        result = add_to_order(snap, self.ctx, act_id=5)
+        self.assertEqual([1, 5], [a.id for a in result])
+
+    def test_no_clean_position(self):
+        # act 1 comes before act 2, but scene S3 (in act 1) must come after S2 (act 2)
+        ctx = script((1, [S1, S2, S3]), current=1)
+        snap = self.snapshot([(1, [S1]), (2, [S2])], extra_scenes=[(S3, 1)])
+        with self.assertRaises(NoCleanPosition):
+            add_to_order(snap, ctx, scene_id=S3)
+
+    def test_a_later_clean_position_is_used_when_the_preferred_one_is_not(self):
+        # the existing order already disagrees (S3 before S2); adding S1 anywhere is fine
+        ctx = script((1, [S1, S2, S3]), current=1)
+        snap = self.snapshot([(1, [S3, S2])], extra_scenes=[(S1, 1)])
+        result = add_to_order(snap, ctx, scene_id=S1)
+        self.assertEqual([S1, S3, S2], result[0].scenes)
+
+    def test_errors(self):
+        snap = self.snapshot([(1, [S1])], extra_acts=[5], extra_scenes=[(S2, 5)])
+        cases = [
+            ("unknown act", {"act_id": 99}),
+            ("unknown scene", {"scene_id": 99}),
+            ("act already in the order", {"act_id": 1}),
+            ("scene already in the order", {"scene_id": S1}),
+            ("scene whose act is not in the order", {"scene_id": S2}),
+            ("nothing given", {}),
+        ]
+        for name, kwargs in cases:
+            with self.subTest(name), self.assertRaises(PositionError):
+                add_to_order(snap, self.ctx, **kwargs)
 
 
 class TestMovedScenes(unittest.TestCase):

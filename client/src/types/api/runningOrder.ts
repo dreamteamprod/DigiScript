@@ -81,7 +81,8 @@ export type RunningOrderRefusal =
       violations: RunningOrderViolation[];
     }
   | { reason: 'stale'; message: string; latest: RunningOrder }
-  | { reason: 'draft'; message: string; details: Record<string, unknown> };
+  | { reason: 'draft'; message: string; details: Record<string, unknown> }
+  | { reason: 'no_clean_position'; message: string; details: Record<string, never> };
 
 /** 400 body when a PUT is malformed. */
 export interface RunningOrderMalformed {
@@ -92,4 +93,45 @@ export interface RunningOrderMalformed {
     duplicates?: Record<string, number[]>;
     missing?: Record<string, number[]>;
   };
+}
+
+export type SuggestedStatus = 'in_order' | 'moved' | 'added_script' | 'added_created';
+
+export interface SuggestedRunningOrderClean {
+  token: string;
+  acts: {
+    id: number;
+    status: SuggestedStatus;
+    page: number | null;
+    scenes: { id: number; status: SuggestedStatus; page: number | null }[];
+  }[];
+}
+
+export interface RunningOrderConflict {
+  scene_ids: [number, number];
+  act_ids: (number | null)[];
+  required_earlier: number;
+  required_later: number;
+  source: 'current' | 'other_revision';
+  revision_ids: number[];
+  revisions: { id: number; revision: number | null }[];
+  pages: Record<string, PageRange | null>;
+}
+
+/** Returned instead of a suggestion when no order avoids every disagreement. */
+export interface SuggestedRunningOrderNone {
+  token: string;
+  suggestion: null;
+  reason: 'no_clean_order';
+  conflicts: RunningOrderConflict[];
+}
+
+/** Response of `GET /api/v1/show/order/suggestion`. */
+export type SuggestedRunningOrder = SuggestedRunningOrderClean | SuggestedRunningOrderNone;
+
+/** Body of `POST /api/v1/show/order/add` (exactly one of act_id / scene_id). */
+export interface AddToRunningOrder {
+  token: string;
+  act_id?: number;
+  scene_id?: number;
 }
