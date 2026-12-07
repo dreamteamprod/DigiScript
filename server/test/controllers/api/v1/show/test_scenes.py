@@ -220,3 +220,53 @@ class TestAddSceneAtPosition(RunningOrderApiMixin, DigiScriptTestCase):
         self.assertEqual({first, second}, set(order["scenes"]))
         # the scene added through the API is the act's walked scene
         self.assertEqual([second], self.walked().detached_scene_walks[loose])
+
+
+class TestSceneScriptRules(RunningOrderApiMixin, DigiScriptTestCase):
+    """Changing a scene's act is judged by the running-order rules."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+
+    def test_moving_a_scripted_scene_to_another_act_is_refused_by_patch(self):
+        self.make_scripted_pair()
+        before = self.db_chains()
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": self.s2, "act_id": self.act2, "name": "Scene 2"},
+        )
+        self.assertEqual(409, code)
+        self.assertEqual("change_of_act", body["reason"])
+        self.assertEqual(before, self.db_chains())
+
+    def test_change_of_act_is_refused_for_a_scripted_scene_not_in_the_order(self):
+        self.make_scripted_pair()
+        with self._app.get_db().sessionmaker() as session:
+            # break the chain: scene 2 is no longer reachable
+            session.get(Scene, self.s2).previous_scene_id = None
+            session.get(Scene, self.s1).previous_scene_id = None
+            session.commit()
+        self.assertIn(self.s2, self.not_in_order()["scenes"])
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": self.s2, "act_id": self.act2, "name": "Scene 2"},
+        )
+        self.assertEqual(409, code)
+        self.assertEqual("change_of_act", body["reason"])
+
+    def test_unscripted_scene_patch_to_another_act_goes_to_the_end(self):
+        self.make_scripted_pair()
+        free = self.add_scene(self.act1, "Free")
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": free, "act_id": self.act2, "name": "Free"},
+        )
+        self.assertEqual(200, code, body)
+        self.assertEqual(
+            [(self.act1, [self.s1, self.s2]), (self.act2, [self.s3, free])],
+            self.order_of(),
+        )

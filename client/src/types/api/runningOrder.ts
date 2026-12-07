@@ -1,0 +1,95 @@
+/** Shapes of the running-order endpoints (`/api/v1/show/order`). */
+
+export interface RunningOrderAct {
+  id: number;
+  scenes: number[];
+}
+
+export interface RunningOrderDisagreement {
+  /** Scene listed first. */
+  first_scene_id: number;
+  /** Scene listed later, which the script requires earlier. */
+  second_scene_id: number;
+  source: 'current' | 'other_revision';
+  revision_ids: number[];
+}
+
+export interface RunningOrder {
+  acts: RunningOrderAct[];
+  not_in_order: { acts: number[]; scenes: number[] };
+  token: string;
+  disagreements: RunningOrderDisagreement[];
+}
+
+export interface RemovedCrewAssignment {
+  id: number;
+  assignment_type: 'set' | 'strike';
+  item_type: 'prop' | 'scenery';
+  item_id: number;
+  item_name: string | null;
+  scene_id: number;
+  scene_name: string | null;
+  act_id: number | null;
+  act_name: string | null;
+  /** Why it was removed: it sat on a moved scene, stopped being a block boundary, or sat on the boundary of a block a moved/deleted scene left or joined. */
+  reason: 'scene_moved' | 'not_on_boundary' | 'block_changed';
+  crew_id: number;
+  crew_name: string | null;
+}
+
+/** Body of `PUT /api/v1/show/order`. */
+export interface RunningOrderUpdate {
+  token: string;
+  acts: RunningOrderAct[];
+}
+
+/** Response of a successful `PUT /api/v1/show/order`. */
+export interface RunningOrderUpdated extends RunningOrder {
+  message: string;
+  removed_crew_assignments: RemovedCrewAssignment[];
+}
+
+export interface PageRange {
+  revision_id: number;
+  first: number;
+  last: number;
+}
+
+export type RunningOrderRefusalReason = 'script_order' | 'change_of_act' | 'other_revision';
+
+export interface RunningOrderViolation {
+  kind: RunningOrderRefusalReason;
+  scene_ids: number[];
+  /** `script_order` / `other_revision`: the scene the script needs first. */
+  required_earlier?: number;
+  /** `script_order` / `other_revision`: the scene the script needs second. */
+  required_later?: number;
+  /** `change_of_act` only. */
+  from_act_id?: number;
+  to_act_id?: number;
+  revision_ids?: number[];
+  revisions?: { id: number; revision: number | null }[];
+  pages: Record<string, PageRange | null>;
+}
+
+/** 409 body when a PUT / POST / PATCH / DELETE is refused. */
+export type RunningOrderRefusal =
+  | {
+      reason: RunningOrderRefusalReason;
+      message: string;
+      details: RunningOrderViolation;
+      violations: RunningOrderViolation[];
+    }
+  | { reason: 'stale'; message: string; latest: RunningOrder }
+  | { reason: 'draft'; message: string; details: Record<string, unknown> };
+
+/** 400 body when a PUT is malformed. */
+export interface RunningOrderMalformed {
+  reason: 'malformed';
+  message: string;
+  details: {
+    unknown?: Record<string, number[]>;
+    duplicates?: Record<string, number[]>;
+    missing?: Record<string, number[]>;
+  };
+}

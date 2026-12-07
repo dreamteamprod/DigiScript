@@ -278,3 +278,11 @@ class TestActRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
                 code, _ = self.api("POST", path, {**body, **position})
                 self.assertEqual(400, code)
                 self.assertEqual(before, self.db_chains())
+
+    def test_response_carries_the_new_token_and_id(self):
+        code, body = self.api(
+            "POST", "/api/v1/show/act", {"name": "n", "interval_after": False}
+        )
+        self.assertEqual(200, code)
+        self.assertEqual(self.get_order()["token"], body["token"])
+        self.assertEqual([], body["removed_crew_assignments"])

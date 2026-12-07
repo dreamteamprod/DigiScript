@@ -9,20 +9,34 @@ reader and writer goes through this module, which
 * walks the chains robustly (loops, forks, a first act in the middle of a chain and
   links to scenes in other acts never hang or break; every act and scene is listed
   exactly once, either "in the order" or "not in the order"),
+* knows what the script requires (the order in which every script revision first
+  reaches each scene) and judges proposed changes against it, and
 * rewrites the chains from an ordered structure, so the pointers are only ever written
-  from a complete, consistent order, and
-* inserts, removes and moves items within that ordered structure.
+  from a complete, consistent order.
 
-This module is deliberately pure: it works on plain data (:class:`ChainSnapshot`) and
-imports neither Tornado nor SQLAlchemy models. The database side lives in
-:mod:`services.running_order_service`.
+This module is deliberately pure: it works on plain data (:class:`ChainSnapshot`,
+:class:`ScriptContext`) and imports neither Tornado nor SQLAlchemy models. The database
+side lives in :mod:`services.running_order_service`.
+
+Terminology (from the design hand-off, section 2.4):
+
+* A scene is **in the script** if any revision has a line in it.
+* A revision's **script order** is the order in which its linked line list first reaches
+  each scene.
+* For two scenes in the script, the **required order** is the one every revision
+  containing both agrees on. If revisions conflict, the current revision decides; if the
+  current revision does not contain both, there is no requirement for that pair.
+* A **disagreement** is a pair listed in the running order the opposite way round from
+  its required order. Acts are judged by the flattened order of their scenes.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 
 # =============================================================================
@@ -92,6 +106,16 @@ class RunningOrder:
         """Return every in-order scene id, in running order."""
         return [scene_id for act in self.acts for scene_id in act.scenes]
 
+    def to_payload(self) -> Dict[str, Any]:
+        """Return the ``acts`` / ``not_in_order`` part of the API payload."""
+        return {
+            "acts": [act.to_dict() for act in self.acts],
+            "not_in_order": {
+                "acts": list(self.not_in_order_acts),
+                "scenes": list(self.not_in_order_scenes),
+            },
+        }
+
 
 class OrderStructureError(ValueError):
     """
@@ -133,6 +157,28 @@ def snapshot_from_show(show: Any) -> ChainSnapshot:
     for scene in show.scene_list:
         scenes[scene.id] = SceneLink(scene.act_id, scene.previous_scene_id)
     return ChainSnapshot(show.first_act_id, acts, scenes)
+
+
+def order_token(snapshot: ChainSnapshot) -> str:
+    """
+    Return a stable token identifying the persisted order.
+
+    The token covers every chain pointer (first act, each act's previous act and first
+    scene, each scene's act and previous scene) and nothing else, so renaming an item
+    does not change it but any reorder, add or delete does.
+
+    :param snapshot: the persisted chains
+    :returns: a 16 character hex digest
+    """
+    payload = {
+        "first": snapshot.first_act_id,
+        "acts": sorted([i, *link] for i, link in snapshot.acts.items()),
+        "scenes": sorted([i, *link] for i, link in snapshot.scenes.items()),
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return digest[:16]
 
 
 # =============================================================================
@@ -227,8 +273,337 @@ def walk_order(snapshot: ChainSnapshot) -> RunningOrder:
 
 
 # =============================================================================
-# Chain rewriting
+# Script knowledge
 # =============================================================================
+
+
+@dataclass(frozen=True)
+class RevisionScript:
+    """
+    What one script revision says about scenes.
+
+    :param id: revision id
+    :param number: the revision number shown to users
+    :param scene_order: scene ids in the order the revision's linked line list first
+        reaches them
+    :param pages: scene id to ``(first page, last page)`` over the scene's lines
+    """
+
+    id: int
+    number: Optional[int]
+    scene_order: Tuple[int, ...]
+    pages: Mapping[int, Tuple[int, int]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """
+    The script requires *earlier* to come before *later*.
+
+    :param source: ``"current"`` when the current revision contains both scenes (so it
+        decides), ``"other_revision"`` when it does not and the other revisions that
+        contain both agree
+    :param revision_ids: the revisions the requirement comes from
+    """
+
+    earlier: int
+    later: int
+    source: str
+    revision_ids: Tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Disagreement:
+    """A pair listed *first* then *second* that the script requires the other way."""
+
+    first: int
+    second: int
+    source: str
+    revision_ids: Tuple[int, ...]
+
+    @property
+    def key(self) -> Tuple[int, int]:
+        return (self.first, self.second)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "first_scene_id": self.first,
+            "second_scene_id": self.second,
+            "source": self.source,
+            "revision_ids": list(self.revision_ids),
+        }
+
+
+class ScriptContext:
+    """
+    The script's knowledge of scene order across every revision.
+
+    :param revisions: one :class:`RevisionScript` per revision
+    :param current_revision_id: the id of the current revision, if any
+    """
+
+    def __init__(
+        self,
+        revisions: Iterable[RevisionScript],
+        current_revision_id: Optional[int] = None,
+    ):
+        self.revisions: List[RevisionScript] = list(revisions)
+        self.current_revision_id = current_revision_id
+        self._ranks: Dict[int, Dict[int, int]] = {
+            rev.id: {scene: i for i, scene in enumerate(rev.scene_order)}
+            for rev in self.revisions
+        }
+        self._by_id = {rev.id: rev for rev in self.revisions}
+        self.scenes_in_script: Set[int] = {
+            scene for rev in self.revisions for scene in rev.scene_order
+        }
+        # Scenes that have lines but that the linked list never reaches still count as
+        # "in the script"; they just have no position.
+        for rev in self.revisions:
+            self.scenes_in_script.update(rev.pages)
+
+    @classmethod
+    def empty(cls) -> "ScriptContext":
+        """Return a context for a show with no script lines."""
+        return cls([], None)
+
+    def requirement(self, a: int, b: int) -> Optional[Requirement]:
+        """
+        Return what the script requires of the pair *a*, *b*, if anything.
+
+        :param a: a scene id
+        :param b: a different scene id
+        :returns: the requirement, or ``None`` if the script requires no order
+        """
+        verdicts: Dict[int, bool] = {}
+        for rev in self.revisions:
+            ranks = self._ranks[rev.id]
+            if a in ranks and b in ranks:
+                verdicts[rev.id] = ranks[a] < ranks[b]
+        if not verdicts:
+            return None
+
+        if self.current_revision_id in verdicts:
+            a_first = verdicts[self.current_revision_id]
+            source = "current"
+            revision_ids: Tuple[int, ...] = (self.current_revision_id,)
+        else:
+            values = set(verdicts.values())
+            if len(values) > 1:
+                return None
+            a_first = values.pop()
+            source = "other_revision"
+            revision_ids = tuple(sorted(verdicts))
+        earlier, later = (a, b) if a_first else (b, a)
+        return Requirement(earlier, later, source, revision_ids)
+
+    def disagreements(self, flat_scenes: List[int]) -> List[Disagreement]:
+        """
+        Return every pair in *flat_scenes* that is listed against the script.
+
+        :param flat_scenes: scene ids in running order
+        :returns: the disagreements, in running order
+        """
+        scripted = [s for s in flat_scenes if s in self.scenes_in_script]
+        found: List[Disagreement] = []
+        for i, first in enumerate(scripted):
+            for second in scripted[i + 1 :]:
+                req = self.requirement(first, second)
+                if req and req.earlier == second:
+                    found.append(
+                        Disagreement(first, second, req.source, req.revision_ids)
+                    )
+        return found
+
+    def pages_for(
+        self, scene_id: int, preferred: Iterable[int] = ()
+    ) -> Optional[Dict[str, int]]:
+        """
+        Return the page range of a scene, preferring the given revisions.
+
+        :param scene_id: the scene
+        :param preferred: revision ids to try first (the current revision is always
+            tried before the others)
+        :returns: ``{"revision_id", "first", "last"}`` or ``None``
+        """
+        candidates = list(preferred)
+        if self.current_revision_id is not None:
+            candidates.append(self.current_revision_id)
+        candidates.extend(rev.id for rev in self.revisions)
+        for rev_id in candidates:
+            rev = self._by_id.get(rev_id)
+            if rev and scene_id in rev.pages:
+                first, last = rev.pages[scene_id]
+                return {"revision_id": rev.id, "first": first, "last": last}
+        return None
+
+    def revisions_with_scene(self, scene_id: int) -> List[int]:
+        """Return the ids of the revisions that have lines in *scene_id*."""
+        return [rev.id for rev in self.revisions if scene_id in rev.pages]
+
+    def revision_numbers(self, revision_ids: Iterable[int]) -> List[Dict[str, Any]]:
+        """Return ``{"id", "revision"}`` for each revision id."""
+        return [
+            {"id": rid, "revision": self._by_id[rid].number}
+            for rid in revision_ids
+            if rid in self._by_id
+        ]
+
+
+# =============================================================================
+# Validation (rules 1-5)
+# =============================================================================
+
+KIND_SCRIPT_ORDER = "script_order"
+KIND_CHANGE_OF_ACT = "change_of_act"
+KIND_OTHER_REVISION = "other_revision"
+
+
+@dataclass
+class Violation:
+    """
+    A reason a proposed change is refused.
+
+    :param kind: ``script_order``, ``change_of_act`` or ``other_revision``
+    :param scene_ids: the scenes involved
+    :param details: kind specific details, JSON serialisable
+    """
+
+    kind: str
+    scene_ids: List[int]
+    details: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"kind": self.kind, "scene_ids": list(self.scene_ids), **self.details}
+
+
+def flatten(order: Iterable[OrderedAct]) -> List[int]:
+    """Return the scene ids of an ordered structure, in order."""
+    return [scene_id for act in order for scene_id in act.scenes]
+
+
+def validate_change(
+    old: List[OrderedAct],
+    new: List[OrderedAct],
+    old_scene_acts: Mapping[int, Optional[int]],
+    context: ScriptContext,
+    reassigned_acts: Optional[Mapping[int, int]] = None,
+) -> List[Violation]:
+    """
+    Judge a change of order against the rules of hand-off section 2.4.
+
+    1. A change is refused if it creates a disagreement that was not there before.
+    2. A scene in the script cannot change act.
+    3. Scenes not in the script, and acts whose scenes are all outside it, move freely.
+    4. An interval belongs to its act and moves with it (nothing to check: the
+       interval is a property of the act).
+    5. Moves that reduce disagreement and add none are allowed.
+
+    :param old: the current in-order structure
+    :param new: the proposed in-order structure
+    :param old_scene_acts: each scene's persisted act id (including scenes not in the
+        order)
+    :param context: the script knowledge
+    :param reassigned_acts: scenes that change act without being listed in *new*
+        (scene id to its new act id)
+    :returns: the violations; empty means the change is allowed
+    """
+    violations: List[Violation] = []
+
+    new_acts: Dict[int, int] = {s: a.id for a in new for s in a.scenes}
+    new_acts.update(reassigned_acts or {})
+    for scene_id, to_act in new_acts.items():
+        old_act = old_scene_acts.get(scene_id)
+        if (
+            old_act is not None
+            and old_act != to_act
+            and scene_id in context.scenes_in_script
+        ):
+            violations.append(
+                Violation(
+                    KIND_CHANGE_OF_ACT,
+                    [scene_id],
+                    {
+                        "from_act_id": old_act,
+                        "to_act_id": to_act,
+                        "pages": {str(scene_id): context.pages_for(scene_id)},
+                        "revision_ids": context.revisions_with_scene(scene_id),
+                    },
+                )
+            )
+
+    existing = {d.key for d in context.disagreements(flatten(old))}
+    for dis in context.disagreements(flatten(new)):
+        if dis.key in existing:
+            continue
+        kind = KIND_SCRIPT_ORDER if dis.source == "current" else KIND_OTHER_REVISION
+        violations.append(
+            Violation(
+                kind,
+                [dis.first, dis.second],
+                {
+                    "required_earlier": dis.second,
+                    "required_later": dis.first,
+                    "revision_ids": list(dis.revision_ids),
+                    "revisions": context.revision_numbers(dis.revision_ids),
+                    "pages": {
+                        str(s): context.pages_for(s, dis.revision_ids)
+                        for s in (dis.first, dis.second)
+                    },
+                },
+            )
+        )
+    return violations
+
+
+# =============================================================================
+# Structure checks and chain rewriting
+# =============================================================================
+
+
+def check_structure(
+    snapshot: ChainSnapshot, ordered: List[OrderedAct], current: RunningOrder
+) -> None:
+    """
+    Check that a proposed order is a legal arrangement of the show's items.
+
+    Every act and scene must exist and be listed at most once, and every item that is
+    currently in the order must be listed (items that are not in the order may be left
+    out, and then stay out).
+
+    :param snapshot: the persisted chains
+    :param ordered: the proposed structure
+    :param current: the current walk of *snapshot*
+    :raises OrderStructureError: if the structure is not acceptable
+    """
+    act_ids = [a.id for a in ordered]
+    scene_ids = [s for a in ordered for s in a.scenes]
+    unknown = {
+        "acts": sorted({a for a in act_ids if a not in snapshot.acts}),
+        "scenes": sorted({s for s in scene_ids if s not in snapshot.scenes}),
+    }
+    duplicates = {
+        "acts": sorted({a for a in act_ids if act_ids.count(a) > 1}),
+        "scenes": sorted({s for s in scene_ids if scene_ids.count(s) > 1}),
+    }
+    missing = {
+        "acts": sorted({a.id for a in current.acts} - set(act_ids)),
+        "scenes": sorted(set(current.flat_scenes()) - set(scene_ids)),
+    }
+    if any(unknown.values()):
+        raise OrderStructureError(
+            "The order refers to acts or scenes that do not exist", {"unknown": unknown}
+        )
+    if any(duplicates.values()):
+        raise OrderStructureError(
+            "The order lists an act or scene more than once",
+            {"duplicates": duplicates},
+        )
+    if any(missing.values()):
+        raise OrderStructureError(
+            "The order leaves out acts or scenes that are in the running order",
+            {"missing": missing},
+        )
 
 
 def rebuild_snapshot(
@@ -431,6 +806,56 @@ def remove_items(
         for a in ordered
         if a.id not in gone_acts
     ]
+
+
+def _always_in_longest_increasing(values: List[int]) -> Set[int]:
+    """Return the indices that belong to *every* longest increasing subsequence."""
+    count = len(values)
+    ending = [1] * count
+    starting = [1] * count
+    for i in range(count):
+        for j in range(i):
+            if values[j] < values[i]:
+                ending[i] = max(ending[i], ending[j] + 1)
+    for i in range(count - 1, -1, -1):
+        for j in range(i + 1, count):
+            if values[j] > values[i]:
+                starting[i] = max(starting[i], starting[j] + 1)
+    best = max(ending, default=0)
+    on_some = [i for i in range(count) if ending[i] + starting[i] - 1 == best]
+    return {i for i in on_some if sum(ending[j] == ending[i] for j in on_some) == 1}
+
+
+def moved_scenes(old: List[OrderedAct], new: List[OrderedAct]) -> Set[int]:
+    """
+    Return the scenes a change of order moved.
+
+    A scene that changes act has moved. Within an act, scenes that keep their act are
+    compared by their old order: the scenes that sit in every longest run of unchanged
+    relative order stayed put, the others moved. So dragging one scene moves just that
+    scene, swapping two neighbours moves both, and moving a whole act (or inserting or
+    removing a scene elsewhere) moves none of the scenes that stay beside their
+    neighbours. Scenes that are new, or no longer listed, are not reported.
+
+    :param old: the in-order structure before the change
+    :param new: the in-order structure after the change
+    :returns: the ids of the scenes that moved
+    """
+    old_act = {s: a.id for a in old for s in a.scenes}
+    old_index = {s: i for a in old for i, s in enumerate(a.scenes)}
+    moved: Set[int] = set()
+    for act in new:
+        stayers = []
+        for scene_id in act.scenes:
+            if scene_id not in old_act:
+                continue
+            if old_act[scene_id] != act.id:
+                moved.add(scene_id)
+            else:
+                stayers.append(scene_id)
+        stable = _always_in_longest_increasing([old_index[s] for s in stayers])
+        moved.update(s for i, s in enumerate(stayers) if i not in stable)
+    return moved
 
 
 def move_scene_to_act(

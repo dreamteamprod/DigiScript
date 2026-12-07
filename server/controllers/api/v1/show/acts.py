@@ -13,10 +13,14 @@ from controllers.api.constants import (
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
+from controllers.api.v1.show.order import respond_refused
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
 from services.running_order_service import (
+    ChangeRefused,
+    DraftBlocked,
+    apply_validated_change,
     commit_order,
     load_snapshot,
     notify_order_changed,
@@ -25,6 +29,7 @@ from services.running_order_service import (
 from utils.show.running_order import (
     PositionError,
     insert_act,
+    order_token,
     remove_items,
     to_ordered,
     walk_order,
@@ -108,14 +113,22 @@ class ActController(BaseAPIController):
                     await self.finish({"message": str(error)})
                     return
 
-                commit_order(session, show, snapshot, ordered)
+                removed = commit_order(session, show, snapshot, ordered)
                 new_id = new_act.id
                 session.commit()
+                token = order_token(load_snapshot(session, show))
 
                 self.set_status(200)
-                await self.finish({"id": new_id, "message": "Successfully added act"})
+                await self.finish(
+                    {
+                        "id": new_id,
+                        "message": "Successfully added act",
+                        "token": token,
+                        "removed_crew_assignments": removed,
+                    }
+                )
 
-                await notify_order_changed(self.application)
+                await notify_order_changed(self.application, removed)
             else:
                 self.set_status(404)
                 await self.finish({"message": ERROR_SHOW_NOT_FOUND})
@@ -154,8 +167,8 @@ class ActController(BaseAPIController):
                         return
                     entry.interval_after = interval_after
 
-                    # ``previous_act_id`` is ignored: an act's position is not
-                    # changed by editing it.
+                    # ``previous_act_id`` is ignored: position is changed with
+                    # ``PUT /api/v1/show/order``.
 
                     session.commit()
 
@@ -163,6 +176,9 @@ class ActController(BaseAPIController):
                     await self.finish({"message": "Successfully updated act"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                    await self.application.ws_send_to_all(
+                        "NOOP", "GET_RUNNING_ORDER", {}
+                    )
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_ACT_NOT_FOUND})
@@ -203,17 +219,30 @@ class ActController(BaseAPIController):
                     ordered = remove_items(
                         to_ordered(walk_order(snapshot)), act_ids=[act_id]
                     )
-                    commit_order(
-                        session, show, snapshot, ordered, removed_acts=[act_id]
-                    )
+                    try:
+                        removed = apply_validated_change(
+                            session,
+                            show,
+                            snapshot,
+                            ordered,
+                            removed_acts=[act_id],
+                        )
+                    except (ChangeRefused, DraftBlocked) as error:
+                        await respond_refused(self, error)
+                        return
 
                     session.delete(session.get(Act, act_id))
                     session.commit()
 
                     self.set_status(200)
-                    await self.finish({"message": "Successfully deleted act"})
+                    await self.finish(
+                        {
+                            "message": "Successfully deleted act",
+                            "removed_crew_assignments": removed,
+                        }
+                    )
 
-                    await notify_order_changed(self.application)
+                    await notify_order_changed(self.application, removed)
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_ACT_NOT_FOUND})
@@ -286,13 +315,22 @@ class FirstSceneController(BaseAPIController):
                 target.scenes.remove(scene_id)
                 target.scenes.insert(0, scene_id)
 
-                commit_order(session, show, snapshot, ordered)
+                try:
+                    removed = apply_validated_change(session, show, snapshot, ordered)
+                except (ChangeRefused, DraftBlocked) as error:
+                    await respond_refused(self, error)
+                    return
                 session.commit()
 
                 self.set_status(200)
-                await self.finish({"message": "Successfully set first scene"})
+                await self.finish(
+                    {
+                        "message": "Successfully set first scene",
+                        "removed_crew_assignments": removed,
+                    }
+                )
 
-                await notify_order_changed(self.application)
+                await notify_order_changed(self.application, removed)
 
             else:
                 self.set_status(404)

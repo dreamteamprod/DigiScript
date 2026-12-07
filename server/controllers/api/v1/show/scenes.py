@@ -12,10 +12,14 @@ from controllers.api.constants import (
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
+from controllers.api.v1.show.order import respond_refused
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
 from services.running_order_service import (
+    ChangeRefused,
+    DraftBlocked,
+    apply_validated_change,
     commit_order,
     load_snapshot,
     notify_order_changed,
@@ -25,6 +29,7 @@ from utils.show.running_order import (
     PositionError,
     insert_scene,
     move_scene_to_act,
+    order_token,
     remove_items,
     to_ordered,
     walk_order,
@@ -117,16 +122,24 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": str(error)})
                     return
 
-                commit_order(
+                removed = commit_order(
                     session, show, snapshot, ordered, append_to_detached=detached
                 )
                 new_id = new_scene.id
                 session.commit()
+                token = order_token(load_snapshot(session, show))
 
                 self.set_status(200)
-                await self.finish({"id": new_id, "message": "Successfully added scene"})
+                await self.finish(
+                    {
+                        "id": new_id,
+                        "message": "Successfully added scene",
+                        "token": token,
+                        "removed_crew_assignments": removed,
+                    }
+                )
 
-                await notify_order_changed(self.application)
+                await notify_order_changed(self.application, removed)
 
             else:
                 self.set_status(404)
@@ -164,17 +177,30 @@ class SceneController(BaseAPIController):
                     ordered = remove_items(
                         to_ordered(walk_order(snapshot)), scene_ids=[scene_id]
                     )
-                    commit_order(
-                        session, show, snapshot, ordered, removed_scenes=[scene_id]
-                    )
+                    try:
+                        removed = apply_validated_change(
+                            session,
+                            show,
+                            snapshot,
+                            ordered,
+                            removed_scenes=[scene_id],
+                        )
+                    except (ChangeRefused, DraftBlocked) as error:
+                        await respond_refused(self, error)
+                        return
 
                     session.delete(session.get(Scene, scene_id))
                     session.commit()
 
                     self.set_status(200)
-                    await self.finish({"message": "Successfully deleted scene"})
+                    await self.finish(
+                        {
+                            "message": "Successfully deleted scene",
+                            "removed_crew_assignments": removed,
+                        }
+                    )
 
-                    await notify_order_changed(self.application)
+                    await notify_order_changed(self.application, removed)
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})
@@ -214,8 +240,9 @@ class SceneController(BaseAPIController):
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
 
-                    # ``previous_scene_id`` is ignored: a scene's position is not
-                    # changed by editing it.
+                    # ``previous_scene_id`` is ignored: position is changed with
+                    # ``PUT /api/v1/show/order``.
+                    removed = []
                     if act_id != entry.act_id:
                         target_act = session.get(Act, act_id)
                         if not target_act or target_act.show_id != show.id:
@@ -224,7 +251,7 @@ class SceneController(BaseAPIController):
                             return
 
                         # A change of act is a reorder: the scene goes to the end of the
-                        # new act, and both acts' chains are rewritten together.
+                        # new act, judged by the same rules as any other change.
                         snapshot = load_snapshot(session, show)
                         current = walk_order(snapshot)
                         in_order = scene_id in current.flat_scenes()
@@ -242,7 +269,7 @@ class SceneController(BaseAPIController):
                                 ordered = remove_items(
                                     to_ordered(current), scene_ids=[scene_id]
                                 )
-                            commit_order(
+                            removed = apply_validated_change(
                                 session,
                                 show,
                                 snapshot,
@@ -256,6 +283,9 @@ class SceneController(BaseAPIController):
                                     else None
                                 ),
                             )
+                        except (ChangeRefused, DraftBlocked) as error:
+                            await respond_refused(self, error)
+                            return
                         except PositionError as error:
                             self.set_status(400)
                             await self.finish({"message": str(error)})
@@ -266,9 +296,14 @@ class SceneController(BaseAPIController):
                     session.commit()
 
                     self.set_status(200)
-                    await self.finish({"message": "Successfully updated scene"})
+                    await self.finish(
+                        {
+                            "message": "Successfully updated scene",
+                            "removed_crew_assignments": removed,
+                        }
+                    )
 
-                    await notify_order_changed(self.application)
+                    await notify_order_changed(self.application, removed)
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})

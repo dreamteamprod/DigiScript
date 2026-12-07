@@ -22,6 +22,7 @@ from utils.show.block_computation import (
     compute_blocks_for_scenery,
     delete_orphaned_assignments_for_prop,
     delete_orphaned_assignments_for_scenery,
+    find_affected_crew_assignments,
     find_orphaned_assignments_for_prop,
     find_orphaned_assignments_for_scenery,
     get_ordered_scenes_by_act,
@@ -29,6 +30,7 @@ from utils.show.block_computation import (
     is_valid_set_boundary,
     is_valid_strike_boundary,
 )
+from utils.show.running_order import OrderedAct
 
 
 class TestGetOrderedScenesByAct(DigiScriptTestCase):
@@ -698,3 +700,190 @@ class TestRobustWalking(DigiScriptTestCase):
 
             show = session.get(Show, show_id)
             self.assertEqual(1, len(get_ordered_scenes_by_act(show)))
+
+
+class TestFindAffectedCrewAssignments(DigiScriptTestCase):
+    """Crew assignments a change of order invalidates (user decision on 2.8).
+
+    Scenes 1-3 and 5-6 are allocated to one prop in two blocks, separated by the
+    unallocated scene 4. SET is on the first scene of each block, STRIKE on the last.
+    """
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            self.show_id = create_show(session)
+            self.act_id, scenes = create_act_with_scenes(
+                session, self.show_id, "Act 1", 6, link_to_show=True
+            )
+            self.s = dict(enumerate(scenes, start=1))
+            self.act2_id, (self.t1, self.t2) = create_act_with_scenes(
+                session, self.show_id, "Act 2", 2
+            )
+            _, self.prop_id = create_prop(session, self.show_id)
+            _, self.scenery_id = create_scenery(session, self.show_id)
+            self.crew_id = create_crew(session, self.show_id)
+            for n in (1, 2, 3, 5, 6):
+                session.add(PropsAllocation(props_id=self.prop_id, scene_id=self.s[n]))
+            for n, kind in ((1, "set"), (3, "strike"), (5, "set"), (6, "strike")):
+                session.add(
+                    CrewAssignment(
+                        crew_id=self.crew_id,
+                        scene_id=self.s[n],
+                        assignment_type=kind,
+                        prop_id=self.prop_id,
+                    )
+                )
+            session.commit()
+
+    def _affected(self, act1_scenes, act2_scenes=None, ignore=()):
+        """Return ``{(type, scene number, reason)}`` for a proposed order."""
+        numbers = {v: k for k, v in self.s.items()}
+        new = [OrderedAct(self.act_id, [self.s[n] for n in act1_scenes])]
+        new.append(OrderedAct(self.act2_id, list(act2_scenes or [self.t1, self.t2])))
+        old = [
+            OrderedAct(self.act_id, [self.s[n] for n in range(1, 7)]),
+            OrderedAct(self.act2_id, [self.t1, self.t2]),
+        ]
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            found = find_affected_crew_assignments(
+                session, show, old, new, [self.s[n] for n in ignore]
+            )
+            return {
+                (a.assignment_type, numbers[a.scene_id], reason) for a, reason in found
+            }
+
+    def test_table(self):
+        rows = [
+            ("unchanged", [1, 2, 3, 4, 5, 6], set()),
+            (
+                "scene moved within a block",
+                [1, 3, 2, 4, 5, 6],
+                {("set", 1, "block_changed"), ("strike", 3, "scene_moved")},
+            ),
+            (
+                "scene moved to the front of its block",
+                [2, 1, 3, 4, 5, 6],
+                {("set", 1, "scene_moved"), ("strike", 3, "block_changed")},
+            ),
+            (
+                "scene moved out of a block into another",
+                [1, 2, 4, 5, 6, 3],
+                {
+                    ("set", 1, "block_changed"),
+                    ("strike", 3, "scene_moved"),
+                    ("set", 5, "block_changed"),
+                    ("strike", 6, "not_on_boundary"),
+                },
+            ),
+            (
+                "scenes of another act reordered: unrelated assignments survive",
+                "act2_swapped",
+                set(),
+            ),
+            (
+                "unallocated separator moved away merges blocks",
+                [1, 2, 3, 5, 6, 4],
+                {("strike", 3, "not_on_boundary"), ("set", 5, "not_on_boundary")},
+            ),
+            (
+                "scene added: nothing strands",
+                "added",
+                set(),
+            ),
+        ]
+        for name, order, expected in rows:
+            with self.subTest(name):
+                if order == "act2_swapped":
+                    self.assertEqual(
+                        expected,
+                        self._affected([1, 2, 3, 4, 5, 6], [self.t2, self.t1]),
+                    )
+                elif order == "added":
+                    # a new scene listed between two others
+                    with self._app.get_db().sessionmaker() as session:
+                        extra = create_act_with_scenes(session, self.show_id, "X", 1)[
+                            1
+                        ][0]
+                        session.commit()
+                    self.s[99] = extra
+                    self.assertEqual(expected, self._affected([1, 2, 99, 3, 4, 5, 6]))
+                else:
+                    self.assertEqual(expected, self._affected(order))
+
+    def test_moving_a_scene_to_another_act(self):
+        self.assertEqual(
+            {("set", 1, "block_changed"), ("strike", 3, "block_changed")},
+            self._affected([1, 3, 4, 5, 6], [self.t1, self.s[2]]),
+        )
+
+    def test_moving_a_whole_act_changes_no_block(self):
+        numbers = {v: k for k, v in self.s.items()}
+        old = [
+            OrderedAct(self.act_id, [self.s[n] for n in range(1, 7)]),
+            OrderedAct(self.act2_id, [self.t1, self.t2]),
+        ]
+        new = [old[1], old[0]]
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            found = find_affected_crew_assignments(session, show, old, new)
+        self.assertEqual([], [(numbers[a.scene_id], r) for a, r in found])
+
+    def test_deleting_an_allocated_scene_clears_the_block_it_leaves(self):
+        self.assertEqual(
+            {("set", 1, "block_changed"), ("strike", 3, "block_changed")},
+            self._affected([1, 3, 4, 5, 6], ignore=[2]),
+        )
+
+    def test_deleting_the_scene_an_assignment_sits_on_does_not_report_it(self):
+        # set@1 goes with scene 1; strike@3 is on the boundary of the block it leaves
+        self.assertEqual(
+            {("strike", 3, "block_changed")},
+            self._affected([2, 3, 4, 5, 6], ignore=[1]),
+        )
+
+    def test_deleting_an_unallocated_separator_merges_blocks(self):
+        self.assertEqual(
+            {("strike", 3, "not_on_boundary"), ("set", 5, "not_on_boundary")},
+            self._affected([1, 2, 3, 5, 6], ignore=[4]),
+        )
+
+    def test_assignments_for_other_items_survive(self):
+        with self._app.get_db().sessionmaker() as session:
+            for n in (2, 3):
+                session.add(
+                    SceneryAllocation(scenery_id=self.scenery_id, scene_id=self.s[n])
+                )
+            session.add(
+                CrewAssignment(
+                    crew_id=self.crew_id,
+                    scene_id=self.s[3],
+                    assignment_type="strike",
+                    scenery_id=self.scenery_id,
+                )
+            )
+            session.commit()
+        # scene 5 moving only disturbs the prop's blocks, not the scenery block 2-3
+        affected = self._affected([1, 2, 3, 4, 6, 5])
+        self.assertNotIn(("strike", 3, "block_changed"), affected)
+        self.assertEqual(
+            {("set", 5, "scene_moved"), ("strike", 6, "scene_moved")}, affected
+        )
+
+    def test_scenery_assignments_are_checked_too(self):
+        with self._app.get_db().sessionmaker() as session:
+            for n in (1, 2):
+                session.add(
+                    SceneryAllocation(scenery_id=self.scenery_id, scene_id=self.s[n])
+                )
+            session.add(
+                CrewAssignment(
+                    crew_id=self.crew_id,
+                    scene_id=self.s[2],
+                    assignment_type="strike",
+                    scenery_id=self.scenery_id,
+                )
+            )
+            session.commit()
+        self.assertIn(("strike", 2, "scene_moved"), self._affected([2, 1, 3, 4, 5, 6]))

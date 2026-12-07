@@ -4,18 +4,27 @@ import random
 import unittest
 
 from utils.show.running_order import (
+    KIND_CHANGE_OF_ACT,
+    KIND_OTHER_REVISION,
+    KIND_SCRIPT_ORDER,
     ActLink,
     ChainSnapshot,
     OrderedAct,
     OrderStructureError,
     PositionError,
+    RevisionScript,
     SceneLink,
+    ScriptContext,
+    check_structure,
     insert_act,
     insert_scene,
     move_scene_to_act,
+    moved_scenes,
+    order_token,
     rebuild_snapshot,
     remove_items,
     to_ordered,
+    validate_change,
     walk_order,
 )
 
@@ -44,6 +53,20 @@ def ordered(order):
 
 def walked(snapshot):
     return [(a.id, a.scenes) for a in walk_order(snapshot).acts]
+
+
+def script(*revisions, current=None):
+    """Build a ScriptContext from ``(id, [scene ids])`` revisions."""
+    revs = [
+        RevisionScript(
+            rid,
+            rid,
+            tuple(scene_ids),
+            {s: (i + 1, i + 1) for i, s in enumerate(scene_ids)},
+        )
+        for rid, scene_ids in revisions
+    ]
+    return ScriptContext(revs, current if current is not None else revisions[-1][0])
 
 
 class TestWalkOrder(unittest.TestCase):
@@ -156,7 +179,165 @@ class TestWalkOrder(unittest.TestCase):
             self.assertEqual(sorted(scenes), sorted(listed_scenes))
 
 
+class TestOrderToken(unittest.TestCase):
+    def test_stable_and_sensitive_to_order(self):
+        a = linked([(1, [10, 11]), (2, [12])])
+        b = linked([(1, [10, 11]), (2, [12])])
+        c = linked([(1, [11, 10]), (2, [12])])
+        d = linked([(2, [12]), (1, [10, 11])])
+        self.assertEqual(order_token(a), order_token(b))
+        self.assertNotEqual(order_token(a), order_token(c))
+        self.assertNotEqual(order_token(a), order_token(d))
+
+
+class TestScriptContext(unittest.TestCase):
+    def test_all_revisions_agree(self):
+        ctx = script((1, [1, 2]), (2, [1, 2]), current=2)
+        req = ctx.requirement(2, 1)
+        self.assertEqual((1, 2, "current"), (req.earlier, req.later, req.source))
+
+    def test_conflict_current_decides(self):
+        ctx = script((1, [2, 1]), (2, [1, 2]), current=2)
+        req = ctx.requirement(1, 2)
+        self.assertEqual(
+            (1, 2, "current", (2,)),
+            (req.earlier, req.later, req.source, req.revision_ids),
+        )
+
+    def test_current_lacks_pair_others_agree(self):
+        ctx = script((1, [1, 2]), (2, [1, 2]), (3, [1]), current=3)
+        req = ctx.requirement(2, 1)
+        self.assertEqual(
+            (1, 2, "other_revision", (1, 2)),
+            (req.earlier, req.later, req.source, req.revision_ids),
+        )
+
+    def test_current_lacks_pair_others_conflict(self):
+        ctx = script((1, [1, 2]), (2, [2, 1]), (3, [5]), current=3)
+        self.assertIsNone(ctx.requirement(1, 2))
+
+    def test_no_revision_has_both(self):
+        ctx = script((1, [1]), (2, [2]), current=2)
+        self.assertIsNone(ctx.requirement(1, 2))
+
+    def test_scenes_in_script(self):
+        ctx = script((1, [1, 2]), (2, [3]), current=2)
+        self.assertEqual({1, 2, 3}, ctx.scenes_in_script)
+
+
 S1, S2, S3, X = 1, 2, 3, 9
+
+
+class TestValidateChange(unittest.TestCase):
+    """The worked cases of hand-off section 2.4, plus acts and revisions."""
+
+    ctx = script((1, [S1, S2, S3]), current=1)
+
+    def check(self, old, new, ctx=None, expected=None):
+        old_acts = {s: a for a, ss in old for s in ss}
+        # scenes not listed in old but persisted keep their persisted act
+        old_acts.update({s: a for a, ss in new for s in ss if s not in old_acts})
+        violations = validate_change(
+            ordered(old), ordered(new), old_acts, ctx or self.ctx
+        )
+        self.assertEqual(expected, [v.kind for v in violations][:1] or None)
+        return violations
+
+    def test_section_2_4_table(self):
+        rows = [
+            (
+                "S3 above S2",
+                [(1, [S1, S2, S3])],
+                [(1, [S1, S3, S2])],
+                KIND_SCRIPT_ORDER,
+            ),
+            ("X above S2", [(1, [S1, S2, X, S3])], [(1, [S1, X, S2, S3])], None),
+            ("S2 above S3 fixes it", [(1, [S1, S3, S2])], [(1, [S1, S2, S3])], None),
+            (
+                "S3 above S1 new disagreement",
+                [(1, [S1, S3, S2])],
+                [(1, [S3, S1, S2])],
+                KIND_SCRIPT_ORDER,
+            ),
+            ("add X at the start", [(1, [S1, S3, S2])], [(1, [X, S1, S3, S2])], None),
+            ("add X in the middle", [(1, [S1, S3, S2])], [(1, [S1, X, S3, S2])], None),
+            ("add X at the end", [(1, [S1, S3, S2])], [(1, [S1, S3, S2, X])], None),
+            (
+                "S2 to another act",
+                [(1, [S1, S2]), (2, [])],
+                [(1, [S1]), (2, [S2])],
+                KIND_CHANGE_OF_ACT,
+            ),
+            ("X to another act", [(1, [S1, X]), (2, [])], [(1, [S1]), (2, [X])], None),
+        ]
+        for name, old, new, expected in rows:
+            with self.subTest(name):
+                self.check(old, new, expected=[expected] if expected else None)
+
+    def test_older_revision_disagrees_current_decides(self):
+        ctx = script((1, [S2, S1]), (2, [S1, S2]), current=2)
+        violations = self.check(
+            [(1, [S1, S2])], [(1, [S2, S1])], ctx, [KIND_SCRIPT_ORDER]
+        )
+        self.assertEqual([S2, S1], violations[0].scene_ids)
+        self.assertEqual(S1, violations[0].details["required_earlier"])
+
+    def test_other_revision_requires_when_current_lacks_scene(self):
+        ctx = script((1, [S1, S2]), (2, [S1]), current=2)
+        violations = self.check(
+            [(1, [S1, S2])], [(1, [S2, S1])], ctx, [KIND_OTHER_REVISION]
+        )
+        self.assertEqual([1], violations[0].details["revision_ids"])
+        self.assertEqual([{"id": 1, "revision": 1}], violations[0].details["revisions"])
+
+    def test_current_lacks_both_and_others_conflict_means_no_requirement(self):
+        ctx = script((1, [S1, S2]), (2, [S2, S1]), (3, []), current=3)
+        self.check([(1, [S1, S2])], [(1, [S2, S1])], ctx, None)
+
+    def test_acts_are_judged_by_flattened_scenes(self):
+        old = [(1, [S1]), (2, [S2]), (3, [S3])]
+        self.check(old, [(2, [S2]), (1, [S1]), (3, [S3])], expected=[KIND_SCRIPT_ORDER])
+        self.check(old, [(1, [S1]), (2, [S2]), (3, [S3])], expected=None)
+
+    def test_acts_with_only_unscripted_scenes_move_freely(self):
+        old = [(1, [S1]), (2, [X]), (3, [S2])]
+        self.check(old, [(2, [X]), (1, [S1]), (3, [S2])], expected=None)
+        self.check(old, [(1, [S1]), (3, [S2]), (2, [X])], expected=None)
+
+    def test_scenes_with_no_script_move_freely_between_acts(self):
+        ctx = ScriptContext.empty()
+        self.check(
+            [(1, [S1, S2]), (2, [S3])],
+            [(1, [S1]), (2, [S3, S2])],
+            ctx,
+            None,
+        )
+
+    def test_reassigned_unlisted_scene_in_script_is_a_change_of_act(self):
+        violations = validate_change(
+            ordered([(1, [S1])]),
+            ordered([(1, [S1])]),
+            {S1: 1, S2: 1},
+            self.ctx,
+            {S2: 2},
+        )
+        self.assertEqual([KIND_CHANGE_OF_ACT], [v.kind for v in violations])
+
+    def test_moves_that_reduce_disagreement_without_adding_are_allowed(self):
+        # [S3, S1, S2] disagrees on (S3, S1) and (S3, S2); [S1, S3, S2] only on (S3, S2)
+        self.check([(1, [S3, S1, S2])], [(1, [S1, S3, S2])], expected=None)
+
+    def test_existing_disagreement_does_not_block_unrelated_moves(self):
+        self.check([(1, [S2, S1, X])], [(1, [X, S2, S1])], expected=None)
+
+    def test_violation_serialises_pages(self):
+        violations = self.check(
+            [(1, [S1, S2, S3])], [(1, [S1, S3, S2])], expected=[KIND_SCRIPT_ORDER]
+        )
+        payload = violations[0].to_dict()
+        self.assertEqual(
+            {"revision_id": 1, "first": 3, "last": 3}, payload["pages"]["3"]
+        )
 
 
 class TestRebuildSnapshot(unittest.TestCase):
@@ -265,6 +446,65 @@ class TestRebuildSnapshot(unittest.TestCase):
             rebuild_snapshot(snap, duplicate)
         with self.assertRaises(OrderStructureError):
             rebuild_snapshot(snap, unknown)
+
+
+class TestCheckStructure(unittest.TestCase):
+    snap = raw(
+        1,
+        {1: (None, 10), 2: (None, None)},
+        {10: (1, None), 11: (1, 10), 20: (2, None)},
+    )
+
+    def test_accepts_complete_order_and_leaving_out_items_not_in_order(self):
+        current = walk_order(self.snap)
+        check_structure(self.snap, ordered([(1, [10, 11])]), current)
+        check_structure(self.snap, ordered([(1, [11, 10]), (2, [20])]), current)
+
+    def test_rejections(self):
+        current = walk_order(self.snap)
+        cases = {
+            "unknown": ordered([(1, [10, 11, 77])]),
+            "unknown act": ordered([(1, [10, 11]), (9, [])]),
+            "duplicate scene": ordered([(1, [10, 11, 11])]),
+            "duplicate act": ordered([(1, [10, 11]), (1, [])]),
+            "omitted in-order scene": ordered([(1, [10])]),
+            "omitted in-order act": [],
+        }
+        for name, structure in cases.items():
+            with self.subTest(name), self.assertRaises(OrderStructureError):
+                check_structure(self.snap, structure, current)
+
+
+class TestMovedScenes(unittest.TestCase):
+    def test_table(self):
+        rows = [
+            ("unchanged", [(1, [1, 2, 3])], [(1, [1, 2, 3])], set()),
+            ("one scene dragged down", [(1, [1, 2, 3, 4])], [(1, [2, 3, 4, 1])], {1}),
+            ("one scene dragged up", [(1, [1, 2, 3, 4])], [(1, [4, 1, 2, 3])], {4}),
+            ("adjacent swap moves both", [(1, [1, 2, 3])], [(1, [2, 1, 3])], {1, 2}),
+            ("reversal moves all", [(1, [1, 2, 3])], [(1, [3, 2, 1])], {1, 2, 3}),
+            (
+                "scene changes act",
+                [(1, [1, 2]), (2, [3])],
+                [(1, [1]), (2, [3, 2])],
+                {2},
+            ),
+            (
+                "act moved carries its scenes without moving them",
+                [(1, [1, 2]), (2, [3, 4])],
+                [(2, [3, 4]), (1, [1, 2])],
+                set(),
+            ),
+            (
+                "scene inserted or removed elsewhere moves nothing",
+                [(1, [1, 2, 3])],
+                [(1, [1, 9, 3])],
+                set(),
+            ),
+        ]
+        for name, old, new, expected in rows:
+            with self.subTest(name):
+                self.assertEqual(expected, moved_scenes(ordered(old), ordered(new)))
 
 
 class TestInsertHelpers(unittest.TestCase):
