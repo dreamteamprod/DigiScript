@@ -103,7 +103,7 @@
       {{ duplicateText }}
     </output>
     <div v-if="error" class="cue-error mt-2" role="alert">{{ error }}</div>
-    <div v-if="checking" class="text-muted small mt-2" role="status">Checking for changes…</div>
+    <output v-if="checking" class="d-block text-muted small mt-2">Checking for changes…</output>
 
     <div class="cue-card-actions">
       <span v-if="mode === 'add'" class="cue-card-caption">
@@ -413,7 +413,7 @@ async function submitEdit(): Promise<void> {
 }
 
 async function onDelete(): Promise<void> {
-  if (!props.cue || isLive.value || submitting.value || props.checking) return;
+  if (!props.cue || isLive.value || submitting.value) return;
   const confirmed = await confirm(
     `Delete ${editLabel.value}?\nOn the line “${props.lineLabel}”\nIt is removed from the current script revision. Other revisions keep it.`,
     { title: 'Delete Cue', okVariant: 'danger', okTitle: 'Delete Cue' }

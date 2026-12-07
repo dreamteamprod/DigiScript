@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { watch } from 'vue';
-import { useWebSocket } from './useWebSocket';
+import { resetReconnectStateForTests, useWebSocket } from './useWebSocket';
 import { useScriptStore } from '@/stores/script';
 import { useWebSocketStore } from '@/stores/websocket';
 import { getEventChannel, markEventChannelsStale, resetEventChannels } from '@/js/eventChannel';
@@ -189,6 +189,7 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
   });
 
   it('marks channels stale on a reconnect, but not on the first open', async () => {
+    resetReconnectStateForTests();
     const stale = vi.fn();
     getEventChannel('widgets').onStale(stale);
     vi.useFakeTimers();

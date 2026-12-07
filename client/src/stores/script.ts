@@ -61,6 +61,10 @@ const CUES_CHANNEL = 'cues';
 // different Pinia (a test, say) takes over.
 let cueSubscription: { owner: unknown; off: () => void } | null = null;
 
+/** Order in which `loadCues` requests were issued, and the newest one applied. */
+let cueLoadsIssued = 0;
+let cueLoadApplied = 0;
+
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
@@ -479,6 +483,7 @@ export const useScriptStore = defineStore('script', {
     async loadCues(replacements?: unknown): Promise<boolean> {
       this.subscribeToCueEvents();
       this.recordCueReplacements(replacements);
+      const seq = ++cueLoadsIssued;
       try {
         const response = await fetch(makeURL('/api/v1/show/cues'));
         if (!response.ok) {
@@ -491,11 +496,15 @@ export const useScriptStore = defineStore('script', {
           channel != null && epoch != null && typeof version === 'number'
             ? { channel, epoch, version }
             : null;
-        // Responses can arrive out of order: never put an older snapshot over a newer one.
+        // Responses can arrive out of order. Skip one for a request issued before the one
+        // already shown (this also covers changes that record no cue event, such as a
+        // revision switch, which leave two crossing responses at the same version), and one
+        // older than what is shown by version, which another client's load cannot reorder.
         const shown = this.cuesPosition;
-        if (position && shown?.epoch === position.epoch && position.version < shown.version) {
-          return true;
-        }
+        const olderVersion =
+          position != null && shown?.epoch === position.epoch && position.version < shown.version;
+        if (seq < cueLoadApplied || olderVersion) return true;
+        cueLoadApplied = seq;
         this.cues = data.cues;
         this.cueGroups = data.cue_groups ?? [];
         // Missing entries mean "position unknown", never "first line".

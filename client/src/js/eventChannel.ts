@@ -99,8 +99,21 @@ export class EventChannel {
     };
   }
 
+  /**
+   * The socket was replaced. A replay request sent on the old one can never be answered, so
+   * forget it and, if still waiting, ask again on the new socket after the usual wait (which
+   * lets the reload a reconnect triggers land first and raise the target).
+   */
+  reconnected(): void {
+    if (this.requestId === null) return;
+    this.requestId = null;
+    this.clearReplayTimer();
+    if (this.state.value === 'waiting' && this.gapTimer === null) this.armGapTimer();
+  }
+
   /** Tell the adopter to reload (see `onStale`). */
   markStale(): void {
+    // A copy, so a listener that subscribes or unsubscribes does not change this round.
     for (const listener of [...this.staleListeners]) {
       try {
         listener();
@@ -348,7 +361,10 @@ export function getEventChannel(name: string): EventChannel {
 
 /** After a reconnect, events may have been missed with nothing to say so: reload adopters. */
 export function markEventChannelsStale(): void {
-  for (const channel of channels.values()) channel.markStale();
+  for (const channel of channels.values()) {
+    channel.reconnected();
+    channel.markStale();
+  }
 }
 
 /** Drop every channel (tests). */

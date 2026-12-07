@@ -233,6 +233,52 @@ describe('EventChannel', () => {
     expect(seen).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it('asks again on a new socket for a replay stranded by a reconnect', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+    const stranded = lastRequestId();
+
+    channel.reconnected();
+    channel.adoptSnapshot({ epoch: EPOCH, version: 3 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(lastRequestId()).not.toBe(stranded);
+
+    channel.handleReplay(reply({ version: 3, events: [ev(1), ev(2), ev(3)] }));
+    expect(channel.state.value).toBe('settled');
+    expect(seen).toEqual([1, 2, 3]);
+  });
+
+  it('does nothing on a reconnect with no replay in flight', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.reconnected();
+    vi.advanceTimersByTime(GAP_WAIT_MS + REPLAY_TIMEOUT_MS);
+    expect(send).not.toHaveBeenCalled();
+    expect(channel.state.value).toBe('settled');
+  });
+
+  it('starts each new gap with a fresh retry budget', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    for (let i = 0; i < MAX_REPLAY_RETRIES; i++) {
+      vi.advanceTimersByTime(GAP_WAIT_MS);
+      channel.handleReplay(reply({ version: 1 }));
+    }
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.handleReplay(reply({ version: 2, events: [ev(1), ev(2)] }));
+    expect(channel.state.value).toBe('settled');
+
+    channel.adoptSnapshot({ epoch: EPOCH, version: 4 });
+    for (let i = 0; i < MAX_REPLAY_RETRIES; i++) {
+      vi.advanceTimersByTime(GAP_WAIT_MS);
+      channel.handleReplay(reply({ version: 2 }));
+    }
+    // Still asking: the earlier gap's retries were not carried over.
+    expect(channel.state.value).toBe('waiting');
+  });
+
   it('arms only one gap timer however many newer snapshots arrive', () => {
     channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
     channel.adoptSnapshot({ epoch: EPOCH, version: 2 });

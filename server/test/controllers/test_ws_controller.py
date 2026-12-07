@@ -4815,11 +4815,44 @@ class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
         ws, _ = await self._connect_and_auth()
         self._app.event_log.record("demo", "DO_IT", {})
         for since in (True, "0"):
-            with self.assertLogs("DigiScript", level="WARNING") as logs:
+            with self.assertLogs("DigiScript", level="DEBUG") as logs:
                 data = await self._replay(ws, "demo", since)
             self.assertTrue(data["reset"])
             self.assertEqual([], data["events"])
             self.assertIn("invalid channel or since", "".join(logs.output))
+
+    @gen_test
+    async def test_non_object_data_is_logged_and_not_answered(self):
+        ws, _ = await self._connect_and_auth()
+        with self.assertLogs("DigiScript", level="DEBUG") as logs:
+            await ws.write_message(json.dumps({"OP": "EVENTS_REPLAY", "DATA": "x"}))
+            # Anything sent next is answered first: the bad request got no reply.
+            data = await self._replay(ws, "nope", 0, request_id="after")
+        self.assertEqual("after", data["request_id"])
+        self.assertIn("DATA must be an object", "".join(logs.output))
+
+    @gen_test
+    async def test_invalid_channel_is_not_answered(self):
+        ws, _ = await self._connect_and_auth()
+        await ws.write_message(
+            json.dumps(
+                {
+                    "OP": "EVENTS_REPLAY",
+                    "DATA": {"channel": 5, "since": 0, "request_id": "bad"},
+                }
+            )
+        )
+        data = await self._replay(ws, "nope", 0, request_id="after")
+        self.assertEqual("after", data["request_id"])
+
+    @gen_test
+    async def test_logged_channel_names_are_truncated(self):
+        ws, _ = await self._connect_and_auth()
+        with self.assertLogs("DigiScript", level="DEBUG") as logs:
+            await self._replay(ws, "x" * 5000, 0)
+        line = next(o for o in logs.output if "EVENTS_REPLAY reset" in o)
+        self.assertIn("x" * 64, line)
+        self.assertNotIn("x" * 65, line)
 
     @gen_test
     async def test_broadcast_survives_a_client_leaving_during_it(self):

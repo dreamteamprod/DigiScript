@@ -19,6 +19,7 @@ from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
 from rbac.role import Role
 from test.conftest import DigiScriptTestCase
+from utils.database import DigiDBSession
 
 
 class TestCueController(DigiScriptTestCase):
@@ -2786,17 +2787,42 @@ class TestCueEventVersioning(DigiScriptTestCase):
         return tornado.escape.json_decode(response.body)
 
     def test_event_is_recorded_only_after_the_commit(self):
-        committed = []
-        original = self._app.event_log.record
+        # Tracks sessions holding flushed but uncommitted changes, rather than counting
+        # rows: the in-memory test database can show those rows to another session.
+        uncommitted = set()
+        seen_at_record = []
+        original_record = self._app.event_log.record
+        originals = {
+            name: getattr(DigiDBSession, name)
+            for name in ("flush", "commit", "rollback", "close")
+        }
+
+        def flush(session, *args, **kwargs):
+            if session.new or session.dirty or session.deleted:
+                uncommitted.add(session)
+            return originals["flush"](session, *args, **kwargs)
+
+        def settle(name):
+            def wrapper(session, *args, **kwargs):
+                result = originals[name](session, *args, **kwargs)
+                uncommitted.discard(session)
+                return result
+
+            return wrapper
 
         def record(*args, **kwargs):
-            with self._app.get_db().sessionmaker() as session:
-                committed.append(len(session.scalars(select(Cue.id)).all()))
-            return original(*args, **kwargs)
+            seen_at_record.append(len(uncommitted))
+            return original_record(*args, **kwargs)
 
-        with patch.object(self._app.event_log, "record", new=record):
+        with (
+            patch.object(self._app.event_log, "record", new=record),
+            patch.object(DigiDBSession, "flush", new=flush),
+            patch.object(DigiDBSession, "commit", new=settle("commit")),
+            patch.object(DigiDBSession, "rollback", new=settle("rollback")),
+            patch.object(DigiDBSession, "close", new=settle("close")),
+        ):
             self._post_cue("1")
-        self.assertEqual([1], committed)
+        self.assertEqual([0], seen_at_record)
 
     def test_get_reads_the_position_after_the_cues(self):
         order = []

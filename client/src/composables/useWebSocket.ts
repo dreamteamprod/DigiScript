@@ -293,6 +293,11 @@ function scheduleReconnect(): void {
   }, delay);
 }
 
+/** Forget that a socket has opened before (tests), so the next open counts as the first. */
+export function resetReconnectStateForTests(): void {
+  hasConnected = false;
+}
+
 export function useWebSocket() {
   const wsStore = useWebSocketStore();
 

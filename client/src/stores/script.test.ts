@@ -646,6 +646,29 @@ describe('script store cue event channel', () => {
     expect(store.cues['1'][0].id).toBe(6);
   });
 
+  it('keeps the later-issued load when two at the same version cross', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const before = { ...snapshot(2, 1), cues: { '1': [{ id: 5 }] } };
+    const after = { ...snapshot(2, 2), cues: { '1': [{ id: 9 }] } };
+    const fetches = [first, Promise.resolve(ok(after))];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+
+    const older = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok(before));
+    await older;
+
+    expect(store.cues['1'][0].id).toBe(9);
+    expect(getEventChannel('cues').scope).toBe('2');
+  });
+
   it('takes a lower version from a restarted server', async () => {
     const restarted = { ...snapshot(0), epoch: 'epoch-b', cues: { '1': [{ id: 5 }] } };
     const bodies = [snapshot(3), restarted];

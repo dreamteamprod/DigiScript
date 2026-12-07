@@ -607,11 +607,18 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         range, an audience mismatch, an unauthenticated socket on a per-user
         channel, or an oversized reply.
 
+        A malformed request (``DATA`` not an object, or ``channel`` not a string, or
+        ``since`` not an integer) is logged at debug level. It gets a ``reset`` reply
+        only when ``channel`` and ``request_id`` are both strings, since without them
+        the client could not route or match the reply. The op needs no
+        authentication, so nothing here logs above debug level for input a client
+        controls, and logged channel names are truncated.
+
         :param message: The full parsed message dict.
         """
         data = message.get("DATA")
         if not isinstance(data, dict):
-            get_logger().warning("Ignored EVENTS_REPLAY: DATA must be an object")
+            get_logger().debug("Ignored EVENTS_REPLAY: DATA must be an object")
             return
         channel = data.get("channel")
         epoch = data.get("epoch")
@@ -623,9 +630,9 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             or not isinstance(since, int)
             or isinstance(since, bool)
         ):
-            get_logger().warning("Ignored EVENTS_REPLAY: invalid channel or since")
-            # With a request_id the client can be told, rather than left to time out.
-            if isinstance(request_id, str):
+            get_logger().debug("Ignored EVENTS_REPLAY: invalid channel or since")
+            # With a channel and request_id the client can be told, not left to time out.
+            if isinstance(channel, str) and isinstance(request_id, str):
                 await self._send_events_replay(channel, request_id, 0, None)
             return
 
@@ -658,15 +665,17 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 reason = "reply too large"
 
         if events is None:
-            get_logger().info(
-                f"EVENTS_REPLAY reset for channel {channel!r} since {since}: {reason}"
+            log = get_logger().debug if not allowed else get_logger().info
+            log(
+                f"EVENTS_REPLAY reset for channel {channel[:64]!r} "
+                f"since {since}: {reason}"
             )
         await self._send_events_replay(
             channel, request_id, version if allowed else 0, events
         )
 
     async def _send_events_replay(
-        self, channel, request_id, version: int, events: Optional[list]
+        self, channel: str, request_id, version: int, events: Optional[list]
     ) -> None:
         """Send an ``EVENTS_REPLAY`` reply to this socket.
 
