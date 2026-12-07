@@ -36,6 +36,7 @@ from models.show import Act, Show
 from models.user import User
 from rbac.role import Role
 from services.password_service import PasswordService
+from services.script_draft_status import WS_ACTION as DRAFT_STATUS_ACTION
 from test.conftest import DigiScriptTestCase
 from test.helpers.auth_fixtures import bump_token_version, craft_token, make_user
 from test.helpers.script_fixtures import create_show_script_revision
@@ -50,6 +51,19 @@ from utils.web.request_size_metrics import ws_message_bytes
 from utils.web.ws_session_lifecycle import FINALISE_ATTEMPTS
 
 
+def _skip_draft_status_pushes(ws):
+    """Make *ws*'s ``read_message`` skip ``GET_SCRIPT_DRAFT_STATUS`` messages."""
+    original = ws.read_message
+
+    async def read_message(*args, **kwargs):
+        while True:
+            raw = await original(*args, **kwargs)
+            if raw is None or json.loads(raw).get("ACTION") != DRAFT_STATUS_ACTION:
+                return raw
+
+    ws.read_message = read_message
+
+
 class _WSTestHelpers:
     """Shared WS test helpers.
 
@@ -60,14 +74,19 @@ class _WSTestHelpers:
     inheritance would silently re-run under the subclass too).
     """
 
-    async def _connect_and_auth(self, user_id=None):
+    async def _connect_and_auth(self, user_id=None, keep_draft_status=False):
         """Connect WS and authenticate.
 
         :param user_id: User ID to authenticate as. If None, no auth is done.
+        :param keep_draft_status: Deliver ``GET_SCRIPT_DRAFT_STATUS`` pushes. They
+            are skipped by default: they follow editor and draft changes, and most
+            tests here read the other messages of those flows by position.
         :returns: Tuple of (ws, internal_uuid).
         """
         ws_url = self.get_url("/api/v1/ws").replace("http://", "ws://")
         ws = await websocket_connect(ws_url)
+        if not keep_draft_status:
+            _skip_draft_status_pushes(ws)
         msg = await ws.read_message()
         uuid = json.loads(msg)["DATA"]
         await ws.read_message()  # GET_SETTINGS

@@ -75,11 +75,11 @@ class ScriptController(BaseAPIController):
 
                 first_line = None
                 for line in revision_lines:
-                    if (
-                        page == 1
-                        and line.previous_line is None
-                        or line.previous_line.page == page - 1
-                    ):
+                    # The page's first line follows nothing or a line on an earlier
+                    # page: not necessarily page - 1, since deleting a scene can
+                    # leave pages with no lines (and the script may then start
+                    # after page 1).
+                    if line.previous_line is None or line.previous_line.page < page:
                         if first_line:
                             self.set_status(400)
                             self.finish(
@@ -204,8 +204,7 @@ class ScriptController(BaseAPIController):
                         for prev_line in prev_page_lines:
                             if (
                                 prev_line.previous_line is None
-                                or prev_line.previous_line.page
-                                == prev_line.line.page - 1
+                                or prev_line.previous_line.page < prev_line.line.page
                             ):
                                 if first_line:
                                     session.rollback()

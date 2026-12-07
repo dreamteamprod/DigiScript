@@ -7,15 +7,19 @@ from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
     ERROR_ACT_NOT_FOUND,
     ERROR_ID_MISSING,
-    ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
-from controllers.api.v1.show.order import respond_refused
+from controllers.api.v1.show.order import (
+    delete_item,
+    get_delete_impact,
+    respond_refused,
+)
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
+from services.delete_impact_service import KIND_SCENE
 from services.running_order_service import (
     ChangeRefused,
     DraftBlocked,
@@ -148,65 +152,8 @@ class SceneController(BaseAPIController):
     @requires_show
     @no_live_session
     async def delete(self):
-        current_show = self.get_current_show()
-        show_id = current_show["id"]
-
-        with self.make_session() as session:
-            show: Show = session.get(Show, show_id)
-            if show:
-                self.requires_role(show, Role.WRITE)
-
-                scene_id_str = self.get_argument("id", None)
-                if not scene_id_str:
-                    self.set_status(400)
-                    await self.finish({"message": ERROR_ID_MISSING})
-                    return
-
-                try:
-                    scene_id = int(scene_id_str)
-                except ValueError:
-                    self.set_status(400)
-                    await self.finish({"message": ERROR_INVALID_ID})
-                    return
-
-                entry: Scene = session.get(Scene, scene_id)
-                if entry and entry.show_id == show.id:
-                    # Join the order up (promoting the next scene if this was the
-                    # first) in the same transaction as the delete.
-                    snapshot = load_snapshot(session, show)
-                    ordered = remove_items(
-                        to_ordered(walk_order(snapshot)), scene_ids=[scene_id]
-                    )
-                    try:
-                        removed = apply_validated_change(
-                            session,
-                            show,
-                            snapshot,
-                            ordered,
-                            removed_scenes=[scene_id],
-                        )
-                    except (ChangeRefused, DraftBlocked) as error:
-                        await respond_refused(self, error)
-                        return
-
-                    session.delete(session.get(Scene, scene_id))
-                    session.commit()
-
-                    self.set_status(200)
-                    await self.finish(
-                        {
-                            "message": "Successfully deleted scene",
-                            "removed_crew_assignments": removed,
-                        }
-                    )
-
-                    await notify_order_changed(self.application, removed)
-                else:
-                    self.set_status(404)
-                    await self.finish({"message": ERROR_SCENE_NOT_FOUND})
-            else:
-                self.set_status(404)
-                await self.finish({"message": ERROR_SHOW_NOT_FOUND})
+        """Delete by ``?id=`` (optionally ``&fingerprint=``); see :func:`delete_item`."""
+        await delete_item(self, KIND_SCENE)
 
     @requires_show
     @no_live_session
@@ -310,3 +257,11 @@ class SceneController(BaseAPIController):
             else:
                 self.set_status(404)
                 await self.finish({"message": ERROR_SHOW_NOT_FOUND})
+
+
+@ApiRoute("show/scene/impact", ApiVersion.V1)
+class SceneDeleteImpactController(BaseAPIController):
+    @requires_show
+    def get(self):
+        """What deleting ``?id=`` would remove; see :func:`get_delete_impact`."""
+        get_delete_impact(self, KIND_SCENE)

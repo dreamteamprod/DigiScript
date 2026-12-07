@@ -25,6 +25,12 @@ from tornado.ioloop import IOLoop
 from digi_server.logger import get_logger
 from models.session import Session, ShowSession
 from models.show import Show
+from services.script_draft_status import (
+    SCRIPT_CONFIG_STATUS_ACTION,
+)
+from services.script_draft_status import (
+    schedule_push as schedule_draft_status_push,
+)
 from utils.web.pending_disconnects import disconnect_key, room_close_key
 
 
@@ -95,6 +101,10 @@ def broadcast(app: DigiScriptServer, action: str, data: Optional[dict] = None) -
     message = {"OP": "NOOP", "ACTION": action, "DATA": data or {}}
     for client in app.clients.copy():
         safe_write(client, message)
+    if action == SCRIPT_CONFIG_STATUS_ACTION:
+        # See DigiScriptServer.ws_send_to_all: editor changes may change the script
+        # draft status.
+        schedule_draft_status_push(app)
 
 
 def get_live_session(app: DigiScriptServer, session) -> Optional[ShowSession]:

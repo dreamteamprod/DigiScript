@@ -37,6 +37,12 @@ from models.show import Show
 from models.user import User
 from rbac.rbac import RBACController
 from services.login_throttle import LoginThrottle
+from services.script_draft_status import (
+    SCRIPT_CONFIG_STATUS_ACTION,
+)
+from services.script_draft_status import (
+    schedule_push as schedule_draft_status_push,
+)
 from services.telemetry_service import TelemetryService
 from services.user_service import UserService
 from utils.database import DigiSQLAlchemy
@@ -81,6 +87,8 @@ class DigiScriptServer(PrometheusMixIn, Application):
         self.pending_disconnects: PendingDisconnects = PendingDisconnects()
         # Numbered, replayable broadcasts (issue #1573); one epoch per app start.
         self.event_log: EventLog = EventLog()
+        # Last script draft status pushed to clients (services.script_draft_status).
+        self.script_draft_status: Optional[dict] = None
 
         self._db: DigiSQLAlchemy = models.db
         self.jwt_service: JWTService = None
@@ -689,6 +697,10 @@ class DigiScriptServer(PrometheusMixIn, Application):
             await client.write_message(
                 {"OP": ws_op, "DATA": ws_data, "ACTION": ws_action}
             )
+        if ws_action == SCRIPT_CONFIG_STATUS_ACTION:
+            # Every change of who is editing the script announces itself with this
+            # action; check whether the script draft status changed with it.
+            schedule_draft_status_push(self)
 
     async def ws_send_to_user(
         self, user_id: int, ws_op: str, ws_action: str, ws_data: dict

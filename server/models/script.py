@@ -410,10 +410,11 @@ class CompiledScript(db.Model):
 
                 first_line = None
                 for line in revision_lines:
+                    # First line of the page: follows nothing, or a line on an
+                    # earlier page (pages left with no lines are allowed).
                     if (
-                        current_page == 1
-                        and line.previous_line is None
-                        or line.previous_line.page == current_page - 1
+                        line.previous_line is None
+                        or line.previous_line.page < current_page
                     ):
                         if first_line:
                             get_logger().error("Failed to establish page line order")

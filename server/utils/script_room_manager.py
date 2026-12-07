@@ -30,6 +30,7 @@ from models.script import CompiledScript, ScriptRevision
 from models.script_draft import ScriptDraft
 from models.session import Session
 from models.user import User
+from services.script_draft_status import schedule_push as schedule_draft_status_push
 from utils.database import DigiDBSession
 from utils.script.line_to_ydoc import (
     backfill_uids,
@@ -991,6 +992,7 @@ class RoomManager:
         room.stop_observing()
         self._room = None
         get_logger().info(f"Closed active room for revision {room.revision_id}")
+        schedule_draft_status_push(self._application)
 
     async def checkpoint_if_dirty(self, room: ScriptRoom) -> bool:
         """Checkpoint *room* under ``_room_lock`` if it is dirty and still the
@@ -1098,6 +1100,7 @@ class RoomManager:
             if draft:
                 session.delete(draft)
                 session.commit()
+        schedule_draft_status_push(self._application)
 
     async def _load_or_build_doc(self, revision_id: int) -> pycrdt.Doc:
         """Load a Y.Doc from draft file or build from ScriptLine models.
@@ -1164,6 +1167,9 @@ class RoomManager:
             # Build from ScriptLine models
             script_data = fetch_script_line_data(session, revision_id)
 
+        # A stale or corrupt draft record may have been removed above.
+        schedule_draft_status_push(self._application)
+
         # Phase B: CPU-bound Y.Doc construction in background thread
         doc = await IOLoop.current().run_in_executor(
             None, build_ydoc, script_data, revision_id
@@ -1217,6 +1223,8 @@ class RoomManager:
 
             room.mark_checkpointed()
             get_logger().debug(f"Checkpointed room {room.revision_id} to {draft_path}")
+            # The first checkpoint creates the draft record.
+            schedule_draft_status_push(self._application)
         except Exception:
             # Advance the checkpoint clock (but NOT _dirty — the write failed, so
             # changes are still unsaved) so a persistent error (e.g. disk full)
@@ -1261,6 +1269,7 @@ class RoomManager:
             if removed_drafts:
                 session.commit()
                 get_logger().info(f"Removed {len(removed_drafts)} stale draft records")
+                schedule_draft_status_push(self._application)
 
             # Remove unreferenced draft files
             if os.path.isdir(draft_dir):

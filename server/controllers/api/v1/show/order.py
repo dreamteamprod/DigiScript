@@ -1,12 +1,34 @@
 """Running order endpoints: read the order, and save a whole new order atomically."""
 
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from tornado import escape
+from tornado.ioloop import IOLoop
 
-from controllers.api.constants import ERROR_SHOW_NOT_FOUND
-from models.show import Show
+# Imported for its side effect too: it registers the script draft check in
+# ``DRAFT_CHECKS`` before any order change can be made.
+import services.script_draft_status  # noqa: F401
+from controllers.api.constants import (
+    ERROR_ACT_NOT_FOUND,
+    ERROR_ID_MISSING,
+    ERROR_INVALID_ID,
+    ERROR_SCENE_NOT_FOUND,
+    ERROR_SHOW_NOT_FOUND,
+)
+from controllers.api.v1.show.cues import CUE_EVENT_CHANNEL
+from models.script import CompiledScript
+from models.show import Act, Scene, Show
 from rbac.role import Role
+from services.delete_impact_service import (
+    KIND_ACT,
+    KIND_SCENE,
+    build_impact,
+    delete_interval_records,
+    delete_script_lines,
+    plan_delete,
+)
+from services.order_counts_service import build_stats_payload
 from services.running_order_service import (
     ChangeRefused,
     DraftBlocked,
@@ -371,3 +393,227 @@ class AddToRunningOrderController(BaseAPIController):
         self.set_status(200)
         await self.finish(payload)
         await notify_order_changed(self.application, removed)
+
+
+@ApiRoute("show/order/stats", ApiVersion.V1)
+class RunningOrderStatsController(BaseAPIController):
+    @requires_show
+    def get(self):
+        """
+        Return the counts shown on the Acts & Scenes page.
+
+        Read-only, allowed during a live session. The body is ``{current_revision_id,
+        revisions: [{id, revision, description, current}], scenes: [{id, act_id,
+        revisions: [{revision_id, revision, current, lines, first_page, last_page,
+        cues}], allocations: {mics, props, scenery, crew}}], acts: [{id,
+        interval_records}]}``. ``revisions`` lists the current revision first, then
+        the others, newest first; a scene lists only the revisions that have lines in
+        it. Lines include cut lines and every line type.
+        """
+        show_id = self.get_current_show()["id"]
+        with self.make_session() as session:
+            show = session.get(Show, show_id)
+            if not show:
+                self.set_status(404)
+                self.finish({"message": ERROR_SHOW_NOT_FOUND})
+                return
+            snapshot = load_snapshot(session, show)
+            payload = build_stats_payload(
+                session,
+                show,
+                sorted(
+                    (scene_id, link.act_id)
+                    for scene_id, link in snapshot.scenes.items()
+                ),
+                sorted(snapshot.acts),
+            )
+        self.set_status(200)
+        self.finish(payload)
+
+
+# =============================================================================
+# Delete impact and delete, shared by the act and scene endpoints
+# =============================================================================
+
+REASON_IMPACT_CHANGED = "impact_changed"
+
+_DELETE_KINDS = {
+    KIND_ACT: (Act, ERROR_ACT_NOT_FOUND, "act"),
+    KIND_SCENE: (Scene, ERROR_SCENE_NOT_FOUND, "scene"),
+}
+
+
+def _parse_item_id(controller) -> Optional[int]:
+    """Read the ``id`` query argument; answers 400 and returns ``None`` if bad."""
+    raw = controller.get_argument("id", None)
+    if not raw:
+        controller.set_status(400)
+        controller.finish({"message": ERROR_ID_MISSING})
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        controller.set_status(400)
+        controller.finish({"message": ERROR_INVALID_ID})
+        return None
+
+
+def _find_item(controller, session, show: Show, kind: str, item_id: int):
+    """Return the act or scene of *show*; answers 404 and returns ``None`` if not."""
+    model, not_found, _ = _DELETE_KINDS[kind]
+    entry = session.get(model, item_id)
+    if entry is None or entry.show_id != show.id:
+        controller.set_status(404)
+        controller.finish({"message": not_found})
+        return None
+    return entry
+
+
+def get_delete_impact(controller, kind: str) -> None:
+    """
+    Answer ``GET show/act/impact?id=`` or ``GET show/scene/impact?id=``.
+
+    :param controller: The request handler
+    :param kind: ``act`` or ``scene``
+    """
+    show_id = controller.get_current_show()["id"]
+    with controller.make_session() as session:
+        show = session.get(Show, show_id)
+        if not show:
+            controller.set_status(404)
+            controller.finish({"message": ERROR_SHOW_NOT_FOUND})
+            return
+        item_id = _parse_item_id(controller)
+        if item_id is None:
+            return
+        if _find_item(controller, session, show, kind, item_id) is None:
+            return
+        impact = build_impact(session, show, plan_delete(session, show, kind, item_id))
+        impact["draft"] = check_script_draft(session, show)
+    controller.set_status(200)
+    controller.finish(impact)
+
+
+async def delete_item(controller, kind: str) -> None:
+    """
+    Answer ``DELETE show/act?id=[&fingerprint=]`` or ``DELETE show/scene?id=...``.
+
+    In one transaction: joins the running order up (promoting the next first act or
+    scene), removes the crew assignments the delete strands on other scenes, deletes
+    the item's script lines from every revision (with cue placements, cuts and line
+    parts), its allocations and crew assignments, an act's scenes and past interval
+    records, and the item. A draft answers 409 ``draft``; a ``fingerprint`` that no
+    longer matches the impact answers 409 ``impact_changed`` with the new impact.
+    Leaving ``fingerprint`` out skips that check (older clients). A refused or failed
+    delete changes nothing.
+
+    :param controller: The request handler
+    :param kind: ``act`` or ``scene``
+    """
+    model, _, noun = _DELETE_KINDS[kind]
+    show_id = controller.get_current_show()["id"]
+    with controller.make_session() as session:
+        show = session.get(Show, show_id)
+        if not show:
+            controller.set_status(404)
+            await controller.finish({"message": ERROR_SHOW_NOT_FOUND})
+            return
+        controller.requires_role(show, Role.WRITE)
+        item_id = _parse_item_id(controller)
+        if item_id is None:
+            return
+        if _find_item(controller, session, show, kind, item_id) is None:
+            return
+
+        blocking = check_script_draft(session, show)
+        if blocking:
+            await respond_refused(controller, DraftBlocked(blocking))
+            return
+
+        plan = plan_delete(session, show, kind, item_id)
+        impact = build_impact(session, show, plan)
+        expected = controller.get_argument("fingerprint", None)
+        if expected is not None and expected != impact["fingerprint"]:
+            impact["draft"] = None
+            controller.set_status(409)
+            await controller.finish(
+                {
+                    "message": f"What deleting this {noun} removes has changed",
+                    "reason": REASON_IMPACT_CHANGED,
+                    "impact": impact,
+                }
+            )
+            return
+
+        try:
+            removed = apply_validated_change(
+                session,
+                show,
+                plan.snapshot,
+                plan.ordered,
+                removed_acts=plan.removed_acts,
+                removed_scenes=[] if kind == KIND_ACT else [item_id],
+            )
+        except (ChangeRefused, DraftBlocked) as error:
+            session.rollback()
+            await respond_refused(controller, error)
+            return
+
+        deleted_lines = delete_script_lines(
+            session, plan.removed_scenes, plan.line_act_ids
+        )
+        delete_interval_records(session, plan.removed_acts)
+        session.delete(session.get(model, item_id))
+        session.commit()
+        # Numbered cue events must be recorded straight after the commit.
+        cue_events = [
+            controller.application.event_log.record(
+                CUE_EVENT_CHANNEL, "LOAD_CUES", {}, scope=str(revision_id)
+            )
+            for revision_id in sorted(deleted_lines.cue_revision_ids)
+        ]
+        token = order_token(load_snapshot(session, show))
+
+    impact["draft"] = None
+    controller.set_status(200)
+    await controller.finish(
+        {
+            "message": f"Successfully deleted {noun}",
+            "token": token,
+            "removed_crew_assignments": removed,
+            "deleted": impact,
+        }
+    )
+    await notify_order_changed(controller.application, removed)
+    await notify_content_deleted(
+        controller.application, impact, deleted_lines, cue_events
+    )
+
+
+async def notify_content_deleted(application, impact, deleted_lines, cue_events):
+    """
+    Tell clients about what a delete removed besides the order, and rebuild the
+    compiled script of every revision that lost lines.
+
+    :param application: The Tornado application
+    :param impact: The impact of the delete
+    :param deleted_lines: What :func:`delete_script_lines` removed
+    :param cue_events: Numbered ``LOAD_CUES`` events recorded after the commit
+    """
+    for event in cue_events:
+        await application.ws_send_event(event)
+    allocations = impact["allocations"]
+    for kind, action in (
+        ("mics", "GET_MIC_ALLOCATIONS"),
+        ("props", "GET_PROPS_LIST"),
+        ("scenery", "GET_SCENERY_LIST"),
+        ("crew", "GET_CREW_ASSIGNMENTS"),
+    ):
+        if allocations.get(kind):
+            await application.ws_send_to_all("NOOP", action, {})
+    for page in sorted(set().union(*deleted_lines.pages.values())):
+        await application.ws_send_to_all("NOOP", "SCRIPT_PAGE_CHANGED", {"page": page})
+    for revision_id in sorted(deleted_lines.revision_ids):
+        IOLoop.current().add_callback(
+            partial(CompiledScript.compile_script, application, revision_id)
+        )

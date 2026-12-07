@@ -5,6 +5,7 @@ from digi_server.logger import get_logger
 from models.script import Script
 from models.show import Show
 from rbac.role import Role
+from services.script_draft_status import get_draft_status
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import requires_show
@@ -55,3 +56,25 @@ class ScriptDraftController(BaseAPIController):
 
         self.set_status(200)
         await self.finish({"message": "Draft discarded"})
+
+
+@ApiRoute("show/script/draft_status", ApiVersion.V1)
+class ScriptDraftStatusController(BaseAPIController):
+    @requires_show
+    def get(self):
+        """Return whether the script has an active draft on any revision.
+
+        The body is ``{state: "none" | "editing" | "draft", revision_ids: [...]}``
+        (see :func:`services.script_draft_status.get_draft_status`). Changes are
+        pushed as the ``GET_SCRIPT_DRAFT_STATUS`` websocket action, with the same
+        body as its data.
+        """
+        with self.make_session() as session:
+            show = session.get(Show, self.get_current_show()["id"])
+            if not show:
+                self.set_status(404)
+                self.finish({"message": ERROR_SHOW_NOT_FOUND})
+                return
+            status = get_draft_status(session, show)
+        self.set_status(200)
+        self.finish(status)

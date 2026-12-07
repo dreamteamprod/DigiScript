@@ -168,6 +168,13 @@ REASON_BLOCK_CHANGED = "block_changed"
 
 ItemKey = Tuple[str, int]
 
+#: Whether deleting an allocated scene also removes the item's SET on the first scene
+#: and STRIKE on the last scene of the block the deleted scene leaves (``block_changed``
+#: rule applied to deletes). Not yet confirmed by the product owner for deletes; set
+#: to ``False`` to strand only assignments that stop being on a boundary
+#: (``not_on_boundary``).
+DELETED_SCENES_DISTURB_BLOCKS = True
+
 
 def _block_containing(blocks: List[Block], scene_id: int) -> Block | None:
     return next((b for b in blocks if scene_id in b.scene_ids), None)
@@ -279,7 +286,9 @@ def find_affected_crew_assignments(
         return []
 
     moved = moved_scenes(list(old_order), list(new_order))
-    disturbed = moved | {s for a in old_order for s in a.scenes if s in gone}
+    disturbed = set(moved)
+    if DELETED_SCENES_DISTURB_BLOCKS:
+        disturbed |= {s for a in old_order for s in a.scenes if s in gone}
     allocations = _load_allocations(session)
 
     cache: Dict[ItemKey, _ItemBlocks] = {}
