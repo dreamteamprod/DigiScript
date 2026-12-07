@@ -114,7 +114,8 @@ export class EventChannel {
 
   /**
    * A socket is open (again). If still waiting, ask on it after the usual wait, which lets the
-   * reload a reconnect triggers land first and raise the target, with a fresh retry budget.
+   * reload a reconnect triggers land first and raise the target. The retry budget is the one
+   * `disconnected()` reset.
    */
   connected(): void {
     this.offline = false;
@@ -369,8 +370,12 @@ export function getEventChannel(name: string): EventChannel {
   return channel;
 }
 
-/** Whether the socket is down, for channels created meanwhile. */
-let socketDown = false;
+/**
+ * Whether the socket is down, for channels created meanwhile. It starts down: until the first
+ * socket opens no replay can be sent, so a gap found before then waits for it rather than giving
+ * up. A channel whose socket never opens therefore stays `waiting`.
+ */
+let socketDown = true;
 
 /** The socket closed: hold every channel's gap resolution until it is back. */
 export function markEventChannelsDisconnected(): void {
@@ -392,5 +397,5 @@ export function markEventChannelsStale(): void {
 /** Drop every channel (tests). */
 export function resetEventChannels(): void {
   channels.clear();
-  socketDown = false;
+  socketDown = true;
 }

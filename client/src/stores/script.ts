@@ -61,7 +61,7 @@ const CUES_CHANNEL = 'cues';
 // different Pinia (a test, say) takes over.
 let cueSubscription: { owner: unknown; off: () => void } | null = null;
 
-/** Order in which `loadCues` requests were issued, and the newest one applied. */
+/** Order in which `loadCues` requests were issued, and that of the snapshot shown. */
 let cueLoadsIssued = 0;
 let cueLoadApplied = 0;
 
@@ -507,7 +507,8 @@ export const useScriptStore = defineStore('script', {
         } else if (seq < cueLoadApplied) {
           return true;
         }
-        cueLoadApplied = Math.max(cueLoadApplied, seq);
+        // The issue order of the snapshot now shown, which a tie is judged against.
+        cueLoadApplied = seq;
         this.cues = data.cues;
         this.cueGroups = data.cue_groups ?? [];
         // Missing entries mean "position unknown", never "first line".

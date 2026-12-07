@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { watch } from 'vue';
+import { toast } from '@/js/toast';
 import { resetReconnectStateForTests, useWebSocket } from './useWebSocket';
 import { useScriptStore } from '@/stores/script';
 import { useWebSocketStore } from '@/stores/websocket';
@@ -207,6 +208,52 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
     }
   });
 
+  it('resumes channels on open even if the reconnect toast throws', async () => {
+    vi.useFakeTimers();
+    try {
+      socket.onerror?.();
+      socket.readyState = 3;
+      socket.onclose?.();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const next = FakeWebSocket.instances.at(-1)!;
+      const channel = getEventChannel('widgets');
+      const connected = vi.spyOn(channel, 'connected');
+      vi.mocked(toast.success).mockImplementationOnce(() => {
+        throw new Error('toast failed');
+      });
+      await next.onopen?.();
+      expect(toast.success).toHaveBeenCalled();
+      expect(connected).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a late close from a socket that was already replaced', async () => {
+    vi.useFakeTimers();
+    try {
+      const old = socket;
+      old.readyState = 3;
+      old.onclose?.();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const next = FakeWebSocket.instances.at(-1)!;
+      expect(next).not.toBe(old);
+      next.onopen?.();
+      const channel = getEventChannel('widgets');
+      const disconnected = vi.spyOn(channel, 'disconnected');
+
+      old.onclose?.();
+      expect(disconnected).not.toHaveBeenCalled();
+      next.readyState = 3;
+      next.onclose?.();
+      expect(disconnected).toHaveBeenCalledTimes(1);
+      // Let the reconnect this schedules happen, so later tests start on an open socket.
+      await vi.advanceTimersByTimeAsync(60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks channels stale on a reconnect, but not on the first open', async () => {
     const stale = vi.fn();
     getEventChannel('widgets').onStale(stale);
@@ -231,6 +278,7 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
   it('sends replay requests over the socket, and reports false when it is not open', async () => {
     vi.useFakeTimers();
     try {
+      socket.onopen?.();
       const channel = getEventChannel('widgets');
       channel.adoptSnapshot({ epoch: 'e1', version: 0 });
       channel.adoptSnapshot({ epoch: 'e1', version: 2 });
@@ -240,7 +288,7 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
         DATA: expect.objectContaining({ channel: 'widgets', epoch: 'e1', since: 0 }),
       });
 
-      // A closed socket cannot carry the request: the channel gives up rather than wait.
+      // A socket that fails to send without having closed: the channel gives up rather than wait.
       socket.readyState = 3;
       const other = getEventChannel('gadgets');
       other.adoptSnapshot({ epoch: 'e1', version: 0 });

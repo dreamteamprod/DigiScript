@@ -215,9 +215,12 @@ function connect(): void {
   const wsURL = getWebSocketURL();
 
   log.debug('Connecting to WebSocket:', wsURL);
-  ws = new WebSocket(wsURL);
+  const socket = new WebSocket(wsURL);
+  ws = socket;
 
   ws.onopen = async () => {
+    // First, and outside the try: nothing below may leave the channels offline.
+    markEventChannelsConnected();
     try {
       const attempts = Math.max(errorCount, tooBigCount);
       const wasErrored = attempts > 0;
@@ -231,7 +234,6 @@ function connect(): void {
         stableTimer = null;
         tooBigCount = 0;
       }, STABLE_CONNECTION_MS);
-      markEventChannelsConnected();
       // Any reconnect, clean close included, may have lost events.
       if (hasConnected) markEventChannelsStale();
       hasConnected = true;
@@ -257,7 +259,8 @@ function connect(): void {
 
   ws.onclose = (event?: CloseEvent) => {
     wsStore.$patch({ isConnected: false, authenticated: false });
-    markEventChannelsDisconnected();
+    // A late close from a socket already replaced must not take the new one's channels offline.
+    if (ws === socket) markEventChannelsDisconnected();
     if (stableTimer) {
       clearTimeout(stableTimer);
       stableTimer = null;

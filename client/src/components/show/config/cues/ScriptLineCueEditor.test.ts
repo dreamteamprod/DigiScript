@@ -12,6 +12,7 @@ import {
   GAP_WAIT_MS,
   REPLAY_TIMEOUT_MS,
   getEventChannel,
+  markEventChannelsConnected,
   resetEventChannels,
   setEventChannelSender,
 } from '@/js/eventChannel';
@@ -958,6 +959,8 @@ describe('ScriptLineCueEditor while the cue snapshot is behind the cue events', 
   beforeEach(() => {
     setActivePinia(createPinia());
     resetEventChannels();
+    // These tests model an open socket.
+    markEventChannelsConnected();
     confirmMock.mockReset();
     localStorage.clear();
     vi.useFakeTimers();

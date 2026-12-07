@@ -4869,7 +4869,8 @@ class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
         ws_user, _ = await self._connect_and_auth(self.alice_id)
         with self.assertNoLogs("DigiScript", level="INFO"):
             await self._replay(ws_user, "demo", -5)
-            await self._replay(ws_user, "demo", 99)
+            await self._replay(ws_user, "unknown", 0)
+            await self._replay(ws_user, "demo", 2**53, epoch="other")
 
     @gen_test
     async def test_authenticated_reset_on_a_known_channel_logs_at_info(self):
@@ -4877,10 +4878,14 @@ class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
         self._app.event_log.record("demo", "DO_IT", {})
         with self.assertLogs("DigiScript", level="INFO") as logs:
             data = await self._replay(ws, "demo", 0, epoch="other")
+            # After a restart ``since`` is from the old epoch and may exceed the new
+            # version: still a real client, still INFO.
+            await self._replay(ws, "demo", 99, epoch="other")
         self.assertTrue(data["reset"])
-        self.assertTrue(
-            any("INFO" in o and "different epoch" in o for o in logs.output)
-        )
+        resets = [o for o in logs.output if "different epoch" in o]
+        self.assertEqual(2, len(resets))
+        self.assertTrue(all(o.startswith("INFO") for o in resets))
+        self.assertIn("since 99:", resets[1])
 
     @gen_test
     async def test_huge_since_is_not_written_to_the_log(self):
@@ -4888,9 +4893,12 @@ class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
         self._app.event_log.record("demo", "DO_IT", {})
         with self.assertLogs("DigiScript", level="DEBUG") as logs:
             await self._replay(ws, "demo", -(10**1000))
-        line = next(o for o in logs.output if "EVENTS_REPLAY reset" in o)
-        self.assertIn("out of range", line)
-        self.assertLess(len(line), 300)
+            await self._replay(ws, "demo", 10**1000, epoch="other")
+        lines = [o for o in logs.output if "EVENTS_REPLAY reset" in o]
+        self.assertEqual(2, len(lines))
+        for line in lines:
+            self.assertIn("out of range", line)
+            self.assertLess(len(line), 300)
 
     @gen_test
     async def test_broadcast_survives_a_client_leaving_during_it(self):

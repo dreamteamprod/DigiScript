@@ -696,6 +696,63 @@ describe('script store cue event channel', () => {
     expect(store.cueSyncState).toBe('waiting');
   });
 
+  it('after a higher version wins out of order, a later-issued tie still wins', async () => {
+    const pending: ((value: unknown) => void)[] = [];
+    const later = () =>
+      new Promise((resolve) => {
+        pending.push(resolve);
+      });
+    const fetches = [
+      Promise.resolve(ok(snapshot(1))),
+      later(),
+      later(),
+      Promise.resolve(ok({ ...snapshot(1), cues: { '1': [{ id: 4 }] } })),
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+
+    const second = store.loadCues();
+    const third = store.loadCues();
+    await store.loadCues();
+    pending[0](ok({ ...snapshot(3, 1), cues: { '1': [{ id: 2 }] } }));
+    await second;
+    pending[1](ok({ ...snapshot(3, 2), cues: { '1': [{ id: 3 }] } }));
+    await third;
+
+    expect(store.cues['1'][0].id).toBe(3);
+    expect(getEventChannel('cues').scope).toBe('2');
+  });
+
+  it('across epochs, the later-issued load wins whatever its version', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetches = [
+      Promise.resolve(ok(snapshot(3))),
+      first,
+      Promise.resolve(ok({ ...snapshot(0), epoch: 'epoch-b', cues: { '1': [{ id: 8 }] } })),
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+
+    const earlier = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok({ ...snapshot(5), epoch: 'epoch-a', cues: { '1': [{ id: 6 }] } }));
+    await earlier;
+
+    expect(store.cues['1'][0].id).toBe(8);
+    expect(store.cuesPosition?.epoch).toBe('epoch-b');
+  });
+
   it('takes a reload at the same version after a revision switch', async () => {
     const bodies = [
       { ...snapshot(2, 1), cues: { '1': [{ id: 5 }] } },

@@ -106,6 +106,8 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
     )
     # Largest serialised ``events`` list a replay reply may carry; bigger means reset.
     REPLAY_MAX_BYTES = 512 * 1024
+    # Largest integer a browser client can send exactly (``Number.MAX_SAFE_INTEGER``).
+    REPLAY_MAX_SINCE = 2**53 - 1
 
     def __init__(self, application, request, **kwargs):
         super().__init__(application, request, **kwargs)
@@ -612,8 +614,9 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         ``request_id`` are both strings, since without them the client could not
         route or match it. The op needs no authentication, so what a client sends
         is logged at debug level unless the socket is authenticated, the channel is
-        one it may read and ``since`` is in range; logged channel names are
-        truncated.
+        one it may read and ``since`` is between 0 and ``REPLAY_MAX_SINCE``; a
+        ``since`` outside that is logged as "out of range", and logged channel names
+        are truncated.
 
         :param message: The full parsed message dict.
         """
@@ -639,11 +642,11 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             channel, data.get("epoch"), since
         )
         if events is None:
-            trusted = (
-                allowed and self.current_user_id is not None and 0 <= since <= version
-            )
+            # ``since`` may be from an earlier epoch, so it is not compared with ``version``.
+            in_range = 0 <= since <= self.REPLAY_MAX_SINCE
+            trusted = allowed and self.current_user_id is not None and in_range
             log = get_logger().info if trusted else get_logger().debug
-            shown_since = since if 0 <= since <= version else "out of range"
+            shown_since = since if in_range else "out of range"
             log(
                 f"EVENTS_REPLAY reset for channel {channel[:64]!r} "
                 f"since {shown_since}: {reason}"

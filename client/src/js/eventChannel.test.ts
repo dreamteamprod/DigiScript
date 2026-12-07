@@ -530,11 +530,34 @@ describe('getEventChannel', () => {
     expect(getEventChannel('a')).not.toBe(getEventChannel('b'));
   });
 
+  it('holds a gap found before the first socket opens, rather than giving up', () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn(() => false);
+      setEventChannelSender(send);
+      const channel = getEventChannel('early');
+      channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+      channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+      vi.advanceTimersByTime(GAP_WAIT_MS * 4);
+      expect(send).not.toHaveBeenCalled();
+      expect(channel.state.value).toBe('waiting');
+
+      send.mockReturnValue(true);
+      markEventChannelsConnected();
+      vi.advanceTimersByTime(GAP_WAIT_MS);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      setEventChannelSender(() => false);
+      vi.useRealTimers();
+    }
+  });
+
   it('sends through the wired sender', () => {
     vi.useFakeTimers();
     try {
       const send = vi.fn(() => true);
       setEventChannelSender(send);
+      markEventChannelsConnected();
       const channel = getEventChannel('gadgets');
       channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
       channel.adoptSnapshot({ epoch: EPOCH, version: 1 });
