@@ -4855,6 +4855,44 @@ class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
         self.assertNotIn("x" * 65, line)
 
     @gen_test
+    async def test_client_controlled_failures_never_log_at_info(self):
+        ws_anon, _ = await self._connect_and_auth()
+        self._app.event_log.record("demo", "DO_IT", {})
+        with self.assertNoLogs("DigiScript", level="INFO"):
+            await ws_anon.write_message(
+                json.dumps({"OP": "EVENTS_REPLAY", "DATA": "x"})
+            )
+            await self._replay(ws_anon, "demo", True)
+            await self._replay(ws_anon, "unknown", 0)
+            await self._replay(ws_anon, "demo", 0, epoch="other")
+            await self._replay(ws_anon, "demo", -5)
+        ws_user, _ = await self._connect_and_auth(self.alice_id)
+        with self.assertNoLogs("DigiScript", level="INFO"):
+            await self._replay(ws_user, "demo", -5)
+            await self._replay(ws_user, "demo", 99)
+
+    @gen_test
+    async def test_authenticated_reset_on_a_known_channel_logs_at_info(self):
+        ws, _ = await self._connect_and_auth(self.alice_id)
+        self._app.event_log.record("demo", "DO_IT", {})
+        with self.assertLogs("DigiScript", level="INFO") as logs:
+            data = await self._replay(ws, "demo", 0, epoch="other")
+        self.assertTrue(data["reset"])
+        self.assertTrue(
+            any("INFO" in o and "different epoch" in o for o in logs.output)
+        )
+
+    @gen_test
+    async def test_huge_since_is_not_written_to_the_log(self):
+        ws, _ = await self._connect_and_auth()
+        self._app.event_log.record("demo", "DO_IT", {})
+        with self.assertLogs("DigiScript", level="DEBUG") as logs:
+            await self._replay(ws, "demo", -(10**1000))
+        line = next(o for o in logs.output if "EVENTS_REPLAY reset" in o)
+        self.assertIn("out of range", line)
+        self.assertLess(len(line), 300)
+
+    @gen_test
     async def test_broadcast_survives_a_client_leaving_during_it(self):
         sent = []
 

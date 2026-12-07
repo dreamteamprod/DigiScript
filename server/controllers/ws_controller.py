@@ -4,7 +4,7 @@ import base64
 import datetime
 import json
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Awaitable, Dict, Optional, Tuple, Union
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -607,12 +607,13 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         range, an audience mismatch, an unauthenticated socket on a per-user
         channel, or an oversized reply.
 
-        A malformed request (``DATA`` not an object, or ``channel`` not a string, or
-        ``since`` not an integer) is logged at debug level. It gets a ``reset`` reply
-        only when ``channel`` and ``request_id`` are both strings, since without them
-        the client could not route or match the reply. The op needs no
-        authentication, so nothing here logs above debug level for input a client
-        controls, and logged channel names are truncated.
+        A malformed request (``DATA`` not an object, ``channel`` not a string, or
+        ``since`` not an integer) gets a ``reset`` reply only when ``channel`` and
+        ``request_id`` are both strings, since without them the client could not
+        route or match it. The op needs no authentication, so what a client sends
+        is logged at debug level unless the socket is authenticated, the channel is
+        one it may read and ``since`` is in range; logged channel names are
+        truncated.
 
         :param message: The full parsed message dict.
         """
@@ -621,10 +622,8 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             get_logger().debug("Ignored EVENTS_REPLAY: DATA must be an object")
             return
         channel = data.get("channel")
-        epoch = data.get("epoch")
         since = data.get("since")
         request_id = data.get("request_id")
-        event_log = self.application.event_log
         if (
             not isinstance(channel, str)
             or not isinstance(since, int)
@@ -636,43 +635,49 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 await self._send_events_replay(channel, request_id, 0, None)
             return
 
-        _, version = event_log.current(channel)
-        known, audience_user = event_log.audience(channel)
-        allowed = known and (
-            audience_user is None or audience_user == self.current_user_id
+        allowed, version, events, reason = self._collect_replay(
+            channel, data.get("epoch"), since
         )
-        events = None
-        if not allowed:
-            reason = "unknown channel or not permitted"
-        elif epoch != event_log.epoch:
-            reason = "different epoch"
-        else:
-            events = event_log.since(channel, since)
-            reason = "events aged out"
-
-        if events is not None:
-            events = [
-                {
-                    "version": e.version,
-                    "action": e.action,
-                    "data": e.data,
-                    "scope": e.scope,
-                }
-                for e in events
-            ]
-            if len(json.dumps(events)) > self.REPLAY_MAX_BYTES:
-                events = None
-                reason = "reply too large"
-
         if events is None:
-            log = get_logger().debug if not allowed else get_logger().info
+            trusted = (
+                allowed and self.current_user_id is not None and 0 <= since <= version
+            )
+            log = get_logger().info if trusted else get_logger().debug
+            shown_since = since if 0 <= since <= version else "out of range"
             log(
                 f"EVENTS_REPLAY reset for channel {channel[:64]!r} "
-                f"since {since}: {reason}"
+                f"since {shown_since}: {reason}"
             )
-        await self._send_events_replay(
-            channel, request_id, version if allowed else 0, events
-        )
+        await self._send_events_replay(channel, request_id, version, events)
+
+    def _collect_replay(
+        self, channel: str, epoch, since: int
+    ) -> Tuple[bool, int, Optional[list], str]:
+        """Work out an ``EVENTS_REPLAY`` reply.
+
+        :param channel: Channel as the client named it.
+        :param epoch: Epoch the client holds.
+        :param since: Last version the client received.
+        :return: ``(allowed, version, events, reason)``; ``events`` is ``None`` for a
+            reset, and ``version`` is 0 when not disclosed.
+        """
+        event_log = self.application.event_log
+        known, audience_user = event_log.audience(channel)
+        if not known or audience_user not in (None, self.current_user_id):
+            return False, 0, None, "unknown channel or not permitted"
+        _, version = event_log.current(channel)
+        if epoch != event_log.epoch:
+            return True, version, None, "different epoch"
+        found = event_log.since(channel, since)
+        if found is None:
+            return True, version, None, "events aged out"
+        events = [
+            {"version": e.version, "action": e.action, "data": e.data, "scope": e.scope}
+            for e in found
+        ]
+        if len(json.dumps(events)) > self.REPLAY_MAX_BYTES:
+            return True, version, None, "reply too large"
+        return True, version, events, ""
 
     async def _send_events_replay(
         self, channel: str, request_id, version: int, events: Optional[list]

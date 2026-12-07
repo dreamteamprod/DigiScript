@@ -2797,9 +2797,12 @@ class TestCueEventVersioning(DigiScriptTestCase):
             for name in ("flush", "commit", "rollback", "close")
         }
 
+        flushed_with_changes = []
+
         def flush(session, *args, **kwargs):
             if session.new or session.dirty or session.deleted:
                 uncommitted.add(session)
+                flushed_with_changes.append(session)
             return originals["flush"](session, *args, **kwargs)
 
         def settle(name):
@@ -2822,6 +2825,8 @@ class TestCueEventVersioning(DigiScriptTestCase):
             patch.object(DigiDBSession, "close", new=settle("close")),
         ):
             self._post_cue("1")
+        # Without this, a session class other than DigiDBSession would pass vacuously.
+        self.assertTrue(flushed_with_changes)
         self.assertEqual([0], seen_at_record)
 
     def test_get_reads_the_position_after_the_cues(self):

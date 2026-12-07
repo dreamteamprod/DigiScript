@@ -496,15 +496,18 @@ export const useScriptStore = defineStore('script', {
           channel != null && epoch != null && typeof version === 'number'
             ? { channel, epoch, version }
             : null;
-        // Responses can arrive out of order. Skip one for a request issued before the one
-        // already shown (this also covers changes that record no cue event, such as a
-        // revision switch, which leave two crossing responses at the same version), and one
-        // older than what is shown by version, which another client's load cannot reorder.
+        // Responses can arrive out of order. Within one epoch the version decides: never put
+        // a lower one over a higher one, always take a higher one, even from a request issued
+        // earlier. When versions cannot tell (equal, as either side of a revision switch, which
+        // records no cue event, or a different epoch), the request issued later wins.
         const shown = this.cuesPosition;
-        const olderVersion =
-          position != null && shown?.epoch === position.epoch && position.version < shown.version;
-        if (seq < cueLoadApplied || olderVersion) return true;
-        cueLoadApplied = seq;
+        const sameEpoch = position != null && shown?.epoch === position.epoch;
+        if (sameEpoch && position.version !== shown.version) {
+          if (position.version < shown.version) return true;
+        } else if (seq < cueLoadApplied) {
+          return true;
+        }
+        cueLoadApplied = Math.max(cueLoadApplied, seq);
         this.cues = data.cues;
         this.cueGroups = data.cue_groups ?? [];
         // Missing entries mean "position unknown", never "first line".

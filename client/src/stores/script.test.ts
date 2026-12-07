@@ -669,6 +669,71 @@ describe('script store cue event channel', () => {
     expect(getEventChannel('cues').scope).toBe('2');
   });
 
+  it('takes a higher version even from a request issued earlier', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetches = [
+      Promise.resolve(ok(snapshot(1))),
+      first,
+      Promise.resolve(ok({ ...snapshot(1), cues: { '1': [{ id: 5 }] } })),
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+
+    const earlier = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok({ ...snapshot(3), cues: { '1': [{ id: 7 }] } }));
+    await earlier;
+
+    expect(store.cues['1'][0].id).toBe(7);
+    // The v2-v3 gap is noticed rather than hidden behind a stale v1.
+    expect(store.cueSyncState).toBe('waiting');
+  });
+
+  it('takes a reload at the same version after a revision switch', async () => {
+    const bodies = [
+      { ...snapshot(2, 1), cues: { '1': [{ id: 5 }] } },
+      { ...snapshot(2, 2), cues: { '1': [{ id: 9 }] } },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(bodies.shift()))
+    );
+    const store = useScriptStore();
+
+    await store.loadCues();
+    await store.loadCues();
+
+    expect(store.cues['1'][0].id).toBe(9);
+    expect(getEventChannel('cues').scope).toBe('2');
+  });
+
+  it('a later load that fails does not block an earlier one that succeeds', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetches = [first, Promise.resolve({ ok: false, json: async () => ({}) })];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+
+    const earlier = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok({ ...snapshot(1), cues: { '1': [{ id: 5 }] } }));
+    await earlier;
+
+    expect(store.cues['1'][0].id).toBe(5);
+  });
+
   it('takes a lower version from a restarted server', async () => {
     const restarted = { ...snapshot(0), epoch: 'epoch-b', cues: { '1': [{ id: 5 }] } };
     const bodies = [snapshot(3), restarted];

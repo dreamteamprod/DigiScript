@@ -5,6 +5,8 @@ import {
   MAX_REPLAY_RETRIES,
   REPLAY_TIMEOUT_MS,
   getEventChannel,
+  markEventChannelsConnected,
+  markEventChannelsDisconnected,
   resetEventChannels,
   setEventChannelSender,
 } from './eventChannel';
@@ -240,23 +242,94 @@ describe('EventChannel', () => {
     expect(send).toHaveBeenCalledTimes(1);
     const stranded = lastRequestId();
 
-    channel.reconnected();
-    channel.adoptSnapshot({ epoch: EPOCH, version: 3 });
+    channel.disconnected();
+    channel.connected();
+    // No new snapshot needed: the channel re-arms on its own.
     vi.advanceTimersByTime(GAP_WAIT_MS);
     expect(send).toHaveBeenCalledTimes(2);
     expect(lastRequestId()).not.toBe(stranded);
 
-    channel.handleReplay(reply({ version: 3, events: [ev(1), ev(2), ev(3)] }));
+    channel.handleReplay(reply({ version: 2, events: [ev(1), ev(2)] }));
     expect(channel.state.value).toBe('settled');
-    expect(seen).toEqual([1, 2, 3]);
+    expect(seen).toEqual([1, 2]);
+    // The stranded request's timeout was cleared, so it cannot rebase later.
+    vi.advanceTimersByTime(REPLAY_TIMEOUT_MS * 2);
+    expect(channel.state.value).toBe('settled');
   });
 
-  it('does nothing on a reconnect with no replay in flight', () => {
+  it('holds a gap through an outage longer than the replay timeout', () => {
     channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
-    channel.reconnected();
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.disconnected();
+
+    vi.advanceTimersByTime((GAP_WAIT_MS + REPLAY_TIMEOUT_MS) * 4);
+    expect(channel.state.value).toBe('waiting');
+    expect(send).toHaveBeenCalledTimes(1);
+
+    channel.connected();
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    channel.handleReplay(reply({ version: 2, events: [ev(1), ev(2)] }));
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it('does not ask while offline, even for a gap found then', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.disconnected();
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    vi.advanceTimersByTime(GAP_WAIT_MS * 4);
+    expect(send).not.toHaveBeenCalled();
+    expect(channel.state.value).toBe('waiting');
+    channel.connected();
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing on a reconnect with nothing missing', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.disconnected();
+    channel.connected();
     vi.advanceTimersByTime(GAP_WAIT_MS + REPLAY_TIMEOUT_MS);
     expect(send).not.toHaveBeenCalled();
     expect(channel.state.value).toBe('settled');
+  });
+
+  it('gives a gap a fresh retry budget on a new socket', () => {
+    channel.adoptSnapshot({ epoch: EPOCH, version: 0 });
+    channel.adoptSnapshot({ epoch: EPOCH, version: 2 });
+    for (let i = 0; i < MAX_REPLAY_RETRIES; i++) {
+      vi.advanceTimersByTime(GAP_WAIT_MS);
+      channel.handleReplay(reply({ version: 1 }));
+    }
+    channel.disconnected();
+    channel.connected();
+    vi.advanceTimersByTime(GAP_WAIT_MS);
+    channel.handleReplay(reply({ version: 1 }));
+    expect(channel.state.value).toBe('waiting');
+  });
+
+  it('marks every channel disconnected and connected, including ones made while down', () => {
+    resetEventChannels();
+    setEventChannelSender(send);
+    try {
+      const existing = getEventChannel('one');
+      existing.adoptSnapshot({ epoch: EPOCH, version: 0 });
+      markEventChannelsDisconnected();
+      existing.adoptSnapshot({ epoch: EPOCH, version: 1 });
+      const later = getEventChannel('two');
+      later.adoptSnapshot({ epoch: EPOCH, version: 0 });
+      later.adoptSnapshot({ epoch: EPOCH, version: 1 });
+      vi.advanceTimersByTime(GAP_WAIT_MS * 2);
+      expect(send).not.toHaveBeenCalled();
+
+      markEventChannelsConnected();
+      vi.advanceTimersByTime(GAP_WAIT_MS);
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      setEventChannelSender(() => false);
+      resetEventChannels();
+    }
   });
 
   it('starts each new gap with a fresh retry budget', () => {

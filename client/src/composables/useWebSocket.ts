@@ -8,7 +8,13 @@ import { useUserStore } from '@/stores/user';
 import { useShowStore } from '@/stores/show';
 import router from '@/router';
 import { getWebSocketURL } from '@/js/utils';
-import { getEventChannel, setEventChannelSender, markEventChannelsStale } from '@/js/eventChannel';
+import {
+  getEventChannel,
+  setEventChannelSender,
+  markEventChannelsStale,
+  markEventChannelsConnected,
+  markEventChannelsDisconnected,
+} from '@/js/eventChannel';
 import type { EventsReplayReply } from '@/types/api/events';
 import type { WsMessage } from '@/types/api/websocket';
 
@@ -225,6 +231,7 @@ function connect(): void {
         stableTimer = null;
         tooBigCount = 0;
       }, STABLE_CONNECTION_MS);
+      markEventChannelsConnected();
       // Any reconnect, clean close included, may have lost events.
       if (hasConnected) markEventChannelsStale();
       hasConnected = true;
@@ -250,6 +257,7 @@ function connect(): void {
 
   ws.onclose = (event?: CloseEvent) => {
     wsStore.$patch({ isConnected: false, authenticated: false });
+    markEventChannelsDisconnected();
     if (stableTimer) {
       clearTimeout(stableTimer);
       stableTimer = null;

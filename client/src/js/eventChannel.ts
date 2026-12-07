@@ -69,10 +69,13 @@ export class EventChannel {
   private replayTimer: Timer | null = null;
   private requestId: string | null = null;
   private retries = 0;
+  /** True while the socket is down: no replay can be sent, so none is attempted. */
+  private offline: boolean;
 
-  constructor(name: string, deps: EventChannelDeps) {
+  constructor(name: string, deps: EventChannelDeps, offline = false) {
     this.name = name;
     this.deps = deps;
+    this.offline = offline;
   }
 
   /** The scope of the snapshot last adopted (null before the first, or if it had none). */
@@ -100,15 +103,22 @@ export class EventChannel {
   }
 
   /**
-   * The socket was replaced. A replay request sent on the old one can never be answered, so
-   * forget it and, if still waiting, ask again on the new socket after the usual wait (which
-   * lets the reload a reconnect triggers land first and raise the target).
+   * The socket went down. A request sent on it can never be answered, and none can be sent
+   * until it is back, so stop every timer but stay `waiting`: an outage is not a reason to
+   * give up on events the server still holds.
    */
-  reconnected(): void {
-    if (this.requestId === null) return;
-    this.requestId = null;
-    this.clearReplayTimer();
-    if (this.state.value === 'waiting' && this.gapTimer === null) this.armGapTimer();
+  disconnected(): void {
+    this.offline = true;
+    this.cancelResolution();
+  }
+
+  /**
+   * A socket is open (again). If still waiting, ask on it after the usual wait, which lets the
+   * reload a reconnect triggers land first and raise the target, with a fresh retry budget.
+   */
+  connected(): void {
+    this.offline = false;
+    if (this.state.value === 'waiting') this.armGapTimer();
   }
 
   /** Tell the adopter to reload (see `onStale`). */
@@ -160,9 +170,7 @@ export class EventChannel {
     this.target = Math.max(this.target, position.version);
     if (this.state.value !== 'waiting') this.setState('waiting');
     this.advance();
-    if (this.state.value === 'waiting' && this.gapTimer === null && this.requestId === null) {
-      this.armGapTimer();
-    }
+    if (this.state.value === 'waiting' && this.requestId === null) this.armGapTimer();
   }
 
   /** Handle the reply to a replay request this channel sent. */
@@ -251,6 +259,8 @@ export class EventChannel {
   }
 
   private armGapTimer(): void {
+    // Offline, `connected()` arms it once there is a socket to ask on.
+    if (this.offline || this.gapTimer !== null) return;
     this.gapTimer = setTimeout(() => this.startReplay(), GAP_WAIT_MS);
   }
 
@@ -353,21 +363,34 @@ export function setEventChannelSender(send: EventSender): void {
 export function getEventChannel(name: string): EventChannel {
   let channel = channels.get(name);
   if (!channel) {
-    channel = new EventChannel(name, { send: (message) => sender(message) });
+    channel = new EventChannel(name, { send: (message) => sender(message) }, socketDown);
     channels.set(name, channel);
   }
   return channel;
 }
 
+/** Whether the socket is down, for channels created meanwhile. */
+let socketDown = false;
+
+/** The socket closed: hold every channel's gap resolution until it is back. */
+export function markEventChannelsDisconnected(): void {
+  socketDown = true;
+  for (const channel of channels.values()) channel.disconnected();
+}
+
+/** A socket opened: resume gap resolution on it. */
+export function markEventChannelsConnected(): void {
+  socketDown = false;
+  for (const channel of channels.values()) channel.connected();
+}
+
 /** After a reconnect, events may have been missed with nothing to say so: reload adopters. */
 export function markEventChannelsStale(): void {
-  for (const channel of channels.values()) {
-    channel.reconnected();
-    channel.markStale();
-  }
+  for (const channel of channels.values()) channel.markStale();
 }
 
 /** Drop every channel (tests). */
 export function resetEventChannels(): void {
   channels.clear();
+  socketDown = false;
 }

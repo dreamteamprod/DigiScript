@@ -64,6 +64,7 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
     );
     setActivePinia(createPinia());
     resetEventChannels();
+    resetReconnectStateForTests();
     useWebSocketStore().isConnected = true;
     useWebSocketStore().authenticated = true;
     // useWebSocket keeps one module-level socket for the life of the module, so the
@@ -188,8 +189,25 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('holds channels while the socket is closed and resumes them when it opens', async () => {
+    const channel = getEventChannel('widgets');
+    const disconnected = vi.spyOn(channel, 'disconnected');
+    const connected = vi.spyOn(channel, 'connected');
+    vi.useFakeTimers();
+    try {
+      socket.readyState = 3;
+      socket.onclose?.();
+      expect(disconnected).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      FakeWebSocket.instances.at(-1)!.onopen?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connected).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks channels stale on a reconnect, but not on the first open', async () => {
-    resetReconnectStateForTests();
     const stale = vi.fn();
     getEventChannel('widgets').onStale(stale);
     vi.useFakeTimers();
