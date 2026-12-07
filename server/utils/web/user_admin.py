@@ -175,6 +175,9 @@ async def delete_user(controller, session, user_to_delete: User) -> None:
         target_id = user_to_delete.id
         session.delete(user_to_delete)
         session.commit()
+        # SQLite may reuse this id: a new user must not replay the old user's
+        # buffered events. The channel counters are kept.
+        controller.application.event_log.clear_user_events(target_id)
         audit(
             "user_delete",
             "success",

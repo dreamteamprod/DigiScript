@@ -8,6 +8,14 @@ import { useUserStore } from '@/stores/user';
 import { useShowStore } from '@/stores/show';
 import router from '@/router';
 import { getWebSocketURL } from '@/js/utils';
+import {
+  getEventChannel,
+  setEventChannelSender,
+  markEventChannelsStale,
+  markEventChannelsConnected,
+  markEventChannelsDisconnected,
+} from '@/js/eventChannel';
+import type { EventsReplayReply } from '@/types/api/events';
 import type { WsMessage } from '@/types/api/websocket';
 
 const INITIAL_RECONNECT_DELAY_MS = 1000;
@@ -18,6 +26,8 @@ const STABLE_CONNECTION_MS = 30000;
 
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+// Whether any socket has opened yet: every later open is a reconnect.
+let hasConnected = false;
 let errorCount = 0;
 // Consecutive 1009 closes. Kept apart from errorCount, which a successful authentication resets,
 // so a client that keeps tripping the limit still backs off. Cleared once a connection has stayed
@@ -41,6 +51,9 @@ function sendObj(data: object): boolean {
   log.warn('Attempted to send WS message but socket is not open');
   return false;
 }
+
+// Replay requests go out over this socket; sendObj returns false when it is not open.
+setEventChannelSender(sendObj);
 
 const settingsChangedToast = debounce(() => toast.info('Settings synced from server'), 1000, {
   leading: true,
@@ -113,10 +126,28 @@ async function handleMessage(msg: WsMessage): Promise<void> {
     case 'RELOAD_CLIENT':
       window.location.reload();
       break;
+    case 'EVENTS_REPLAY': {
+      // The reply to a replay request: routed to its channel, never dispatched as an action.
+      const reply = msg.DATA as unknown as EventsReplayReply;
+      getEventChannel(reply.channel).handleReplay(reply);
+      break;
+    }
     case 'NOOP':
       break;
     default:
       log.warn(`Unknown OP received from WebSocket: ${msg.OP}`);
+  }
+
+  // Record the event's position before its action runs, so a reload the action triggers
+  // already knows this event has been received.
+  if (msg.EVENT) {
+    getEventChannel(msg.EVENT.channel).ingest({
+      epoch: msg.EVENT.epoch,
+      version: msg.EVENT.version,
+      action: msg.ACTION ?? '',
+      data: msg.DATA,
+      scope: msg.EVENT.scope,
+    });
   }
 
   // Dispatch named Pinia action if ACTION key is present
@@ -184,9 +215,16 @@ function connect(): void {
   const wsURL = getWebSocketURL();
 
   log.debug('Connecting to WebSocket:', wsURL);
-  ws = new WebSocket(wsURL);
+  const socket = new WebSocket(wsURL);
+  ws = socket;
 
   ws.onopen = async () => {
+    // First, and outside the try, so nothing below can leave the channels offline or skip the
+    // reload. Any reconnect, clean close included, may have lost events. (`markStale` guards
+    // each listener, so neither call throws.)
+    markEventChannelsConnected();
+    if (hasConnected) markEventChannelsStale();
+    hasConnected = true;
     try {
       const attempts = Math.max(errorCount, tooBigCount);
       const wasErrored = attempts > 0;
@@ -222,6 +260,8 @@ function connect(): void {
 
   ws.onclose = (event?: CloseEvent) => {
     wsStore.$patch({ isConnected: false, authenticated: false });
+    // A late close from a socket already replaced must not take the new one's channels offline.
+    if (ws === socket) markEventChannelsDisconnected();
     if (stableTimer) {
       clearTimeout(stableTimer);
       stableTimer = null;
@@ -263,6 +303,11 @@ function scheduleReconnect(): void {
     reconnectTimer = null;
     connect();
   }, delay);
+}
+
+/** Forget that a socket has opened before (tests), so the next open counts as the first. */
+export function resetReconnectStateForTests(): void {
+  hasConnected = false;
 }
 
 export function useWebSocket() {

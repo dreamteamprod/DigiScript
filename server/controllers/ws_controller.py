@@ -4,7 +4,7 @@ import base64
 import datetime
 import json
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Awaitable, Dict, Optional, Tuple, Union
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -102,7 +102,12 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         | _SESSION_OPS
         | frozenset(_LEADER_OP_HANDLERS)
         | frozenset(_SCRIPT_ROOM_OP_HANDLERS)
+        | frozenset({"EVENTS_REPLAY"})
     )
+    # Largest serialised ``events`` list a replay reply may carry; bigger means reset.
+    REPLAY_MAX_BYTES = 512 * 1024
+    # Largest integer a browser client can send exactly (``Number.MAX_SAFE_INTEGER``).
+    REPLAY_MAX_SINCE = 2**53 - 1
 
     def __init__(self, application, request, **kwargs):
         super().__init__(application, request, **kwargs)
@@ -561,6 +566,8 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         try:
             if ws_op in ("AUTHENTICATE", "REFRESH_TOKEN"):
                 await self._handle_auth_op(ws_op, message)
+            elif ws_op == "EVENTS_REPLAY":
+                await self._handle_events_replay(message)
             elif ws_op in self._SCRIPT_ROOM_OP_HANDLERS:
                 await self._handle_script_room_op(ws_op, message)
             else:
@@ -592,6 +599,113 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         success = await self.authenticate_with_token(token)
         if success and ws_op == "REFRESH_TOKEN":
             await self.write_message({"OP": "WS_TOKEN_REFRESH_SUCCESS", "DATA": {}})
+
+    async def _handle_events_replay(self, message: dict) -> None:
+        """Handle ``EVENTS_REPLAY``: replay buffered events to this socket only.
+
+        Touches only the in-memory event log. Authorization comes from the audience
+        stored in the log, never from the channel string. The reply is ``reset``
+        (with no events) for an unknown channel, a different epoch, an aged-out
+        range, an audience mismatch, an unauthenticated socket on a per-user
+        channel, or an oversized reply.
+
+        A malformed request (``DATA`` not an object, ``channel`` not a string, or
+        ``since`` not an integer) gets a ``reset`` reply only when ``channel`` and
+        ``request_id`` are both strings, since without them the client could not
+        route or match it. The op needs no authentication, so what a client sends
+        is logged at debug level unless the socket is authenticated, the channel is
+        one it may read and ``since`` is between 0 and ``REPLAY_MAX_SINCE``; a
+        ``since`` outside that is logged as "out of range", and logged channel names
+        are truncated.
+
+        :param message: The full parsed message dict.
+        """
+        data = message.get("DATA")
+        if not isinstance(data, dict):
+            get_logger().debug("Ignored EVENTS_REPLAY: DATA must be an object")
+            return
+        channel = data.get("channel")
+        since = data.get("since")
+        request_id = data.get("request_id")
+        if (
+            not isinstance(channel, str)
+            or not isinstance(since, int)
+            or isinstance(since, bool)
+        ):
+            get_logger().debug("Ignored EVENTS_REPLAY: invalid channel or since")
+            # With a channel and request_id the client can be told, not left to time out.
+            if isinstance(channel, str) and isinstance(request_id, str):
+                await self._send_events_replay(channel, request_id, 0, None)
+            return
+
+        allowed, version, events, reason = self._collect_replay(
+            channel, data.get("epoch"), since
+        )
+        if events is None:
+            # ``since`` may be from an earlier epoch, so it is not compared with ``version``.
+            in_range = 0 <= since <= self.REPLAY_MAX_SINCE
+            trusted = allowed and self.current_user_id is not None and in_range
+            log = get_logger().info if trusted else get_logger().debug
+            shown_since = since if in_range else "out of range"
+            log(
+                f"EVENTS_REPLAY reset for channel {channel[:64]!r} "
+                f"since {shown_since}: {reason}"
+            )
+        await self._send_events_replay(channel, request_id, version, events)
+
+    def _collect_replay(
+        self, channel: str, epoch, since: int
+    ) -> Tuple[bool, int, Optional[list], str]:
+        """Work out an ``EVENTS_REPLAY`` reply.
+
+        :param channel: Channel as the client named it.
+        :param epoch: Epoch the client holds.
+        :param since: Last version the client received.
+        :return: ``(allowed, version, events, reason)``; ``events`` is ``None`` for a
+            reset, and ``version`` is 0 when not disclosed.
+        """
+        event_log = self.application.event_log
+        known, audience_user = event_log.audience(channel)
+        if not known or audience_user not in (None, self.current_user_id):
+            return False, 0, None, "unknown channel or not permitted"
+        _, version = event_log.current(channel)
+        if epoch != event_log.epoch:
+            return True, version, None, "different epoch"
+        found = event_log.since(channel, since)
+        if found is None:
+            return True, version, None, "events aged out"
+        events = [
+            {"version": e.version, "action": e.action, "data": e.data, "scope": e.scope}
+            for e in found
+        ]
+        if len(json.dumps(events)) > self.REPLAY_MAX_BYTES:
+            return True, version, None, "reply too large"
+        return True, version, events, ""
+
+    async def _send_events_replay(
+        self, channel: str, request_id, version: int, events: Optional[list]
+    ) -> None:
+        """Send an ``EVENTS_REPLAY`` reply to this socket.
+
+        :param channel: Channel as the client named it.
+        :param request_id: Echoed so the client can match the reply.
+        :param version: The channel's current version (0 when not disclosed).
+        :param events: Serialised events, or ``None`` to tell the client to reset.
+        """
+        await self.write_message(
+            {
+                "OP": "EVENTS_REPLAY",
+                "ACTION": "NOOP",
+                "DATA": {
+                    "channel": channel,
+                    "epoch": self.application.event_log.epoch,
+                    "version": version,
+                    "request_id": request_id,
+                    "reset": events is None,
+                    "events": events or [],
+                },
+            }
+        )
 
     async def _handle_session_op(self, ws_op: str, message: dict) -> None:
         """Handle client-session and live-show operations.

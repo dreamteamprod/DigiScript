@@ -601,6 +601,35 @@ describe('CueCard (changed elsewhere, logging and Enter)', () => {
     expect(edit).not.toHaveBeenCalled();
   });
 
+  it('holds Save, Delete and Enter while the cue is being checked', async () => {
+    const { scriptStore } = setup();
+    const edit = vi.spyOn(scriptStore, 'editCue').mockResolvedValue(true);
+    const w = mount(CueCard, {
+      props: {
+        mode: 'edit',
+        line: L3,
+        lineLabel: 'Hello there',
+        cue: cue(2, 1, '14'),
+        typeId: null,
+        checking: true,
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await w.find('input.cue-number-input').setValue('15');
+
+    expect(w.find('output').text()).toBe('Checking for changes…');
+    expect(buttonByText(w as never, 'Save Cue')!.attributes('disabled')).toBeDefined();
+    expect(buttonByText(w as never, 'Delete Cue')!.attributes('disabled')).toBeDefined();
+    await w.find('input.cue-number-input').trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(edit).not.toHaveBeenCalled();
+
+    await w.setProps({ checking: false });
+    expect(buttonByText(w as never, 'Save Cue')!.attributes('disabled')).toBeUndefined();
+    expect(buttonByText(w as never, 'Delete Cue')!.attributes('disabled')).toBeUndefined();
+  });
+
   it('Enter does nothing during a live session', async () => {
     const { scriptStore } = setup({ live: true });
     const edit = vi.spyOn(scriptStore, 'editCue').mockResolvedValue(true);

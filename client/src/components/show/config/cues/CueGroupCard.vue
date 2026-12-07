@@ -183,13 +183,14 @@
       </button>
     </output>
     <div v-if="error" class="cue-error mt-2" role="alert">{{ error }}</div>
+    <output v-if="checking" class="d-block text-muted small mt-2">Checking for changes…</output>
 
     <div class="cue-card-actions">
       <button
         v-if="mode === 'edit'"
         type="button"
         class="btn btn-danger"
-        :disabled="isLive || submitting"
+        :disabled="isLive || submitting || checking"
         @click="onDelete"
       >
         Delete Group
@@ -206,7 +207,7 @@
       <button
         type="button"
         class="btn btn-success"
-        :disabled="!valid || submitting || (mode === 'edit' && (isLive || !dirty))"
+        :disabled="!valid || submitting || checking || (mode === 'edit' && (isLive || !dirty))"
         @click="submit"
       >
         {{ primaryLabel }}
@@ -244,6 +245,8 @@ const props = defineProps<{
   group?: CueGroup | null;
   groupCues?: Cue[];
   typeId: number | null;
+  /** The group shown may have been replaced or deleted: hold changes until that is known. */
+  checking?: boolean;
 }>();
 
 const emit = defineEmits<{

@@ -329,6 +329,33 @@ describe('CueGroupCard (edit)', () => {
       attachTo: document.body,
     });
 
+  it('holds Save and Delete while the group is being checked', async () => {
+    setup();
+    const w = mount(CueGroupCard, {
+      props: {
+        mode: 'edit',
+        line: LINE,
+        lineLabel: 'Hello there',
+        group,
+        groupCues: members,
+        typeId: null,
+        checking: true,
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await w.find('[aria-label="Move cue 15 later"]').trigger('click');
+    await flushPromises();
+
+    expect(w.find('output').text()).toBe('Checking for changes…');
+    expect(button(w as never, 'Save Group')!.attributes('disabled')).toBeDefined();
+    expect(button(w as never, 'Delete Group')!.attributes('disabled')).toBeDefined();
+
+    await w.setProps({ checking: false });
+    expect(button(w as never, 'Save Group')!.attributes('disabled')).toBeUndefined();
+    expect(button(w as never, 'Delete Group')!.attributes('disabled')).toBeUndefined();
+  });
+
   it('fixes the type, and only enables Save once something changed', async () => {
     setup();
     const w = mountEdit();

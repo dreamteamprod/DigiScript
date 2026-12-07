@@ -5,6 +5,7 @@ import type { ScriptLine } from '@/types/api/script';
 import type { Cue } from '@/types/api/cues';
 import { toast } from '@/js/toast';
 import { useScriptStore } from './script';
+import { getEventChannel, resetEventChannels } from '@/js/eventChannel';
 
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
@@ -505,5 +506,324 @@ describe('script store cue loading and results', () => {
     fetchMock.mockClear();
     await store.scriptPageChanged({ page: 1 });
     expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/show/cues'))).toBe(true);
+  });
+});
+
+describe('script store cue event channel', () => {
+  const EPOCH = 'epoch-a';
+  const snapshot = (version: number, revision = 1) => ({
+    cues: {},
+    cue_groups: [],
+    line_positions: {},
+    channel: 'cues',
+    epoch: EPOCH,
+    version,
+    revision_id: revision,
+  });
+  const ok = (body: unknown) => ({ ok: true, json: async () => body });
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    resetEventChannels();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('adopts the snapshot position from a cue load, scoped to the revision', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(snapshot(3, 7)))
+    );
+    const store = useScriptStore();
+
+    await store.loadCues();
+
+    expect(store.cueSyncState).toBe('settled');
+    expect(getEventChannel('cues').scope).toBe('7');
+  });
+
+  it('reports waiting when the snapshot is ahead of the events received', async () => {
+    const bodies = [snapshot(1), snapshot(2)];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(bodies.shift()))
+    );
+    const store = useScriptStore();
+
+    await store.loadCues();
+    await store.loadCues();
+
+    expect(store.cueSyncState).toBe('waiting');
+  });
+
+  it('records replacements from an event, and drops those for another revision', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(snapshot(1, 1)))
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+    const channel = getEventChannel('cues');
+
+    const event = (version: number, scope: string, id: number) => ({
+      epoch: EPOCH,
+      version,
+      action: 'LOAD_CUES',
+      data: { replaced_cues: { [String(id)]: id + 1 } },
+      scope,
+    });
+    channel.ingest(event(2, '1', 5));
+    channel.ingest(event(3, '2', 8));
+
+    expect(store.replacementCueId(5)).toBe(6);
+    expect(store.replacementCueId(8)).toBe(8);
+  });
+
+  it('ignores events of other actions', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(snapshot(1)))
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+
+    getEventChannel('cues').ingest({
+      epoch: EPOCH,
+      version: 2,
+      action: 'SOMETHING_ELSE',
+      data: { replaced_cues: { '5': 6 } },
+      scope: '1',
+    });
+
+    expect(store.replacedCueIds).toEqual({});
+  });
+
+  it('ingests the event position from a change response, ahead of the reload', async () => {
+    const reads = [snapshot(1), snapshot(2)];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) =>
+        init?.method === 'PATCH'
+          ? ok({
+              cue_id: 6,
+              replaced_cues: { '5': 6 },
+              channel: 'cues',
+              epoch: EPOCH,
+              version: 2,
+              scope: '1',
+            })
+          : ok(reads.shift())
+      )
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+    const scopes: unknown[] = [];
+    getEventChannel('cues').onEvent((e) => scopes.push(e.scope));
+
+    await store.editCue({ cueId: 5, cueType: 1, ident: '2', lineId: 3 });
+
+    expect(scopes).toEqual(['1']);
+
+    // Version 2 was heard from the response itself, so the reload to 2 leaves nothing missing.
+    expect(store.cueSyncState).toBe('settled');
+    expect(store.replacementCueId(5)).toBe(6);
+  });
+
+  it('does not put an older snapshot over a newer one when responses cross', async () => {
+    const newer = { ...snapshot(3), cues: { '1': [{ id: 6 }] } };
+    const older = { ...snapshot(2), cues: { '1': [{ id: 5 }] } };
+    const bodies = [newer, older];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(bodies.shift()))
+    );
+    const store = useScriptStore();
+
+    await store.loadCues();
+    await expect(store.loadCues()).resolves.toBe(true);
+
+    expect(store.cues['1'][0].id).toBe(6);
+  });
+
+  it('keeps the later-issued load when two at the same version cross', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const before = { ...snapshot(2, 1), cues: { '1': [{ id: 5 }] } };
+    const after = { ...snapshot(2, 2), cues: { '1': [{ id: 9 }] } };
+    const fetches = [first, Promise.resolve(ok(after))];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+
+    const older = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok(before));
+    await older;
+
+    expect(store.cues['1'][0].id).toBe(9);
+    expect(getEventChannel('cues').scope).toBe('2');
+  });
+
+  it('takes a higher version even from a request issued earlier', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetches = [
+      Promise.resolve(ok(snapshot(1))),
+      first,
+      Promise.resolve(ok({ ...snapshot(1), cues: { '1': [{ id: 5 }] } })),
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+
+    const earlier = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok({ ...snapshot(3), cues: { '1': [{ id: 7 }] } }));
+    await earlier;
+
+    expect(store.cues['1'][0].id).toBe(7);
+    // The v2-v3 gap is noticed rather than hidden behind a stale v1.
+    expect(store.cueSyncState).toBe('waiting');
+  });
+
+  it('after a higher version wins out of order, a later-issued tie still wins', async () => {
+    const pending: ((value: unknown) => void)[] = [];
+    const later = () =>
+      new Promise((resolve) => {
+        pending.push(resolve);
+      });
+    const fetches = [
+      Promise.resolve(ok(snapshot(1))),
+      later(),
+      later(),
+      Promise.resolve(ok({ ...snapshot(1), cues: { '1': [{ id: 4 }] } })),
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+
+    const second = store.loadCues();
+    const third = store.loadCues();
+    await store.loadCues();
+    pending[0](ok({ ...snapshot(3, 1), cues: { '1': [{ id: 2 }] } }));
+    await second;
+    pending[1](ok({ ...snapshot(3, 2), cues: { '1': [{ id: 3 }] } }));
+    await third;
+
+    expect(store.cues['1'][0].id).toBe(3);
+    expect(getEventChannel('cues').scope).toBe('2');
+  });
+
+  it('across epochs, the later-issued load wins whatever its version', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetches = [
+      Promise.resolve(ok(snapshot(3))),
+      first,
+      Promise.resolve(ok({ ...snapshot(0), epoch: 'epoch-b', cues: { '1': [{ id: 8 }] } })),
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+
+    const earlier = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok({ ...snapshot(5), epoch: 'epoch-a', cues: { '1': [{ id: 6 }] } }));
+    await earlier;
+
+    expect(store.cues['1'][0].id).toBe(8);
+    expect(store.cuesPosition?.epoch).toBe('epoch-b');
+  });
+
+  it('takes a reload at the same version after a revision switch', async () => {
+    const bodies = [
+      { ...snapshot(2, 1), cues: { '1': [{ id: 5 }] } },
+      { ...snapshot(2, 2), cues: { '1': [{ id: 9 }] } },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(bodies.shift()))
+    );
+    const store = useScriptStore();
+
+    await store.loadCues();
+    await store.loadCues();
+
+    expect(store.cues['1'][0].id).toBe(9);
+    expect(getEventChannel('cues').scope).toBe('2');
+  });
+
+  it('a later load that fails does not block an earlier one that succeeds', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const fetches = [first, Promise.resolve({ ok: false, json: async () => ({}) })];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => fetches.shift())
+    );
+    const store = useScriptStore();
+
+    const earlier = store.loadCues();
+    await store.loadCues();
+    resolveFirst(ok({ ...snapshot(1), cues: { '1': [{ id: 5 }] } }));
+    await earlier;
+
+    expect(store.cues['1'][0].id).toBe(5);
+  });
+
+  it('takes a lower version from a restarted server', async () => {
+    const restarted = { ...snapshot(0), epoch: 'epoch-b', cues: { '1': [{ id: 5 }] } };
+    const bodies = [snapshot(3), restarted];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(bodies.shift()))
+    );
+    const store = useScriptStore();
+
+    await store.loadCues();
+    await store.loadCues();
+
+    expect(store.cues['1'][0].id).toBe(5);
+  });
+
+  it('clearing the replacements does not reset the event cursor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ok(snapshot(4)))
+    );
+    const store = useScriptStore();
+    await store.loadCues();
+    const channel = getEventChannel('cues');
+    const seen: number[] = [];
+    channel.onEvent((e) => seen.push(e.version));
+
+    store.clearCueReplacements();
+    // A duplicate of something already reflected is still a duplicate, and the next event is
+    // still the next event: nothing was parked or replayed because of the clear.
+    channel.ingest({ epoch: EPOCH, version: 4, action: 'LOAD_CUES', data: {}, scope: '1' });
+    channel.ingest({ epoch: EPOCH, version: 5, action: 'LOAD_CUES', data: {}, scope: '1' });
+
+    expect(seen).toEqual([5]);
+    expect(store.cueSyncState).toBe('settled');
   });
 });
