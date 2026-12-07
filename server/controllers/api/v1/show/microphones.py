@@ -24,7 +24,7 @@ from utils.show.mic_assignment import (
     collect_character_appearances,
     find_best_mic,
 )
-from utils.show.running_order import snapshot_from_show, walk_order
+from utils.show.running_order import scenes_by_id, snapshot_from_show, walk_order
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -335,7 +335,7 @@ class MicrophoneAutoAssignmentController(BaseAPIController):
                     await self.finish({"message": "No acts in show"})
                     return
 
-                scene_by_id = {scene.id: scene for scene in show.scene_list}
+                scene_by_id = scenes_by_id(show)
                 act_by_id = {act.id: act for act in show.act_list}
                 ordered_scenes: List[List[Scene]] = []
                 current_scenes = []

@@ -28,6 +28,7 @@ from models.stage import (
 from utils.show.running_order import (
     OrderedAct,
     moved_scenes,
+    scenes_by_id,
     snapshot_from_show,
     walk_order,
 )
@@ -68,10 +69,7 @@ def get_ordered_scenes_by_act(show: Show) -> dict[int, List[Scene]]:
         scenes are omitted)
     """
     order = walk_order(snapshot_from_show(show))
-    scene_by_id: dict[int, Scene] = {scene.id: scene for scene in show.scene_list}
-    for act in show.act_list:
-        for scene in act.scene_list:
-            scene_by_id.setdefault(scene.id, scene)
+    scene_by_id: dict[int, Scene] = scenes_by_id(show)
 
     return {
         act.id: [scene_by_id[scene_id] for scene_id in act.scenes]
@@ -169,6 +167,13 @@ REASON_BLOCK_CHANGED = "block_changed"
 ItemKey = Tuple[str, int]
 
 
+def assignment_item_key(assignment: CrewAssignment) -> ItemKey:
+    """Return ``("prop", id)`` or ``("scenery", id)`` for a crew assignment's item."""
+    if assignment.prop_id is not None:
+        return ("prop", assignment.prop_id)
+    return ("scenery", assignment.scenery_id)
+
+
 def _block_containing(blocks: List[Block], scene_id: int) -> Block | None:
     return next((b for b in blocks if scene_id in b.scene_ids), None)
 
@@ -209,7 +214,12 @@ class _ItemBlocks:
 
     def reason(self, assignment: CrewAssignment, moved: Set[int]) -> str | None:
         """Return why the assignment is invalidated, or ``None`` if it survives."""
-        index = 0 if assignment.assignment_type == "set" else 1
+        kinds = ("set", "strike")
+        if assignment.assignment_type not in kinds:
+            raise ValueError(
+                f"Unknown crew assignment type {assignment.assignment_type!r}"
+            )
+        index = kinds.index(assignment.assignment_type)
         scene_id = assignment.scene_id
         if scene_id in moved:
             return REASON_SCENE_MOVED
@@ -223,14 +233,19 @@ class _ItemBlocks:
         return None
 
 
-def _load_allocations(session: Session) -> Dict[ItemKey, Set[int]]:
+def _load_allocations(session: Session, show: Show) -> Dict[ItemKey, Set[int]]:
+    """Return the scenes each of the show's props and scenery items is allocated to."""
     allocations: Dict[ItemKey, Set[int]] = {}
     for props_id, scene_id in session.execute(
         select(PropsAllocation.props_id, PropsAllocation.scene_id)
+        .join(Props, Props.id == PropsAllocation.props_id)
+        .where(Props.show_id == show.id)
     ):
         allocations.setdefault(("prop", props_id), set()).add(scene_id)
     for scenery_id, scene_id in session.execute(
         select(SceneryAllocation.scenery_id, SceneryAllocation.scene_id)
+        .join(Scenery, Scenery.id == SceneryAllocation.scenery_id)
+        .where(Scenery.show_id == show.id)
     ):
         allocations.setdefault(("scenery", scenery_id), set()).add(scene_id)
     return allocations
@@ -280,18 +295,14 @@ def find_affected_crew_assignments(
 
     moved = moved_scenes(list(old_order), list(new_order))
     disturbed = moved | {s for a in old_order for s in a.scenes if s in gone}
-    allocations = _load_allocations(session)
+    allocations = _load_allocations(session, show)
 
     cache: Dict[ItemKey, _ItemBlocks] = {}
     affected: List[Tuple[CrewAssignment, str]] = []
     for assignment in assignments:
         if assignment.scene_id in gone:
             continue
-        item: ItemKey = (
-            ("prop", assignment.prop_id)
-            if assignment.prop_id is not None
-            else ("scenery", assignment.scenery_id)
-        )
+        item = assignment_item_key(assignment)
         if item not in cache:
             cache[item] = _ItemBlocks(
                 allocations.get(item, set()), old_order, new_order, disturbed

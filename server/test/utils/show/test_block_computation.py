@@ -693,13 +693,18 @@ class TestRobustWalking(DigiScriptTestCase):
     def test_act_not_in_order_is_left_out(self):
         with self._app.get_db().sessionmaker() as session:
             show_id = create_show(session)
-            create_act_with_scenes(session, show_id, "Act 1", 1, link_to_show=True)
+            act_id, scene_ids = create_act_with_scenes(
+                session, show_id, "Act 1", 1, link_to_show=True
+            )
             # Created with no link to the first act, so not in the order.
             create_act_with_scenes(session, show_id, "Act 2", 1)
             session.commit()
 
             show = session.get(Show, show_id)
-            self.assertEqual(1, len(get_ordered_scenes_by_act(show)))
+            result = get_ordered_scenes_by_act(show)
+            self.assertEqual(
+                {act_id: scene_ids}, {a: [s.id for s in ss] for a, ss in result.items()}
+            )
 
 
 class TestFindAffectedCrewAssignments(DigiScriptTestCase):
