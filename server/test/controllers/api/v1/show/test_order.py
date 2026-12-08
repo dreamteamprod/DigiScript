@@ -62,7 +62,7 @@ class TestGetOrder(OrderTestCase):
 
 
 class TestBrokenData(OrderTestCase):
-    """Hand-off check 11: bad data loads, lists every item once, and can be repaired."""
+    """Bad data loads, lists every item once, and can be repaired."""
 
     def test_every_item_is_listed_exactly_once(self):
         built = self.build_broken_show()
@@ -373,7 +373,7 @@ class TestScriptRules(OrderTestCase):
         self.assertEqual([self.s1, free, self.s2], body["acts"][0]["scenes"])
 
     def test_act_with_only_unscripted_scenes_moves_to_the_top(self):
-        """Hand-off check 7: it becomes the first act, and saving Edit Show keeps it."""
+        """It becomes the first act, and saving Edit Show keeps it."""
         self.make_scripted_pair()
         free_act = self.add_act("Free")
         self.add_scene(free_act, "Free scene")
