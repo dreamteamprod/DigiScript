@@ -757,6 +757,20 @@ def _relinked_scene(
     return SceneLink(act_id, previous if keep else None)
 
 
+def _kept_in_detached_act(
+    act_id: int,
+    scene_ids: List[int],
+    excluded: Set[int],
+    reassign_acts: Mapping[int, int],
+) -> List[int]:
+    """Return the scenes that stay in a detached act's chain, in order."""
+    return [
+        s
+        for s in scene_ids
+        if s not in excluded and reassign_acts.get(s, act_id) == act_id
+    ]
+
+
 def rebuild_snapshot(
     snapshot: ChainSnapshot,
     ordered: List[OrderedAct],
@@ -828,13 +842,10 @@ def rebuild_snapshot(
     for act_id in sorted(unlisted_acts):
         previous = snapshot.acts[act_id].previous_act_id
         keep_previous = previous != act_id and previous in unlisted_acts
-        kept = [
-            s
-            for s in walks.get(act_id, []) + list(append_to_detached.get(act_id, []))
-            if s not in gone_scenes
-            and s not in listed_scenes
-            and reassign_acts.get(s, act_id) == act_id
-        ]
+        candidates = walks.get(act_id, []) + list(append_to_detached.get(act_id, []))
+        kept = _kept_in_detached_act(
+            act_id, candidates, gone_scenes | listed_scenes, reassign_acts
+        )
         new_acts[act_id] = ActLink(
             previous if keep_previous else None, link_scenes(act_id, kept)
         )
