@@ -269,7 +269,7 @@ S1, S2, S3, X = 1, 2, 3, 9
 
 
 class TestValidateChange(unittest.TestCase):
-    """The worked cases of hand-off section 2.4, plus acts and revisions."""
+    """The worked cases of the script-order rules, plus acts and revisions."""
 
     ctx = script((1, [S1, S2, S3]), current=1)
 
