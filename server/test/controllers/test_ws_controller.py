@@ -25,6 +25,7 @@ from tornado.httpclient import HTTPRequest
 from tornado.testing import gen_test
 from tornado.websocket import WebSocketClosedError, websocket_connect
 
+import services.script_draft_status
 from controllers.ws_controller import WebSocketController
 from digi_server.logger import get_logger
 from digi_server.settings import get_version
@@ -1581,6 +1582,78 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         self.assertEqual(0, len(room.doc.get("pages", type=pycrdt.Map)["2"]))
 
         ws.close()
+
+
+class TestScriptDraftStatusPush(_WSTestHelpers, DigiScriptTestCase):
+    """``GET_SCRIPT_DRAFT_STATUS`` is pushed when the script draft status changes."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="admin", password="hashed", is_admin=True)
+            session.add(admin)
+            session.flush()
+            self.admin_id = admin.id
+            show, _script, revision = create_show_script_revision(session)
+            self.show_id = show.id
+            self.revision_id = revision.id
+            session.commit()
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+        self._app.digi_settings.settings["collaborative_script_editing"].set_value(True)
+
+    @gen_test
+    async def test_editor_starting_and_stopping_is_pushed(self):
+        ws, _ = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        await ws.write_message(
+            json.dumps({"OP": "REQUEST_SCRIPT_EDIT", "DATA": {"collab": True}})
+        )
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual(
+            {"state": "editing", "revision_ids": [self.revision_id]}, msg["DATA"]
+        )
+
+        await ws.write_message(json.dumps({"OP": "STOP_SCRIPT_EDIT", "DATA": {}}))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual({"state": "none", "revision_ids": []}, msg["DATA"])
+
+    @gen_test
+    async def test_discarding_a_draft_is_pushed(self):
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path="/none"))
+            session.commit()
+        await services.script_draft_status.push_if_changed(self._app)
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual(
+            {"state": "draft", "revision_ids": [self.revision_id]}, msg["DATA"]
+        )
+
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.admin_id}
+        )
+        response = await self.http_client.fetch(
+            HTTPRequest(
+                self.get_url("/api/v1/show/script/draft"),
+                method="DELETE",
+                headers={"Authorization": f"Bearer {token}"},
+            ),
+            raise_error=False,
+        )
+        self.assertEqual(200, response.code)
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual({"state": "none", "revision_ids": []}, msg["DATA"])
+
+    @gen_test
+    async def test_nothing_is_pushed_when_the_status_is_unchanged(self):
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            await services.script_draft_status.push_if_changed(self._app)
+        sender.assert_not_awaited()
 
 
 class TestLiveSessionGuards(_WSTestHelpers, DigiScriptTestCase):
