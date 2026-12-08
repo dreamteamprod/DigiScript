@@ -266,10 +266,7 @@ export interface ActDeleteImpact extends DeleteImpactBase {
 export type DeleteImpact = SceneDeleteImpact | ActDeleteImpact;
 
 /** Response of a successful `DELETE /api/v1/show/act|scene?id=[&fingerprint=]`. */
-export interface DeleteResult {
-  message: string;
-  token: string;
-  removed_crew_assignments: RemovedCrewAssignment[];
+export interface DeleteResult extends RunningOrderChangeResult {
   /** What was deleted (the impact at the time of the delete). */
   deleted: DeleteImpact;
 }

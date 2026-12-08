@@ -1,7 +1,7 @@
 """Running order endpoints: read the order, and save a whole new order atomically."""
 
 from functools import partial
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 from tornado import escape
 from tornado.ioloop import IOLoop
@@ -35,6 +35,7 @@ from services.running_order_service import (
     apply_validated_change,
     build_order_payload,
     check_script_draft,
+    current_token,
     get_order_payload,
     load_script_context,
     load_snapshot,
@@ -96,7 +97,7 @@ def violations_response(violations: List[Violation]) -> Dict[str, Any]:
 
 
 async def respond_refused(
-    controller: BaseAPIController, error: Union[ChangeRefused, DraftBlocked]
+    controller: BaseAPIController, error: ChangeRefused | DraftBlocked
 ) -> None:
     """
     Answer a request whose order change was refused.
@@ -578,7 +579,7 @@ async def delete_item(controller, kind: str) -> None:
             )
             for revision_id in sorted(deleted_lines.cue_revision_ids)
         ]
-        token = order_token(load_snapshot(session, show))
+        token = current_token(session, show)
 
     impact["draft"] = None
     controller.set_status(200)
