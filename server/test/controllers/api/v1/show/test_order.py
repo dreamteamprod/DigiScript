@@ -1199,7 +1199,10 @@ class TestDeleteStrandsCrew(DeleteOrderTestCase):
         stranded = impact["stranded_crew_assignments"]
         self.assertTrue(stranded)
         body = self.delete("scene", self.sep, impact["fingerprint"])
-        self.assertEqual(stranded, body["removed_crew_assignments"])
+        self.assertEqual(
+            sorted(stranded, key=lambda r: r["id"]),
+            sorted(body["removed_crew_assignments"], key=lambda r: r["id"]),
+        )
         self.assertEqual({"Kitchen table"}, {r["item_name"] for r in stranded})
         self.assertEqual({"Pat Smith"}, {r["crew_name"] for r in stranded})
         with self._app.get_db().sessionmaker() as session:

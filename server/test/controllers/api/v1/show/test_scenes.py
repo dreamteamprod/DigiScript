@@ -2,6 +2,7 @@ import gzip
 import json
 from unittest import mock
 
+import pycrdt
 import tornado.escape
 from tornado.ioloop import IOLoop
 
@@ -10,6 +11,7 @@ from models.show import Act, Scene, Show, ShowScriptType
 from test.conftest import DigiScriptTestCase
 from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from utils.script.line_to_ydoc import build_ydoc, fetch_script_line_data
 
 
 class TestSceneController(DigiScriptTestCase):
@@ -450,6 +452,21 @@ class TestSceneDelete(SceneDeleteTestCase):
         self.assertEqual(3, len(body["lines"]))
         self.run_compile(self.revision_id)
         self.assertEqual(3, len(self.load_compiled(self.revision_id)["2"]))
+
+    def test_collaborative_editor_builds_the_script_after_a_delete(self):
+        """The collaborative editor's document starts at the new first page and
+        holds exactly the remaining lines."""
+        self.delete("scene", self.s1)
+        self.delete("scene", self.s2)
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        pages = build_ydoc(data, self.revision_id).get("pages", type=pycrdt.Map)
+        lines = {
+            key: [int(line["_id"]) for line in pages[key]]
+            for key in pages.keys()
+            if len(pages[key])
+        }
+        self.assertEqual({"3": self.line_ids(self.s3)}, lines)
 
     def test_deleting_the_last_scripted_scene(self):
         self.delete("scene", self.s3)
