@@ -65,7 +65,7 @@ class TestGetOrder(OrderTestCase):
 
 
 class TestBrokenData(OrderTestCase):
-    """Hand-off check 11: bad data loads, lists every item once, and can be repaired."""
+    """Bad data loads, lists every item once, and can be repaired."""
 
     def test_every_item_is_listed_exactly_once(self):
         built = self.build_broken_show()
@@ -411,7 +411,7 @@ class TestScriptRules(OrderTestCase):
         self.assertEqual([self.s1, free, self.s2], body["acts"][0]["scenes"])
 
     def test_act_with_only_unscripted_scenes_moves_to_the_top(self):
-        """Hand-off check 7: it becomes the first act, and saving Edit Show keeps it."""
+        """It becomes the first act, and saving Edit Show keeps it."""
         self.make_scripted_pair()
         free_act = self.add_act("Free")
         self.add_scene(free_act, "Free scene")
@@ -871,6 +871,10 @@ class TestAddToOrderEndpoint(OrderTestCase):
         before = self.db_chains()
         body = self.add(expected=409, scene_id=loose)
         self.assertEqual("no_clean_position", body["reason"])
+        (conflict,) = body["details"]["conflicts"]
+        self.assertEqual([loose, s2], conflict["scene_ids"])
+        self.assertEqual([a1, a2], conflict["act_ids"])
+        self.assertEqual(s2, conflict["required_earlier"])
         self.assertEqual(before, self.db_chains())
 
     def test_stale_token(self):
@@ -903,6 +907,19 @@ class TestAddToOrderEndpoint(OrderTestCase):
                 code, response = self.api("POST", "/api/v1/show/order/add", body)
                 self.assertEqual(400, code)
                 self.assertEqual("malformed", response["reason"])
+        for raw_body in ("not json", "[1, 2]"):
+            with self.subTest(raw_body):
+                response = self.fetch(
+                    "/api/v1/show/order/add",
+                    method="POST",
+                    body=raw_body,
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    raise_error=False,
+                )
+                self.assertEqual(400, response.code)
+                self.assertEqual(
+                    "malformed", tornado.escape.json_decode(response.body)["reason"]
+                )
         invalid = [
             {"act_id": 999},
             {"scene_id": 999},
@@ -927,6 +944,7 @@ class TestAddToOrderEndpoint(OrderTestCase):
             user_id = user.id
             session.commit()
         user_token = self._app.jwt_service.create_access_token({"user_id": user_id})
+        before = self.db_chains()
         code, _ = self.api(
             "POST",
             "/api/v1/show/order/add",
@@ -934,8 +952,8 @@ class TestAddToOrderEndpoint(OrderTestCase):
             token=user_token,
         )
         self.assertEqual(403, code)
+        self.assertEqual(before, self.db_chains())
 
-        before = self.db_chains()
         blocking = [lambda _session, _show: {"kind": "unsaved_draft"}]
         with mock.patch.object(running_order_service, "DRAFT_CHECKS", blocking):
             body = self.add(expected=409, token=token, act_id=loose)
@@ -950,7 +968,10 @@ class TestAddToOrderEndpoint(OrderTestCase):
             session.flush()
             session.get(Show, self.show_id).current_session_id = show_session.id
             session.commit()
-        self.add(expected=409, token=token, act_id=loose)
+        body = self.add(expected=409, token=token, act_id=loose)
+        # refused by the live-session guard before the endpoint runs: the guard
+        # answers with a plain HTTP 409, not one of the endpoint's JSON reasons
+        self.assertNotIsInstance(body, dict)
         self.assertEqual(before, self.db_chains())
 
     def test_sends_websocket_notifications(self):
@@ -960,9 +981,11 @@ class TestAddToOrderEndpoint(OrderTestCase):
         with mock.patch.object(self._app, "ws_send_to_all", sender):
             self.add(act_id=loose)
         actions = {call.args[1] for call in sender.await_args_list}
-        self.assertTrue(
-            {"GET_ACT_LIST", "GET_SCENE_LIST", "GET_RUNNING_ORDER"} <= actions
+        self.assertLessEqual(
+            {"GET_ACT_LIST", "GET_SCENE_LIST", "GET_RUNNING_ORDER", "GET_SHOW_DETAILS"},
+            actions,
         )
+        self.assertNotIn("GET_CREW_ASSIGNMENTS", actions)
 
 
 class DeleteOrderTestCase(DeleteApiMixin, DigiScriptTestCase):

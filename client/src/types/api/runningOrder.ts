@@ -99,7 +99,12 @@ export type RunningOrderRefusal =
     }
   | { reason: 'stale'; message: string; latest: RunningOrder }
   | { reason: 'draft'; message: string; details: ScriptDraftStatus }
-  | { reason: 'no_clean_position'; message: string; details: Record<string, never> };
+  /** `POST /api/v1/show/order/add` only: the new disagreements the item would create. */
+  | {
+      reason: 'no_clean_position';
+      message: string;
+      details: { conflicts: RunningOrderConflict[] };
+    };
 
 /** 400 body when a PUT is malformed. */
 export interface RunningOrderMalformed {
@@ -112,21 +117,45 @@ export interface RunningOrderMalformed {
   };
 }
 
+/**
+ * 400 body of `POST /api/v1/show/order/add` when the item is unknown, already in the
+ * order, or a scene whose act is not in the order.
+ */
+export interface RunningOrderInvalidItem {
+  reason: 'invalid_item';
+  message: string;
+  details: Record<string, never>;
+}
+
+/**
+ * Why an item is where it is in a suggestion:
+ * - `in_order`: was in the order and keeps its place relative to the others that were;
+ * - `moved`: was in the order and the suggestion moves it;
+ * - `added_script`: was not in the order; placed where the script puts it;
+ * - `added_created`: was not in the order and has no script lines; placed by creation
+ *   order and links.
+ */
 export type SuggestedStatus = 'in_order' | 'moved' | 'added_script' | 'added_created';
 
+/** A clean suggestion: send the ids back with the token to `PUT /api/v1/show/order`. */
 export interface SuggestedRunningOrderClean {
   token: string;
+  /** Never present; lets callers branch on `suggestion === null`. */
+  suggestion?: undefined;
   acts: {
     id: number;
     status: SuggestedStatus;
+    /** First page of the act's scenes in the script, if any. */
     page: number | null;
     scenes: { id: number; status: SuggestedStatus; page: number | null }[];
   }[];
 }
 
 export interface RunningOrderConflict {
+  /** The pair as the order lists it. */
   scene_ids: [number, number];
-  act_ids: (number | null)[];
+  /** Each scene's act. */
+  act_ids: [number, number];
   required_earlier: number;
   required_later: number;
   source: 'current' | 'other_revision';
@@ -252,9 +281,7 @@ export interface DeleteImpactChanged {
   impact: DeleteImpact;
 }
 
-/** Body of `POST /api/v1/show/order/add` (exactly one of act_id / scene_id). */
-export interface AddToRunningOrder {
-  token: string;
-  act_id?: number;
-  scene_id?: number;
-}
+/** Body of `POST /api/v1/show/order/add`: exactly one of `act_id` / `scene_id`. */
+export type AddToRunningOrder =
+  | { token: string; act_id: number; scene_id?: never }
+  | { token: string; scene_id: number; act_id?: never };

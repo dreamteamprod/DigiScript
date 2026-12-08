@@ -269,7 +269,7 @@ S1, S2, S3, X = 1, 2, 3, 9
 
 
 class TestValidateChange(unittest.TestCase):
-    """The worked cases of hand-off section 2.4, plus acts and revisions."""
+    """The worked cases of the script-order rules, plus acts and revisions."""
 
     ctx = script((1, [S1, S2, S3]), current=1)
 
@@ -422,8 +422,18 @@ class TestSuggestOrder(unittest.TestCase):
         result = suggest_order(snap, ctx)
         self.assertEqual([(1, [S1, S2, S3])], _plain(result))
         statuses = {s.id: s.status for s in result.acts[0].scenes}
+        # only S3 changes place relative to the others
         self.assertEqual(
-            {S1: STATUS_MOVED, S2: STATUS_MOVED, S3: STATUS_MOVED}, statuses
+            {S1: STATUS_IN_ORDER, S2: STATUS_IN_ORDER, S3: STATUS_MOVED}, statuses
+        )
+
+    def test_statuses_mix_in_order_and_moved(self):
+        snap = linked([(1, [S1, S3, S2])])
+        result = suggest_order(snap, script((1, [S1, S2, S3]), current=1))
+        statuses = {s.id: s.status for s in result.acts[0].scenes}
+        # S2 and S3 swap places, which moves both; S1 stays put
+        self.assertEqual(
+            {S1: STATUS_IN_ORDER, S2: STATUS_MOVED, S3: STATUS_MOVED}, statuses
         )
 
     def test_added_scene_is_placed_by_the_script_and_unscripted_follow_predecessor(
@@ -449,6 +459,10 @@ class TestSuggestOrder(unittest.TestCase):
         ctx = script((1, [S1, S2]), current=1)
         result = suggest_order(snap, ctx)
         self.assertEqual([2, 3, 1], [a.id for a in result.acts])
+        self.assertEqual(
+            [(2, STATUS_IN_ORDER, 1), (3, STATUS_IN_ORDER, None), (1, STATUS_MOVED, 2)],
+            [(a.id, a.status, a.page) for a in result.acts],
+        )
 
     def test_suggestion_has_no_disagreements(self):
         snap = linked([(1, [S3, S2]), (2, [S1, X])])
@@ -756,7 +770,7 @@ class TestSuggestCleanOrder(unittest.TestCase):
         self.assertEqual("no_clean_order", payload["reason"])
         conflict = payload["conflicts"][0]
         self.assertEqual("other_revision", conflict["source"])
-        self.assertTrue(set(conflict["scene_ids"]) <= {1, 2, 3})
+        self.assertLessEqual(set(conflict["scene_ids"]), {1, 2, 3})
         self.assertTrue(conflict["revision_ids"])
         self.assertEqual(
             {
@@ -771,9 +785,9 @@ class TestSuggestCleanOrder(unittest.TestCase):
         snap = linked([(1, [S1, S3]), (2, [S2])])
         result = suggest_clean_order(snap, script((1, [S1, S2, S3]), current=1))
         self.assertIsInstance(result, NoCleanOrder)
-        pairs = {tuple(c["scene_ids"]) for c in result.conflicts}
-        self.assertTrue(pairs)
-        self.assertEqual([1, 2], sorted(result.conflicts[0]["act_ids"]))
+        conflicts = result.to_payload()["conflicts"]
+        self.assertTrue(conflicts)
+        self.assertEqual([1, 2], sorted(conflicts[0]["act_ids"]))
 
     def test_whatever_is_returned_is_clean_and_can_be_saved(self):
         rng = random.Random(55)
@@ -856,12 +870,14 @@ class TestAddToOrder(unittest.TestCase):
         snap = self.snapshot(
             [(1, [S1]), (2, [])],
             extra_acts=[5],
-            extra_scenes=[(S3, 5), (S2, 5)],
+            extra_scenes=[(S2, 5), (S3, 5)],
         )
-        # the loose act's scenes are not linked: 5's scenes are listed by the script
-        result = add_to_order(snap, self.ctx, act_id=5)
+        # the script order is the reverse of id order, so only the script can sort
+        # the loose act's (unlinked) scenes like this
+        ctx = script((1, [S1, S3, S2]), current=1)
+        result = add_to_order(snap, ctx, act_id=5)
         self.assertEqual([1, 2, 5], [a.id for a in result])
-        self.assertEqual([S2, S3], result[2].scenes)
+        self.assertEqual([S3, S2], result[2].scenes)
 
     def test_scripted_act_goes_before_the_first_act_the_script_places_after_it(self):
         ctx = script((1, [S1, S2, S3]), current=1)
@@ -888,11 +904,29 @@ class TestAddToOrder(unittest.TestCase):
         # act 1 comes before act 2, but scene S3 (in act 1) must come after S2 (act 2)
         ctx = script((1, [S1, S2, S3]), current=1)
         snap = self.snapshot([(1, [S1]), (2, [S2])], extra_scenes=[(S3, 1)])
-        with self.assertRaises(NoCleanPosition):
+        with self.assertRaises(NoCleanPosition) as caught:
             add_to_order(snap, ctx, scene_id=S3)
+        (conflict,) = caught.exception.conflicts
+        self.assertEqual([S3, S2], conflict["scene_ids"])
+        self.assertEqual([1, 2], conflict["act_ids"])
+        self.assertEqual(S2, conflict["required_earlier"])
 
-    def test_a_later_clean_position_is_used_when_the_preferred_one_is_not(self):
-        # the existing order already disagrees (S3 before S2); adding S1 anywhere is fine
+    def test_no_clean_position_for_an_act(self):
+        # 1<2, 2<3 and 3<1 come from different revisions, so the loose act's scenes
+        # cannot be ordered cleanly
+        ctx = script((1, [1, 2]), (2, [2, 3]), (3, [3, 1]), (4, [9]), current=4)
+        snap = self.snapshot(
+            [(1, [])], extra_acts=[5], extra_scenes=[(1, 5), (2, 5), (3, 5)]
+        )
+        with self.assertRaises(NoCleanPosition) as caught:
+            add_to_order(snap, ctx, act_id=5)
+        self.assertTrue(caught.exception.conflicts)
+        self.assertEqual(
+            {5}, {a for c in caught.exception.conflicts for a in c["act_ids"]}
+        )
+
+    def test_existing_disagreements_do_not_block_adding(self):
+        # the existing order already disagrees (S3 before S2); S1 still goes first
         ctx = script((1, [S1, S2, S3]), current=1)
         snap = self.snapshot([(1, [S3, S2])], extra_scenes=[(S1, 1)])
         result = add_to_order(snap, ctx, scene_id=S1)
