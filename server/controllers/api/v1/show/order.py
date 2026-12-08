@@ -1,6 +1,6 @@
 """Running order endpoints: read the order, and save a whole new order atomically."""
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from tornado import escape
 
@@ -21,6 +21,7 @@ from utils.show.running_order import (
     KIND_CHANGE_OF_ACT,
     KIND_OTHER_REVISION,
     KIND_SCRIPT_ORDER,
+    REASON_NO_CLEAN_POSITION,
     NoCleanPosition,
     OrderedAct,
     OrderStructureError,
@@ -41,7 +42,6 @@ REASON_STALE = "stale"
 REASON_MALFORMED = "malformed"
 REASON_DRAFT = "draft"
 REASON_INVALID_ITEM = "invalid_item"
-REASON_NO_CLEAN_POSITION = "no_clean_position"
 
 _VIOLATION_MESSAGES = {
     KIND_SCRIPT_ORDER: "The running order has to match the script",
@@ -249,14 +249,17 @@ class SuggestedRunningOrderController(BaseAPIController):
     @requires_show
     def get(self):
         """
-        Return a complete proposed order for a show with items left out of the order.
+        Return a complete proposed order for the show, without saving anything.
 
-        Nothing is saved. When a clean order exists the body is ``{acts: [{id, status,
-        page, scenes: [{id, status, page}]}], token}``; ``status`` is ``in_order``,
-        ``moved``, ``added_script`` or ``added_created``. Send the ids back with the
-        token to ``PUT /api/v1/show/order`` to save it. A suggestion never contains a
-        disagreement with the script: when none exists the body is ``{token,
-        suggestion: null, reason: "no_clean_order", conflicts: [...]}``.
+        Any show can ask: items left out of the order are brought in, and items in the
+        script are put into their required order. When a clean order exists the body is
+        ``{acts: [{id, status, page, scenes: [{id, status, page}]}], token}``;
+        ``status`` is ``in_order``, ``moved``, ``added_script`` or ``added_created``.
+        Send the ids back with the token to ``PUT /api/v1/show/order`` to save it.
+
+        A suggestion never disagrees with the script. When no order can avoid every
+        disagreement the body is ``{token, suggestion: null, reason: "no_clean_order",
+        conflicts: [...]}`` instead.
         """
         show_id = self.get_current_show()["id"]
         with self.make_session() as session:
@@ -274,6 +277,18 @@ class SuggestedRunningOrderController(BaseAPIController):
         self.finish(payload)
 
 
+def _parse_add_body(data: Any) -> Optional[Tuple[Optional[int], Optional[int]]]:
+    """Return ``(act_id, scene_id)`` from an add body, or ``None`` if it is malformed."""
+    if not isinstance(data, dict) or not isinstance(data.get("token"), str):
+        return None
+    act_id, scene_id = data.get("act_id"), data.get("scene_id")
+    if (act_id is None) == (scene_id is None):
+        return None
+    if not _is_id(act_id if act_id is not None else scene_id):
+        return None
+    return act_id, scene_id
+
+
 @ApiRoute("show/order/add", ApiVersion.V1)
 class AddToRunningOrderController(BaseAPIController):
     @requires_show
@@ -284,10 +299,16 @@ class AddToRunningOrderController(BaseAPIController):
 
         Body: ``{token, act_id}`` or ``{token, scene_id}``. The item goes before the
         first item the script places after it, otherwise at the end (an act brings its
-        scenes; a scene needs its act in the order). If that position would create a
-        disagreement with the script the nearest clean position is used; if there is
-        none the answer is 409 ``no_clean_position`` and nothing changes. The other
-        answers are those of ``PUT /api/v1/show/order``.
+        scenes; a scene needs its act in the order).
+
+        Answers (a refused change alters nothing):
+
+        * 200: as for ``PUT /api/v1/show/order``;
+        * 409 ``no_clean_position`` with ``details: {conflicts}``: that position would
+          create a disagreement with the script (no other position could avoid it);
+        * 400 ``invalid_item``: the item is unknown or already in the order, or the
+          scene's act is not in the order;
+        * the other answers are those of ``PUT /api/v1/show/order``.
         """
         show_id = self.get_current_show()["id"]
         with self.make_session() as session:
@@ -302,42 +323,23 @@ class AddToRunningOrderController(BaseAPIController):
                 data = escape.json_decode(self.request.body)
             except ValueError:
                 data = None
-            act_id = data.get("act_id") if isinstance(data, dict) else None
-            scene_id = data.get("scene_id") if isinstance(data, dict) else None
-            if (
-                not isinstance(data, dict)
-                or not isinstance(data.get("token"), str)
-                or (act_id is None) == (scene_id is None)
-                or not all(_is_id(v) for v in (act_id, scene_id) if v is not None)
-            ):
-                self.set_status(400)
-                await self.finish(
-                    {
-                        "message": "The body must be {token, act_id} or "
-                        "{token, scene_id}",
-                        "reason": REASON_MALFORMED,
-                        "details": {},
-                    }
+            item = _parse_add_body(data)
+            if item is None:
+                await respond_malformed(
+                    self, "The body must be {token, act_id} or {token, scene_id}"
                 )
                 return
 
             snapshot = load_snapshot(session, show)
             context = load_script_context(session, show)
             if data["token"] != order_token(snapshot):
-                self.set_status(409)
-                await self.finish(
-                    {
-                        "message": "Someone else changed the running order",
-                        "reason": REASON_STALE,
-                        "latest": build_order_payload(
-                            snapshot, walk_order(snapshot), context
-                        ),
-                    }
+                await respond_stale(
+                    self, build_order_payload(snapshot, walk_order(snapshot), context)
                 )
                 return
 
             try:
-                ordered = add_to_order(snapshot, context, act_id, scene_id)
+                ordered = add_to_order(snapshot, context, *item)
             except PositionError as error:
                 self.set_status(400)
                 await self.finish(
@@ -348,30 +350,26 @@ class AddToRunningOrderController(BaseAPIController):
                     }
                 )
                 return
-            except NoCleanPosition:
+            except NoCleanPosition as error:
                 self.set_status(409)
                 await self.finish(
                     {
-                        "message": "No position avoids disagreeing with the script",
+                        "message": str(error),
                         "reason": REASON_NO_CLEAN_POSITION,
-                        "details": {},
+                        "details": {"conflicts": error.conflicts},
                     }
                 )
                 return
 
             try:
-                removed = apply_validated_change(session, show, snapshot, ordered)
+                removed = apply_validated_change(
+                    session, show, snapshot, ordered, context=context
+                )
             except (ChangeRefused, DraftBlocked) as error:
                 await respond_refused(self, error)
                 return
             session.commit()
-
-            new_snapshot = load_snapshot(session, show)
-            payload = build_order_payload(
-                new_snapshot,
-                walk_order(new_snapshot),
-                load_script_context(session, show),
-            )
+            payload = get_order_payload(session, show)
 
         payload["message"] = "Successfully added to the running order"
         payload["removed_crew_assignments"] = removed
