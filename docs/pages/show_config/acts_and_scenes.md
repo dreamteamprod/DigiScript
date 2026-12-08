@@ -30,8 +30,10 @@ After adding scenes, they will appear in the scenes overview:
 
 Scenes can be edited or deleted using the corresponding buttons. The scenes table displays which act each scene belongs to and their ordering within the show.
 
+**Note**: Once a scene has script lines (in any script revision), it cannot be moved to another act; the change is refused. Changing the order of acts and scenes can also remove crew assignments for props and scenery (see [Crew Assignments and Changes to the Running Order](./stage_management.md#crew-assignments-and-changes-to-the-running-order)).
+
 #### What deleting removes
 
-Deleting a scene also deletes its script lines, and the cues on them, from **every** revision of the script, together with its microphone, prop and scenery allocations and stage crew assignments. Deleting an act deletes all of its scenes in the same way, and the interval records of past show sessions for that act. Stage crew assignments on other scenes that the delete leaves in the wrong place are removed too. The running order closes up around the deleted item. None of this can be undone.
+Deleting a scene also deletes its script lines, and the cues on them, from **every** revision of the script, together with its microphone, prop and scenery allocations and stage crew assignments. Deleting an act deletes all of its scenes in the same way, and the interval records of past show sessions for that act. A delete counts as a change to the running order, so it also removes crew assignments for the props and scenery it affects (see the link above). The running order closes up around the deleted item. None of this can be undone.
 
 Acts and scenes cannot be deleted (or reordered) while the script has an unsaved draft or someone has the script open for editing.

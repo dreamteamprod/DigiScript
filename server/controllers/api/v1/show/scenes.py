@@ -23,21 +23,13 @@ from services.delete_impact_service import KIND_SCENE
 from services.running_order_service import (
     ChangeRefused,
     DraftBlocked,
-    apply_validated_change,
-    commit_order,
-    load_snapshot,
+    add_scene_to_order,
+    change_scene_act,
+    current_token,
     notify_order_changed,
     parse_position,
 )
-from utils.show.running_order import (
-    PositionError,
-    insert_scene,
-    move_scene_to_act,
-    order_token,
-    remove_items,
-    to_ordered,
-    walk_order,
-)
+from utils.show.running_order import PositionError
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -96,49 +88,26 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": ERROR_ACT_NOT_FOUND})
                     return
 
+                new_scene = Scene(show_id=show_id, act_id=act_id, name=name)
                 try:
                     index, after_id = parse_position(data, "after_scene_id")
-                except ValueError as error:
-                    self.set_status(400)
-                    await self.finish({"message": str(error)})
-                    return
-
-                new_scene = Scene(show_id=show_id, act_id=act_id, name=name)
-                session.add(new_scene)
-                session.flush()
-                snapshot = load_snapshot(session, show)
-                current = walk_order(snapshot)
-                ordered = to_ordered(current)
-
-                detached = None
-                try:
-                    if act_id in current.not_in_order_acts:
-                        # The act itself is not in the order, so the scene joins the end
-                        # of the act and stays out with it.
-                        detached = {act_id: [new_scene.id]}
-                    else:
-                        ordered = insert_scene(
-                            ordered, act_id, new_scene.id, index, after_id
-                        )
+                    removed = add_scene_to_order(
+                        session, show, new_scene, index, after_id
+                    )
                 except PositionError as error:
-                    session.rollback()
                     self.set_status(400)
                     await self.finish({"message": str(error)})
                     return
 
-                removed = commit_order(
-                    session, show, snapshot, ordered, append_to_detached=detached
-                )
                 new_id = new_scene.id
                 session.commit()
-                token = order_token(load_snapshot(session, show))
 
                 self.set_status(200)
                 await self.finish(
                     {
                         "id": new_id,
                         "message": "Successfully added scene",
-                        "token": token,
+                        "token": current_token(session, show),
                         "removed_crew_assignments": removed,
                     }
                 )
@@ -174,7 +143,7 @@ class SceneController(BaseAPIController):
                     return
 
                 entry: Scene = session.get(Scene, scene_id)
-                if entry:
+                if entry and entry.show_id == show.id:
                     act_id: int = data.get("act_id", None)
                     if not act_id:
                         self.set_status(400)
@@ -187,8 +156,8 @@ class SceneController(BaseAPIController):
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
 
-                    # ``previous_scene_id`` is ignored: position is changed with
-                    # ``PUT /api/v1/show/order``.
+                    # ``previous_scene_id`` is ignored: a scene's position is not
+                    # changed by editing it.
                     removed = []
                     if act_id != entry.act_id:
                         target_act = session.get(Act, act_id)
@@ -197,45 +166,13 @@ class SceneController(BaseAPIController):
                             await self.finish({"message": ERROR_ACT_NOT_FOUND})
                             return
 
-                        # A change of act is a reorder: the scene goes to the end of the
-                        # new act, judged by the same rules as any other change.
-                        snapshot = load_snapshot(session, show)
-                        current = walk_order(snapshot)
-                        in_order = scene_id in current.flat_scenes()
+                        # A change of act is a reorder, so both acts' chains are
+                        # rewritten together (see ``plan_scene_act_change``), judged
+                        # by the same rules as any other change.
                         try:
-                            moved_in_order = in_order and act_id in {
-                                a.id for a in current.acts
-                            }
-                            if moved_in_order:
-                                ordered = move_scene_to_act(
-                                    to_ordered(current), scene_id, act_id
-                                )
-                            else:
-                                # Out of the order (or into an act that is): the scene
-                                # changes act without being added to the order.
-                                ordered = remove_items(
-                                    to_ordered(current), scene_ids=[scene_id]
-                                )
-                            removed = apply_validated_change(
-                                session,
-                                show,
-                                snapshot,
-                                ordered,
-                                reassign_acts=(
-                                    None if moved_in_order else {scene_id: act_id}
-                                ),
-                                append_to_detached=(
-                                    {act_id: [scene_id]}
-                                    if act_id in current.not_in_order_acts
-                                    else None
-                                ),
-                            )
+                            removed = change_scene_act(session, show, scene_id, act_id)
                         except (ChangeRefused, DraftBlocked) as error:
                             await respond_refused(self, error)
-                            return
-                        except PositionError as error:
-                            self.set_status(400)
-                            await self.finish({"message": str(error)})
                             return
                         entry = session.get(Scene, scene_id)
 
@@ -246,6 +183,7 @@ class SceneController(BaseAPIController):
                     await self.finish(
                         {
                             "message": "Successfully updated scene",
+                            "token": current_token(session, show),
                             "removed_crew_assignments": removed,
                         }
                     )

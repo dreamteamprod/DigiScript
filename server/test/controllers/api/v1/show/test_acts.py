@@ -1,4 +1,4 @@
-import signal
+from unittest import mock
 
 import tornado.escape
 from sqlalchemy import select
@@ -63,7 +63,7 @@ class TestActController(DigiScriptTestCase):
 
 
 class TestActRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
-    """Acts can no longer corrupt the running order (hand-off section 4)."""
+    """Adding, editing and deleting acts keeps the running order intact."""
 
     def setUp(self):
         super().setUp()
@@ -129,14 +129,8 @@ class TestActRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
 
             session.commit()
 
-        def hang(*_):
-            raise TimeoutError("request did not return: the loop check hangs")
-
-        # Before the fix the handler spins forever and blocks the whole event loop, so
-        # a signal is the only way to get the test out of it.
-        signal.signal(signal.SIGALRM, hang)
-        signal.alarm(10)
-        try:
+        # Before the fix the handler spins forever and blocks the whole event loop.
+        with self.fails_if_hangs("request did not return: the loop check hangs"):
             code, _ = self.api(
                 "PATCH",
                 "/api/v1/show/act",
@@ -148,8 +142,6 @@ class TestActRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
                 },
             )
             order = self.not_in_order()
-        finally:
-            signal.alarm(0)
         self.assertEqual(200, code)
         listed = [a for a, _ in self.order_of()] + order["acts"]
         self.assertEqual(sorted([a1, a2, a3, a4]), sorted(listed))
@@ -290,6 +282,70 @@ class TestActRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
         self.assertEqual(200, code)
         self.assertEqual(self.get_order()["token"], body["token"])
         self.assertEqual([], body["removed_crew_assignments"])
+
+    def test_every_chain_change_returns_the_new_token(self):
+        a1 = self.add_act("A1")
+        a2 = self.add_act("A2")
+        s1 = self.add_scene(a1, "S1")
+        s2 = self.add_scene(a1, "S2")
+        changes = {
+            "first_scene": (
+                "POST",
+                "/api/v1/show/act/first_scene",
+                {"act_id": a1, "scene_id": s2},
+            ),
+            "DELETE act": ("DELETE", f"/api/v1/show/act?id={a2}", None),
+        }
+        for name, (method, path, request) in changes.items():
+            with self.subTest(name):
+                code, body = self.api(method, path, request)
+                self.assertEqual(200, code, body)
+                self.assertEqual(self.get_order()["token"], body["token"])
+                self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual([(a1, [s2, s1])], self.order_of())
+
+
+class TestActOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
+    """Deleting items outside the order, notifications, and other shows' acts."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+
+    def test_deleting_an_act_that_is_not_in_the_order(self):
+        built = self.build_broken_show()
+        before = self.order_of()
+        code, body = self.api("DELETE", f"/api/v1/show/act?id={built['loose_act']}")
+        self.assertEqual(200, code, body)
+        self.assertEqual(before, self.order_of())
+        self.assertNotIn(built["loose_act"], self.chain_pointers().acts)
+
+    def test_every_change_refreshes_acts_scenes_and_show_details(self):
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            a1 = self.add_act("A1")
+            self.api("DELETE", f"/api/v1/show/act?id={a1}")
+        actions = [call.args[1] for call in sender.await_args_list]
+        for expected in ("GET_ACT_LIST", "GET_SCENE_LIST", "GET_SHOW_DETAILS"):
+            self.assertEqual(2, actions.count(expected), actions)
+
+    def test_another_shows_acts_cannot_be_changed(self):
+        self.add_act("Mine")
+        other_show, other_act, other_scene = self.make_other_show()
+        before = (self.db_chains(), self.db_chains(other_show))
+        requests = [
+            ("DELETE", f"/api/v1/show/act?id={other_act}", None),
+            (
+                "POST",
+                "/api/v1/show/act/first_scene",
+                {"act_id": other_act, "scene_id": other_scene},
+            ),
+        ]
+        for method, path, body in requests:
+            with self.subTest(method, path=path):
+                code, _ = self.api(method, path, body)
+                self.assertEqual(404, code)
+                self.assertEqual(before, (self.db_chains(), self.db_chains(other_show)))
 
 
 class ActDeleteTestCase(DeleteApiMixin, DigiScriptTestCase):

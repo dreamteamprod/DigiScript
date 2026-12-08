@@ -1,5 +1,3 @@
-import signal
-
 import tornado.escape
 
 from models.mics import Microphone
@@ -90,6 +88,9 @@ class TestMicrophoneSuggestRunningOrder(RunningOrderApiMixin, DigiScriptTestCase
         self.put_order([(self.act1, [self.s1, free, self.s2]), (self.act2, [self.s3])])
         code, body = self.suggest()
         self.assertEqual(200, code, body)
+        scenes = {int(s) for alloc in body["allocations"].values() for s in alloc}
+        # the suggestion covers every scene of the new order, including the new one
+        self.assertEqual({self.s1, free, self.s2, self.s3}, scenes)
 
     def test_loops_in_the_stored_chains_do_not_hang(self):
         with self._app.get_db().sessionmaker() as session:
@@ -101,16 +102,9 @@ class TestMicrophoneSuggestRunningOrder(RunningOrderApiMixin, DigiScriptTestCase
             session.get(Act, self.act1).first_scene_id = self.s1
             session.commit()
 
-        def hang(*_):
-            raise TimeoutError("auto-populate hung on a loop in the stored chains")
-
         # Before the fix this spins forever and blocks the event loop.
-        signal.signal(signal.SIGALRM, hang)
-        signal.alarm(10)
-        try:
+        with self.fails_if_hangs("auto-populate hung on a loop in the stored chains"):
             code, body = self.suggest()
-        finally:
-            signal.alarm(0)
         self.assertEqual(200, code, body)
 
     def test_a_show_with_no_act_in_the_order_is_refused(self):

@@ -4,6 +4,9 @@ Acts, scenes and script lines are all created through the public endpoints, so t
 data always has a shape the application can really produce.
 """
 
+import contextlib
+import signal
+
 import tornado.escape
 from sqlalchemy import select
 
@@ -125,18 +128,41 @@ class RunningOrderApiMixin:
         self.assertEqual(expected, code, body)
         return body
 
-    def db_chains(self):
-        """Return every persisted chain pointer, for before/after comparisons."""
+    @staticmethod
+    @contextlib.contextmanager
+    def fails_if_hangs(message, seconds=10):
+        """
+        Fail with ``TimeoutError`` if the block does not finish in time.
+
+        A hang in a handler blocks the whole event loop, so a signal is the only way
+        out. The previous ``SIGALRM`` handler is restored afterwards, so nothing leaks
+        into later tests on the same worker.
+        """
+
+        def hang(*_):
+            raise TimeoutError(message)
+
+        previous = signal.signal(signal.SIGALRM, hang)
+        signal.alarm(seconds)
+        try:
+            yield
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def db_chains(self, show_id=None):
+        """Return every persisted chain pointer of a show (default: the test show)."""
+        show_id = show_id or self.show_id
         with self._app.get_db().sessionmaker() as session:
-            show = session.get(Show, self.show_id)
+            show = session.get(Show, show_id)
             acts = session.execute(
                 select(Act.id, Act.previous_act_id, Act.first_scene_id, Act.name)
-                .where(Act.show_id == self.show_id)
+                .where(Act.show_id == show_id)
                 .order_by(Act.id)
             ).all()
             scenes = session.execute(
                 select(Scene.id, Scene.act_id, Scene.previous_scene_id, Scene.name)
-                .where(Scene.show_id == self.show_id)
+                .where(Scene.show_id == show_id)
                 .order_by(Scene.id)
             ).all()
             return (
@@ -230,6 +256,26 @@ class RunningOrderApiMixin:
             session.add(scene)
             session.commit()
             return scene.id
+
+    def make_other_show(self):
+        """Create a second show with one act and one scene, linked as the API would.
+
+        :returns: ``(show_id, act_id, scene_id)``
+        """
+        with self._app.get_db().sessionmaker() as session:
+            other = Show(name="Other Show", script_mode=ShowScriptType.FULL)
+            session.add(other)
+            session.flush()
+            act = Act(show_id=other.id, name="Other act", interval_after=False)
+            session.add(act)
+            session.flush()
+            scene = Scene(show_id=other.id, act_id=act.id, name="Other scene")
+            session.add(scene)
+            session.flush()
+            other.first_act_id = act.id
+            act.first_scene_id = scene.id
+            session.commit()
+            return other.id, act.id, scene.id
 
     def build_broken_show(self):
         """A loop, a fork, an act left out, and the first act in the middle."""

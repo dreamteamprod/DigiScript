@@ -24,19 +24,13 @@ from services.delete_impact_service import KIND_ACT
 from services.running_order_service import (
     ChangeRefused,
     DraftBlocked,
-    apply_validated_change,
-    commit_order,
-    load_snapshot,
+    add_act_to_order,
+    current_token,
+    move_scene_to_front,
     notify_order_changed,
     parse_position,
 )
-from utils.show.running_order import (
-    PositionError,
-    insert_act,
-    order_token,
-    to_ordered,
-    walk_order,
-)
+from utils.show.running_order import PositionError
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -89,44 +83,28 @@ class ActController(BaseAPIController):
 
                 # ``previous_act_id`` from older clients is ignored: the running order
                 # is only ever written by the running-order engine.
-                try:
-                    index, after_id = parse_position(data, "after_act_id")
-                except ValueError as error:
-                    self.set_status(400)
-                    await self.finish({"message": str(error)})
-                    return
-
                 new_act = Act(
                     show_id=show.id,
                     name=name,
                     interval_after=interval_after,
                 )
-                session.add(new_act)
-                session.flush()
-                snapshot = load_snapshot(session, show)
-                current = walk_order(snapshot)
-
                 try:
-                    ordered = insert_act(
-                        to_ordered(current), new_act.id, index, after_id
-                    )
+                    index, after_id = parse_position(data, "after_act_id")
+                    removed = add_act_to_order(session, show, new_act, index, after_id)
                 except PositionError as error:
-                    session.rollback()
                     self.set_status(400)
                     await self.finish({"message": str(error)})
                     return
 
-                removed = commit_order(session, show, snapshot, ordered)
                 new_id = new_act.id
                 session.commit()
-                token = order_token(load_snapshot(session, show))
 
                 self.set_status(200)
                 await self.finish(
                     {
                         "id": new_id,
                         "message": "Successfully added act",
-                        "token": token,
+                        "token": current_token(session, show),
                         "removed_crew_assignments": removed,
                     }
                 )
@@ -170,8 +148,8 @@ class ActController(BaseAPIController):
                         return
                     entry.interval_after = interval_after
 
-                    # ``previous_act_id`` is ignored: position is changed with
-                    # ``PUT /api/v1/show/order``.
+                    # ``previous_act_id`` is ignored: an act's position is not
+                    # changed by editing it.
 
                     session.commit()
 
@@ -247,22 +225,12 @@ class FirstSceneController(BaseAPIController):
 
                 # Making a scene the first of its act is a reorder: move it to the
                 # front of the act through the engine rather than writing the pointer.
-                snapshot = load_snapshot(session, show)
-                ordered = to_ordered(walk_order(snapshot))
-                target = next((a for a in ordered if a.id == act.id), None)
-                if target is None:
-                    self.set_status(400)
-                    await self.finish({"message": "Act is not in the running order"})
-                    return
-                if scene_id not in target.scenes:
-                    self.set_status(400)
-                    await self.finish({"message": "Scene is not in the running order"})
-                    return
-                target.scenes.remove(scene_id)
-                target.scenes.insert(0, scene_id)
-
                 try:
-                    removed = apply_validated_change(session, show, snapshot, ordered)
+                    removed = move_scene_to_front(session, show, act.id, scene_id)
+                except PositionError as error:
+                    self.set_status(400)
+                    await self.finish({"message": str(error)})
+                    return
                 except (ChangeRefused, DraftBlocked) as error:
                     await respond_refused(self, error)
                     return
@@ -272,6 +240,7 @@ class FirstSceneController(BaseAPIController):
                 await self.finish(
                     {
                         "message": "Successfully set first scene",
+                        "token": current_token(session, show),
                         "removed_crew_assignments": removed,
                     }
                 )
