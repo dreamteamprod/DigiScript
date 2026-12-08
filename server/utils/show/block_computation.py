@@ -196,9 +196,13 @@ def find_affected_items(
       scene left a block, blocks merged or split). An assignment that stops being on a
       block boundary always means its blocks changed, so it is covered here.
 
-    Items whose blocks are identical before and after keep everything. Scenes that are
-    new in *new_order* are left out of its blocks, so adding a scene never affects an
-    item. Scenes missing from *new_order* (being deleted) simply leave their blocks.
+    Items whose blocks are identical before and after keep everything. A scene that
+    enters the order (it was not in *old_order*) is left out of an item's new blocks
+    unless the item is allocated to it: so adding a new scene, which has no
+    allocations, never affects an item, while placing a scene the item *is* allocated
+    to changes its blocks (and so affects it, even if the scene's act is brought into
+    the order as a whole). Scenes missing from *new_order* (being deleted) simply leave
+    their blocks.
 
     This is the single rule for every change of order (moves, deletes, changes of act);
     it is pure so other callers can reuse it.
@@ -209,16 +213,20 @@ def find_affected_items(
     :returns: Each affected item, with the reason it was affected
     """
     old_scenes = {s for act in old_order for s in act.scenes}
-    kept_new = [
-        OrderedAct(act.id, [s for s in act.scenes if s in old_scenes])
-        for act in new_order
-    ]
     moved = moved_scenes(list(old_order), list(new_order))
     affected: Dict[ItemKey, str] = {}
     for item, allocated in allocations.items():
         if allocated & moved:
             affected[item] = REASON_SCENE_MOVED
-        elif _block_shapes(old_order, allocated) != _block_shapes(kept_new, allocated):
+            continue
+        # newcomers the item is not allocated to are transparent
+        kept_new = [
+            OrderedAct(
+                act.id, [s for s in act.scenes if s in old_scenes or s in allocated]
+            )
+            for act in new_order
+        ]
+        if _block_shapes(old_order, allocated) != _block_shapes(kept_new, allocated):
             affected[item] = REASON_BLOCK_CHANGED
     return affected
 

@@ -786,6 +786,41 @@ class TestFindAffectedItems(DigiScriptTestCase):
         new = [OrderedAct(10, [1, 2, 3, 4, 5, 6]), OrderedAct(20, [7, 8])]
         self.assertEqual({}, find_affected_items(old, new, self.ALLOCATIONS))
 
+    def test_scenes_entering_the_order(self):
+        # scene 9 is not in the old order; the prop may or may not be allocated to it
+        rows = [
+            (
+                "allocated scene placed at the end of a block extends it",
+                {self.PROP: {1, 2, 3, 5, 6, 9}},
+                [(10, [1, 2, 3, 9, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: "block_changed"},
+            ),
+            (
+                "allocated scene placed beside a block, leaving a boundary behind",
+                {self.PROP: {1, 2, 3, 5, 6, 9}},
+                [(10, [1, 2, 9, 3, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: "block_changed"},
+            ),
+            (
+                "unallocated scene placed inside a block",
+                self.ALLOCATIONS,
+                [(10, [1, 9, 2, 3, 4, 5, 6]), (20, [7, 8])],
+                {},
+            ),
+            (
+                "act brought into the order with an allocated scene",
+                {self.PROP: {1, 2, 3, 5, 6}, self.SCENERY: {7, 8, 31}},
+                [(10, [1, 2, 3, 4, 5, 6]), (20, [7, 8]), (30, [31])],
+                {self.SCENERY: "block_changed"},
+            ),
+        ]
+        for name, allocations, new, expected in rows:
+            with self.subTest(name):
+                found = find_affected_items(
+                    self.OLD, [OrderedAct(a, s) for a, s in new], allocations
+                )
+                self.assertEqual(expected, found)
+
     def test_an_item_with_no_allocations_is_never_affected(self):
         new = [OrderedAct(10, [6, 5, 4, 3, 2, 1]), OrderedAct(20, [8, 7])]
         self.assertEqual({}, find_affected_items(self.OLD, new, {self.PROP: set()}))
