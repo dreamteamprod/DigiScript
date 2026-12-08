@@ -1,6 +1,6 @@
 """Running order endpoints: read the order, and save a whole new order atomically."""
 
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 from tornado import escape
 
@@ -73,7 +73,7 @@ def violations_response(violations: List[Violation]) -> Dict[str, Any]:
 
 
 async def respond_refused(
-    controller: BaseAPIController, error: Union[ChangeRefused, DraftBlocked]
+    controller: BaseAPIController, error: ChangeRefused | DraftBlocked
 ) -> None:
     """
     Answer a request whose order change was refused.
