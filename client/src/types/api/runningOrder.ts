@@ -31,10 +31,27 @@ export interface RemovedCrewAssignment {
   scene_name: string | null;
   act_id: number | null;
   act_name: string | null;
-  /** Why it was removed: it sat on a moved scene, stopped being a block boundary, or sat on the boundary of a block a moved/deleted scene left or joined. */
-  reason: 'scene_moved' | 'not_on_boundary' | 'block_changed';
+  /**
+   * Why its item was affected (an affected item loses every crew assignment it has):
+   * `scene_moved` when the item is allocated to a scene that moved (including a change
+   * of act), `block_changed` when the item's blocks are not the same after the change.
+   */
+  reason: 'scene_moved' | 'block_changed';
   crew_id: number;
   crew_name: string | null;
+}
+
+/**
+ * Fields added to a successful response of every act/scene endpoint that can change
+ * the order: act/scene `POST`, scene `PATCH`, act/scene `DELETE` and
+ * `POST /api/v1/show/act/first_scene`.
+ */
+export interface RunningOrderChangeResult {
+  message: string;
+  /** The order token after the change. */
+  token: string;
+  /** Always empty for adds. */
+  removed_crew_assignments: RemovedCrewAssignment[];
 }
 
 /** Body of `PUT /api/v1/show/order`. */

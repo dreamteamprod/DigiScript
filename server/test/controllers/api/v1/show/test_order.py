@@ -2,6 +2,9 @@
 
 from unittest import mock
 
+import tornado.escape
+
+from controllers.api.v1.show.order import violations_response
 from models.session import ShowSession
 from models.show import Act, Scene, Show
 from models.stage import CrewAssignment, PropsAllocation
@@ -204,14 +207,25 @@ class TestPutOrder(OrderTestCase):
 
     def test_body_that_is_not_json(self):
         self.add_act()
-        response = self.fetch(
-            "/api/v1/show/order",
-            method="PUT",
-            body="not json",
-            headers={"Authorization": f"Bearer {self.token}"},
-            raise_error=False,
-        )
-        self.assertEqual(400, response.code)
+        before = self.db_chains()
+        for body in ("not json", "[1, 2]"):
+            with self.subTest(body):
+                response = self.fetch(
+                    "/api/v1/show/order",
+                    method="PUT",
+                    body=body,
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    raise_error=False,
+                )
+                self.assertEqual(400, response.code)
+                self.assertEqual(
+                    "malformed", tornado.escape.json_decode(response.body)["reason"]
+                )
+        self.assertEqual(before, self.db_chains())
+
+    def test_violations_response_needs_a_violation(self):
+        with self.assertRaises(ValueError):
+            violations_response([])
 
     def test_sends_websocket_notifications(self):
         a1 = self.add_act()
@@ -221,8 +235,16 @@ class TestPutOrder(OrderTestCase):
             self.put_order([(a2, []), (a1, [])])
         actions = {call.args[1] for call in sender.await_args_list}
         self.assertTrue(
-            {"GET_ACT_LIST", "GET_SCENE_LIST", "GET_RUNNING_ORDER"} <= actions
+            {
+                "GET_ACT_LIST",
+                "GET_SCENE_LIST",
+                "GET_RUNNING_ORDER",
+                "GET_SHOW_DETAILS",
+            }
+            <= actions
         )
+        # nothing was removed, so the crew list is not refreshed
+        self.assertNotIn("GET_CREW_ASSIGNMENTS", actions)
 
     def test_registered_draft_check_blocks_moves_and_deletes_but_not_adds(self):
         a1 = self.add_act("A1")
@@ -234,14 +256,25 @@ class TestPutOrder(OrderTestCase):
             body = self.put_order([(a2, []), (a1, [s1])], expected=409)
             self.assertEqual("draft", body["reason"])
             self.assertEqual({"kind": "unsaved_draft"}, body["details"])
-            code, _ = self.api(
-                "PATCH",
-                "/api/v1/show/scene",
-                {"scene_id": s1, "act_id": a2, "name": "S1"},
-            )
-            self.assertEqual(409, code)
-            code, _ = self.api("DELETE", f"/api/v1/show/scene?id={s1}")
-            self.assertEqual(409, code)
+            refused = {
+                "PATCH scene": (
+                    "PATCH",
+                    "/api/v1/show/scene",
+                    {"scene_id": s1, "act_id": a2, "name": "S1"},
+                ),
+                "DELETE scene": ("DELETE", f"/api/v1/show/scene?id={s1}", None),
+                "DELETE act": ("DELETE", f"/api/v1/show/act?id={a2}", None),
+                "POST first_scene": (
+                    "POST",
+                    "/api/v1/show/act/first_scene",
+                    {"act_id": a1, "scene_id": s1},
+                ),
+            }
+            for name, (method, path, request) in refused.items():
+                with self.subTest(name):
+                    code, body = self.api(method, path, request)
+                    self.assertEqual(409, code, body)
+                    self.assertEqual("draft", body["reason"])
             self.assertEqual(before, self.db_chains())
             # adding and renaming stay allowed
             self.add_scene(a1, "Added during a draft")
@@ -282,6 +315,28 @@ class TestScriptRules(OrderTestCase):
         self.assertEqual(2, details["pages"][str(self.s2)]["first"])
         self.assertEqual(before, self.db_chains())
         self.assertEqual(token, self.get_order()["token"])
+
+    def test_a_rule_breach_is_reported_even_while_a_draft_blocks(self):
+        self.make_scripted_pair()
+        blocking = [lambda _session, _show: {"kind": "unsaved_draft"}]
+        with mock.patch.object(running_order_service, "DRAFT_CHECKS", blocking):
+            body = self.put_order(
+                [(self.act1, [self.s2, self.s1]), (self.act2, [self.s3])],
+                expected=409,
+            )
+        self.assertEqual("script_order", body["reason"])
+
+    def test_first_scene_against_the_script_is_refused(self):
+        self.make_scripted_pair()
+        before = self.db_chains()
+        code, body = self.api(
+            "POST",
+            "/api/v1/show/act/first_scene",
+            {"act_id": self.act1, "scene_id": self.s2},
+        )
+        self.assertEqual(409, code, body)
+        self.assertEqual("script_order", body["reason"])
+        self.assertEqual(before, self.db_chains())
 
     def test_moving_acts_against_the_script_is_refused(self):
         self.make_scripted_pair()
@@ -446,6 +501,11 @@ class TestPermissionsAndLock(OrderTestCase):
                 "/api/v1/show/scene",
                 {"scene_id": self.scene, "act_id": self.act, "name": "n"},
             ),
+            "POST first_scene": (
+                "POST",
+                "/api/v1/show/act/first_scene",
+                {"act_id": self.act, "scene_id": self.scene},
+            ),
             "DELETE scene": ("DELETE", f"/api/v1/show/scene?id={self.scene}", None),
             "DELETE act": ("DELETE", f"/api/v1/show/act?id={self.act}", None),
         }
@@ -493,7 +553,7 @@ class TestPermissionsAndLock(OrderTestCase):
 
 
 class TestCrewStranding(OrderTestCase):
-    """Hand-off check 15 / section 2.8."""
+    """Crew assignments stranded by a change of order are removed and reported."""
 
     def setUp(self):
         super().setUp()
@@ -526,71 +586,89 @@ class TestCrewStranding(OrderTestCase):
         with self._app.get_db().sessionmaker() as session:
             return len(session.query(CrewAssignment).all())
 
-    def test_moving_the_separator_strands_the_inner_assignments(self):
-        body = self.put_order(
-            [(self.act, [self.sa, self.sb, self.sc, self.sd, self.sep])]
+    def removed(self, body):
+        return {
+            (r["assignment_type"], r["scene_id"], r["reason"])
+            for r in body["removed_crew_assignments"]
+        }
+
+    def all_assignments(self, reason, skip=()):
+        return {
+            (kind, scene_id, reason)
+            for scene_id, kind in (
+                (self.sa, "set"),
+                (self.sb, "strike"),
+                (self.sc, "set"),
+                (self.sd, "strike"),
+            )
+            if scene_id not in skip
+        }
+
+    def test_moving_the_separator_removes_every_assignment_of_the_item(self):
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            body = self.put_order(
+                [(self.act, [self.sa, self.sb, self.sc, self.sd, self.sep])]
+            )
+        actions = [call.args[1] for call in sender.await_args_list]
+        self.assertIn("GET_CREW_ASSIGNMENTS", actions)
+        self.assertEqual(self.all_assignments("block_changed"), self.removed(body))
+        first = next(
+            r for r in body["removed_crew_assignments"] if r["scene_id"] == self.sc
         )
-        removed = body["removed_crew_assignments"]
-        self.assertEqual({"not_on_boundary"}, {r["reason"] for r in removed})
-        self.assertEqual(
-            [("strike", self.sb), ("set", self.sc)],
-            sorted(
-                ((r["assignment_type"], r["scene_id"]) for r in removed),
-                key=lambda r: r[1],
-            ),
-        )
-        first = next(r for r in removed if r["assignment_type"] == "set")
         self.assertEqual("prop", first["item_type"])
         self.assertEqual("Kitchen table", first["item_name"])
         self.assertEqual("C", first["scene_name"])
         self.assertEqual("Act 1", first["act_name"])
         self.assertEqual("Pat Smith", first["crew_name"])
-        self.assertEqual(2, self.assignment_count())
+        self.assertEqual(0, self.assignment_count())
 
-    def test_deleting_the_separator_strands_the_inner_assignments(self):
-        code, body = self.api("DELETE", f"/api/v1/show/scene?id={self.sep}")
-        self.assertEqual(200, code, body)
-        self.assertEqual(2, len(body["removed_crew_assignments"]))
-        self.assertEqual(2, self.assignment_count())
+    def assert_whole_item_removed(self, body, expected):
+        self.assertEqual(expected, self.removed(body))
+        self.assertEqual(self.get_order()["token"], body["token"])
+        self.assertEqual(0, self.assignment_count())
 
-    def test_deleting_a_scene_takes_its_own_assignments_without_reporting_them(self):
-        # set@A goes with A (not reported); strike@B is on the boundary of the block A
-        # leaves, so it is removed and reported.
-        code, body = self.api("DELETE", f"/api/v1/show/scene?id={self.sa}")
-        self.assertEqual(200, code, body)
-        self.assertEqual(
-            [("strike", self.sb, "block_changed")],
-            [
-                (r["assignment_type"], r["scene_id"], r["reason"])
-                for r in body["removed_crew_assignments"]
-            ],
-        )
-        self.assertEqual(2, self.assignment_count())
-
-    def test_moving_an_allocated_scene_removes_everything_related(self):
+    def test_moving_an_allocated_scene_removes_every_assignment_of_the_item(self):
         body = self.put_order(
             [(self.act, [self.sa, self.sep, self.sc, self.sd, self.sb])]
         )
-        reasons = {
-            (r["assignment_type"], r["scene_id"]): r["reason"]
-            for r in body["removed_crew_assignments"]
-        }
-        self.assertEqual(
-            {
-                ("strike", self.sb): "scene_moved",
-                ("set", self.sa): "block_changed",
-                ("set", self.sc): "block_changed",
-                ("strike", self.sd): "not_on_boundary",
-            },
-            reasons,
+        self.assert_whole_item_removed(body, self.all_assignments("scene_moved"))
+
+    def test_deleting_the_separator_removes_every_assignment_of_the_item(self):
+        code, body = self.api("DELETE", f"/api/v1/show/scene?id={self.sep}")
+        self.assertEqual(200, code, body)
+        self.assert_whole_item_removed(body, self.all_assignments("block_changed"))
+
+    def test_deleting_an_allocated_scene_takes_its_own_assignment_silently(self):
+        # set@A goes with A and is not reported; the rest of the item is removed
+        code, body = self.api("DELETE", f"/api/v1/show/scene?id={self.sa}")
+        self.assertEqual(200, code, body)
+        self.assert_whole_item_removed(
+            body, self.all_assignments("block_changed", skip=(self.sa,))
         )
-        self.assertEqual(0, self.assignment_count())
+
+    def test_first_scene_removes_every_assignment_of_the_item(self):
+        # the separator goes to the front, so A-B and C-D become one block
+        code, body = self.api(
+            "POST",
+            "/api/v1/show/act/first_scene",
+            {"act_id": self.act, "scene_id": self.sep},
+        )
+        self.assertEqual(200, code, body)
+        self.assert_whole_item_removed(body, self.all_assignments("block_changed"))
 
     def test_moving_a_whole_act_removes_nothing(self):
         other = self.add_act("Act 2")
-        body = self.put_order(
-            [(other, []), (self.act, [self.sa, self.sb, self.sep, self.sc, self.sd])]
-        )
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            body = self.put_order(
+                [
+                    (other, []),
+                    (self.act, [self.sa, self.sb, self.sep, self.sc, self.sd]),
+                ]
+            )
+        actions = [call.args[1] for call in sender.await_args_list]
+        self.assertNotIn("GET_CREW_ASSIGNMENTS", actions)
         self.assertEqual([], body["removed_crew_assignments"])
         self.assertEqual(4, self.assignment_count())
 

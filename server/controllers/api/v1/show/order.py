@@ -1,6 +1,6 @@
 """Running order endpoints: read the order, and save a whole new order atomically."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from tornado import escape
 
@@ -10,9 +10,9 @@ from rbac.role import Role
 from services.running_order_service import (
     ChangeRefused,
     DraftBlocked,
+    apply_validated_change,
     build_order_payload,
-    check_script_draft,
-    commit_order,
+    get_order_payload,
     load_script_context,
     load_snapshot,
     notify_order_changed,
@@ -23,10 +23,9 @@ from utils.show.running_order import (
     KIND_SCRIPT_ORDER,
     OrderedAct,
     OrderStructureError,
+    Violation,
     check_structure,
     order_token,
-    to_ordered,
-    validate_change,
     walk_order,
 )
 from utils.web.base_controller import BaseAPIController
@@ -41,22 +40,35 @@ REASON_DRAFT = "draft"
 _VIOLATION_MESSAGES = {
     KIND_SCRIPT_ORDER: "The running order has to match the script",
     KIND_CHANGE_OF_ACT: "A scene with script lines cannot move to another act",
-    KIND_OTHER_REVISION: "The running order has to match every script revision",
+    KIND_OTHER_REVISION: (
+        "The running order has to match the script revisions that have lines in "
+        "both scenes"
+    ),
 }
 
 
-def violations_response(violations) -> Dict[str, Any]:
-    """Build the 409 body for a refused change from its violations."""
+def violations_response(violations: List[Violation]) -> Dict[str, Any]:
+    """
+    Build the 409 body for a refused change from its violations.
+
+    :param violations: The violations, at least one; the first is the primary reason
+    :returns: ``{message, reason, details, violations}``
+    :raises ValueError: if *violations* is empty
+    """
+    if not violations:
+        raise ValueError("A refused change needs at least one violation")
     primary = violations[0]
     return {
-        "message": _VIOLATION_MESSAGES.get(primary.kind, "The change is not allowed"),
+        "message": _VIOLATION_MESSAGES[primary.kind],
         "reason": primary.kind,
         "details": primary.to_dict(),
         "violations": [v.to_dict() for v in violations],
     }
 
 
-async def respond_refused(controller, error: Exception) -> None:
+async def respond_refused(
+    controller: BaseAPIController, error: Union[ChangeRefused, DraftBlocked]
+) -> None:
     """
     Answer a request whose order change was refused.
 
@@ -66,7 +78,7 @@ async def respond_refused(controller, error: Exception) -> None:
     controller.set_status(409)
     if isinstance(error, ChangeRefused):
         await controller.finish(violations_response(error.violations))
-    elif isinstance(error, DraftBlocked):
+    else:
         await controller.finish(
             {
                 "message": "The script has an active draft",
@@ -74,8 +86,28 @@ async def respond_refused(controller, error: Exception) -> None:
                 "details": error.details,
             }
         )
-    else:
-        raise error
+
+
+async def respond_malformed(
+    controller: BaseAPIController, message: str, details: Optional[dict] = None
+) -> None:
+    """Answer 400 ``{message, reason: "malformed", details}``."""
+    controller.set_status(400)
+    await controller.finish(
+        {"message": message, "reason": REASON_MALFORMED, "details": details or {}}
+    )
+
+
+async def respond_stale(controller: BaseAPIController, latest: Dict[str, Any]) -> None:
+    """Answer 409 ``{message, reason: "stale", latest}`` with the current order."""
+    controller.set_status(409)
+    await controller.finish(
+        {
+            "message": "Someone else changed the running order",
+            "reason": REASON_STALE,
+            "latest": latest,
+        }
+    )
 
 
 def parse_ordered_acts(data: Any) -> List[OrderedAct]:
@@ -125,10 +157,7 @@ class RunningOrderController(BaseAPIController):
                 self.set_status(404)
                 self.finish({"message": ERROR_SHOW_NOT_FOUND})
                 return
-            snapshot = load_snapshot(session, show)
-            payload = build_order_payload(
-                snapshot, walk_order(snapshot), load_script_context(session, show)
-            )
+            payload = get_order_payload(session, show)
         self.set_status(200)
         self.finish(payload)
 
@@ -138,8 +167,21 @@ class RunningOrderController(BaseAPIController):
         """
         Replace the whole running order, all or nothing.
 
-        Body: ``{token, acts: [{id, scenes: [id]}]}``. Items that are currently not in
-        the order may be left out and then stay out. A refused change alters nothing.
+        Body: ``{token, acts: [{id, scenes: [id]}]}``. Every item that is in the order
+        must be listed. Items that are not in the order may be left out, and then stay
+        out; listing one puts it into the order at that position.
+
+        Answers (a refused change alters nothing and notifies no one):
+
+        * 200: the ``GET`` payload of the new order, plus ``message`` and
+          ``removed_crew_assignments``;
+        * 400 ``malformed``: the body is not ``{token, acts}``, or ``acts`` lists an
+          unknown or duplicate id, or leaves out an item that is in the order;
+        * 409 ``stale`` (with ``latest``): the token is not the current one;
+        * 409 ``script_order`` / ``change_of_act`` / ``other_revision``: the change
+          breaks the script-order rules;
+        * 409 ``draft``: the script has an active draft;
+        * 409 (live session) and 403 (no write access) as for every write.
         """
         show_id = self.get_current_show()["id"]
         with self.make_session() as session:
@@ -159,7 +201,7 @@ class RunningOrderController(BaseAPIController):
                 or not isinstance(data.get("token"), str)
                 or "acts" not in data
             ):
-                await self._malformed("The body must be {token, acts}")
+                await respond_malformed(self, "The body must be {token, acts}")
                 return
 
             snapshot = load_snapshot(session, show)
@@ -167,13 +209,8 @@ class RunningOrderController(BaseAPIController):
             current = walk_order(snapshot)
 
             if data["token"] != order_token(snapshot):
-                self.set_status(409)
-                await self.finish(
-                    {
-                        "message": "Someone else changed the running order",
-                        "reason": REASON_STALE,
-                        "latest": build_order_payload(snapshot, current, context),
-                    }
+                await respond_stale(
+                    self, build_order_payload(snapshot, current, context)
                 )
                 return
 
@@ -181,50 +218,21 @@ class RunningOrderController(BaseAPIController):
                 ordered = parse_ordered_acts(data["acts"])
                 check_structure(snapshot, ordered, current)
             except OrderStructureError as error:
-                await self._malformed(error.message, error.details)
+                await respond_malformed(self, error.message, error.details)
                 return
 
-            violations = validate_change(
-                to_ordered(current),
-                ordered,
-                {sid: link.act_id for sid, link in snapshot.scenes.items()},
-                context,
-            )
-            if violations:
-                self.set_status(409)
-                await self.finish(violations_response(violations))
-                return
-
-            blocking = check_script_draft(session, show)
-            if blocking:
-                self.set_status(409)
-                await self.finish(
-                    {
-                        "message": "The script has an active draft",
-                        "reason": REASON_DRAFT,
-                        "details": blocking,
-                    }
+            try:
+                removed = apply_validated_change(
+                    session, show, snapshot, ordered, context=context
                 )
+            except (ChangeRefused, DraftBlocked) as error:
+                await respond_refused(self, error)
                 return
-
-            removed = commit_order(session, show, snapshot, ordered)
             session.commit()
-
-            new_snapshot = load_snapshot(session, show)
-            payload = build_order_payload(
-                new_snapshot,
-                walk_order(new_snapshot),
-                load_script_context(session, show),
-            )
+            payload = get_order_payload(session, show)
 
         payload["message"] = "Successfully updated running order"
         payload["removed_crew_assignments"] = removed
         self.set_status(200)
         await self.finish(payload)
         await notify_order_changed(self.application, removed)
-
-    async def _malformed(self, message: str, details: Optional[dict] = None):
-        self.set_status(400)
-        await self.finish(
-            {"message": message, "reason": REASON_MALFORMED, "details": details or {}}
-        )

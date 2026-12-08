@@ -272,6 +272,40 @@ class TestSceneScriptRules(RunningOrderApiMixin, DigiScriptTestCase):
         )
 
 
+class TestSceneResponses(RunningOrderApiMixin, DigiScriptTestCase):
+    """Every response that can change the chains carries the new order token."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+
+    def test_every_chain_change_returns_the_new_token(self):
+        a1 = self.add_act("A1")
+        a2 = self.add_act("A2")
+        s1 = self.add_scene(a1, "S1")
+        s2 = self.add_scene(a1, "S2")
+        changes = {
+            "PATCH with a change of act": (
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": s1, "act_id": a2, "name": "S1"},
+            ),
+            "PATCH of the name only": (
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": s1, "act_id": a2, "name": "Renamed"},
+            ),
+            "DELETE": ("DELETE", f"/api/v1/show/scene?id={s2}", None),
+        }
+        for name, (method, path, request) in changes.items():
+            with self.subTest(name):
+                code, body = self.api(method, path, request)
+                self.assertEqual(200, code, body)
+                self.assertEqual(self.get_order()["token"], body["token"])
+                self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual([(a1, []), (a2, [s1])], self.order_of())
+
+
 class TestSceneOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
     """Scenes outside the order, and other shows' scenes."""
 

@@ -319,7 +319,7 @@ def serialise_assignment(assignment: CrewAssignment, reason: str) -> Dict[str, A
     Describe a removed crew assignment for the API.
 
     :param assignment: The assignment (set/strike, item, scene, crew member)
-    :param reason: ``scene_moved``, ``not_on_boundary`` or ``block_changed``
+    :param reason: why its item was affected: ``scene_moved`` or ``block_changed``
     :returns: The JSON-serialisable description
     """
     item_type, item_id = assignment_item_key(assignment)

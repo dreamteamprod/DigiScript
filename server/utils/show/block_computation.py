@@ -11,7 +11,7 @@ For each block:
 """
 
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -161,7 +161,6 @@ def _compute_blocks(show: Show, allocated_scene_ids: Set[int]) -> List[Block]:
 
 
 REASON_SCENE_MOVED = "scene_moved"
-REASON_NOT_ON_BOUNDARY = "not_on_boundary"
 REASON_BLOCK_CHANGED = "block_changed"
 
 ItemKey = Tuple[str, int]
@@ -174,63 +173,54 @@ def assignment_item_key(assignment: CrewAssignment) -> ItemKey:
     return ("scenery", assignment.scenery_id)
 
 
-def _block_containing(blocks: List[Block], scene_id: int) -> Block | None:
-    return next((b for b in blocks if scene_id in b.scene_ids), None)
+def _block_shapes(
+    order: Sequence[OrderedAct], allocated: Set[int]
+) -> List[Tuple[int, ...]]:
+    return [tuple(b.scene_ids) for b in compute_blocks_from_order(order, allocated)]
 
 
-class _ItemBlocks:
-    """The boundaries of one item before and after a change, and the ones it disturbs."""
+def find_affected_items(
+    old_order: Sequence[OrderedAct],
+    new_order: Sequence[OrderedAct],
+    allocations: Mapping[ItemKey, Set[int]],
+) -> Dict[ItemKey, str]:
+    """
+    Decide which props and scenery items a change of running order affects.
 
-    def __init__(
-        self,
-        allocated: Set[int],
-        old_order: Sequence[OrderedAct],
-        new_order: Sequence[OrderedAct],
-        disturbed: Set[int],
-    ):
-        old_blocks = compute_blocks_from_order(old_order, allocated)
-        new_blocks = compute_blocks_from_order(new_order, allocated)
-        self.valid_before = (
-            {b.set_scene_id for b in old_blocks},
-            {b.strike_scene_id for b in old_blocks},
-        )
-        self.valid_after = (
-            {b.set_scene_id for b in new_blocks},
-            {b.strike_scene_id for b in new_blocks},
-        )
-        touched = [
-            block
-            for scene_id in allocated & disturbed
-            for block in (
-                _block_containing(old_blocks, scene_id),
-                _block_containing(new_blocks, scene_id),
-            )
-            if block is not None
-        ]
-        self.related = (
-            {b.set_scene_id for b in touched},
-            {b.strike_scene_id for b in touched},
-        )
+    An item is affected, and so loses *all* of its crew assignments, when either:
 
-    def reason(self, assignment: CrewAssignment, moved: Set[int]) -> str | None:
-        """Return why the assignment is invalidated, or ``None`` if it survives."""
-        kinds = ("set", "strike")
-        if assignment.assignment_type not in kinds:
-            raise ValueError(
-                f"Unknown crew assignment type {assignment.assignment_type!r}"
-            )
-        index = kinds.index(assignment.assignment_type)
-        scene_id = assignment.scene_id
-        if scene_id in moved:
-            return REASON_SCENE_MOVED
-        if (
-            scene_id in self.valid_before[index]
-            and scene_id not in self.valid_after[index]
-        ):
-            return REASON_NOT_ON_BOUNDARY
-        if scene_id in self.related[index]:
-            return REASON_BLOCK_CHANGED
-        return None
+    * ``scene_moved``: it is allocated to a scene that moved (see
+      :func:`utils.show.running_order.moved_scenes`; a change of act counts), or
+    * ``block_changed``: its blocks are not the same before and after the change (a
+      block starts, ends or contains different scenes: a separator moved, a deleted
+      scene left a block, blocks merged or split). An assignment that stops being on a
+      block boundary always means its blocks changed, so it is covered here.
+
+    Items whose blocks are identical before and after keep everything. Scenes that are
+    new in *new_order* are left out of its blocks, so adding a scene never affects an
+    item. Scenes missing from *new_order* (being deleted) simply leave their blocks.
+
+    This is the single rule for every change of order (moves, deletes, changes of act);
+    it is pure so other callers can reuse it.
+
+    :param old_order: The running order before the change
+    :param new_order: The proposed running order
+    :param allocations: ``(item type, item id)`` to the scenes the item is allocated to
+    :returns: Each affected item, with the reason it was affected
+    """
+    old_scenes = {s for act in old_order for s in act.scenes}
+    kept_new = [
+        OrderedAct(act.id, [s for s in act.scenes if s in old_scenes])
+        for act in new_order
+    ]
+    moved = moved_scenes(list(old_order), list(new_order))
+    affected: Dict[ItemKey, str] = {}
+    for item, allocated in allocations.items():
+        if allocated & moved:
+            affected[item] = REASON_SCENE_MOVED
+        elif _block_shapes(old_order, allocated) != _block_shapes(kept_new, allocated):
+            affected[item] = REASON_BLOCK_CHANGED
+    return affected
 
 
 def _load_allocations(session: Session, show: Show) -> Dict[ItemKey, Set[int]]:
@@ -261,21 +251,11 @@ def find_affected_crew_assignments(
     """
     Find the crew assignments a change of running order invalidates.
 
-    An assignment is removed, with a reason, when any of these holds (checked in this
-    order):
-
-    * ``scene_moved``: it sits on a scene that moved (see
-      :func:`utils.show.running_order.moved_scenes`);
-    * ``not_on_boundary``: it was on a block boundary (SET on the first scene, STRIKE
-      on the last) before the change and is not after;
-    * ``block_changed``: it sits on the boundary (SET first, STRIKE last) of a block,
-      before (outgoing) or after (incoming) the change, that contains a moved or
-      deleted scene the item is allocated to.
+    Every assignment of every item :func:`find_affected_items` reports is returned,
+    on any scene, set and strike alike, with the item's reason.
 
     Assignments on scenes in *ignore_scene_ids* (scenes being deleted, which take their
-    own assignments with them) are never reported, but those scenes still count as
-    moved for the ``block_changed`` rule, using the blocks they leave. Scenes that are
-    new in *new_order* never cause anything.
+    own assignments with them) are never reported.
 
     :param session: Database session
     :param show: The show
@@ -293,24 +273,17 @@ def find_affected_crew_assignments(
     if not assignments:
         return []
 
-    moved = moved_scenes(list(old_order), list(new_order))
-    disturbed = moved | {s for a in old_order for s in a.scenes if s in gone}
-    allocations = _load_allocations(session, show)
-
-    cache: Dict[ItemKey, _ItemBlocks] = {}
-    affected: List[Tuple[CrewAssignment, str]] = []
+    affected = find_affected_items(
+        old_order, new_order, _load_allocations(session, show)
+    )
+    result: List[Tuple[CrewAssignment, str]] = []
     for assignment in assignments:
         if assignment.scene_id in gone:
             continue
-        item = assignment_item_key(assignment)
-        if item not in cache:
-            cache[item] = _ItemBlocks(
-                allocations.get(item, set()), old_order, new_order, disturbed
-            )
-        reason = cache[item].reason(assignment, moved)
+        reason = affected.get(assignment_item_key(assignment))
         if reason:
-            affected.append((assignment, reason))
-    return affected
+            result.append((assignment, reason))
+    return result
 
 
 def is_valid_set_boundary(

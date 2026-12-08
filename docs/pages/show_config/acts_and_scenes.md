@@ -29,3 +29,5 @@ After adding scenes, they will appear in the scenes overview:
 ![](../../images/config_show/scenes_overview.png)
 
 Scenes can be edited or deleted using the corresponding buttons. The scenes table displays which act each scene belongs to and their ordering within the show.
+
+**Note**: Once a scene has script lines (in any script revision), it cannot be moved to another act; the change is refused. Changing the order of acts and scenes can also remove crew assignments for props and scenery (see [Crew Assignments and Changes to the Running Order](./stage_management.md#crew-assignments-and-changes-to-the-running-order)).

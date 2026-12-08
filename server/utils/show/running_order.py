@@ -10,15 +10,20 @@ reader and writer goes through this module, which
   links to scenes in other acts never hang or break; every act and scene is listed
   exactly once, either "in the order" or "not in the order"),
 * knows what the script requires (the order in which every script revision first
-  reaches each scene) and judges proposed changes against it, and
+  reaches each scene) and judges proposed changes against it,
 * rewrites the chains from an ordered structure, so the pointers are only ever written
-  from a complete, consistent order.
+  from a complete, consistent order,
+* inserts, removes and moves items within that ordered structure
+  (:func:`insert_act`, :func:`insert_scene`, :func:`remove_items`,
+  :func:`move_scene_to_act`, :func:`plan_scene_act_change`), and
+* works out which scenes a change moved (:func:`moved_scenes`), for the crew
+  assignment rules.
 
 This module is deliberately pure: it works on plain data (:class:`ChainSnapshot`,
 :class:`ScriptContext`) and imports neither Tornado nor SQLAlchemy models. The database
 side lives in :mod:`services.running_order_service`.
 
-Terminology (from the design hand-off, section 2.4):
+Terminology:
 
 * A scene is **in the script** if any revision has a line in it.
 * A revision's **script order** is the order in which its linked line list first reaches
@@ -34,9 +39,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import (
+    Any,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 
 # =============================================================================
@@ -123,8 +140,9 @@ class OrderStructureError(ValueError):
 
     :param message: human readable description
     :param details: machine readable description: ``unknown`` (the ids that do not
-        exist, were removed, or may not be used there) or ``duplicates`` (``acts`` /
-        ``scenes`` listed more than once)
+        exist, were removed, or may not be used there), ``duplicates`` (``acts`` /
+        ``scenes`` listed more than once) or, from :func:`check_structure`,
+        ``missing`` (in-order ``acts`` / ``scenes`` left out)
     """
 
     def __init__(self, message: str, details: Optional[Dict[str, Any]] = None):
@@ -366,20 +384,33 @@ class ScriptContext:
         revisions: Iterable[RevisionScript],
         current_revision_id: Optional[int] = None,
     ):
-        self.revisions: List[RevisionScript] = list(revisions)
-        self.current_revision_id = current_revision_id
+        self._revisions: Tuple[RevisionScript, ...] = tuple(revisions)
+        self._current_revision_id = current_revision_id
         self._ranks: Dict[int, Dict[int, int]] = {
             rev.id: {scene: i for i, scene in enumerate(rev.scene_order)}
-            for rev in self.revisions
+            for rev in self._revisions
         }
-        self._by_id = {rev.id: rev for rev in self.revisions}
-        self.scenes_in_script: Set[int] = {
-            scene for rev in self.revisions for scene in rev.scene_order
-        }
+        self._by_id = {rev.id: rev for rev in self._revisions}
         # Scenes that have lines but that the linked list never reaches still count as
         # "in the script"; they just have no position.
-        for rev in self.revisions:
-            self.scenes_in_script.update(rev.pages)
+        self._scenes_in_script: FrozenSet[int] = frozenset(
+            scene for rev in self._revisions for scene in (*rev.scene_order, *rev.pages)
+        )
+
+    @property
+    def revisions(self) -> Tuple[RevisionScript, ...]:
+        """The revisions, read-only (the lookups below are built from them)."""
+        return self._revisions
+
+    @property
+    def current_revision_id(self) -> Optional[int]:
+        """The id of the current revision, if any."""
+        return self._current_revision_id
+
+    @property
+    def scenes_in_script(self) -> FrozenSet[int]:
+        """The scenes any revision has a line in."""
+        return self._scenes_in_script
 
     @classmethod
     def empty(cls) -> "ScriptContext":
@@ -473,16 +504,14 @@ class ScriptContext:
 # Validation (rules 1-5)
 # =============================================================================
 
-KIND_SCRIPT_ORDER = "script_order"
+ViolationKind = Literal["script_order", "change_of_act", "other_revision"]
+
+KIND_SCRIPT_ORDER: ViolationKind = "script_order"
+KIND_CHANGE_OF_ACT: ViolationKind = "change_of_act"
+KIND_OTHER_REVISION: ViolationKind = "other_revision"
 
 
-KIND_CHANGE_OF_ACT = "change_of_act"
-
-
-KIND_OTHER_REVISION = "other_revision"
-
-
-@dataclass
+@dataclass(frozen=True)
 class Violation:
     """
     A reason a proposed change is refused.
@@ -492,12 +521,13 @@ class Violation:
     :param details: kind specific details, JSON serialisable
     """
 
-    kind: str
-    scene_ids: List[int]
-    details: Dict[str, Any] = field(default_factory=dict)
+    kind: ViolationKind
+    scene_ids: Tuple[int, ...]
+    details: Mapping[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"kind": self.kind, "scene_ids": list(self.scene_ids), **self.details}
+        """Serialise; ``kind`` and ``scene_ids`` always win over a details key."""
+        return {**self.details, "kind": self.kind, "scene_ids": list(self.scene_ids)}
 
 
 def flatten(order: Iterable[OrderedAct]) -> List[int]:
@@ -513,7 +543,7 @@ def validate_change(
     reassign_acts: Optional[Mapping[int, int]] = None,
 ) -> List[Violation]:
     """
-    Judge a change of order against the rules of hand-off section 2.4.
+    Judge a change of order against the script-order rules.
 
     1. A change is refused if it creates a disagreement that was not there before.
     2. A scene in the script cannot change act.
@@ -545,7 +575,7 @@ def validate_change(
             violations.append(
                 Violation(
                     KIND_CHANGE_OF_ACT,
-                    [scene_id],
+                    (scene_id,),
                     {
                         "from_act_id": old_act,
                         "to_act_id": to_act,
@@ -563,7 +593,7 @@ def validate_change(
         violations.append(
             Violation(
                 kind,
-                [dis.first, dis.second],
+                (dis.first, dis.second),
                 {
                     "required_earlier": dis.second,
                     "required_later": dis.first,
@@ -605,9 +635,10 @@ def check_structure(
         "acts": sorted({a for a in act_ids if a not in snapshot.acts}),
         "scenes": sorted({s for s in scene_ids if s not in snapshot.scenes}),
     }
+    act_counts, scene_counts = Counter(act_ids), Counter(scene_ids)
     duplicates = {
-        "acts": sorted({a for a in act_ids if act_ids.count(a) > 1}),
-        "scenes": sorted({s for s in scene_ids if scene_ids.count(s) > 1}),
+        "acts": sorted(a for a, n in act_counts.items() if n > 1),
+        "scenes": sorted(s for s, n in scene_counts.items() if n > 1),
     }
     missing = {
         "acts": sorted({a.id for a in current.acts} - set(act_ids)),
@@ -933,11 +964,13 @@ def moved_scenes(old: List[OrderedAct], new: List[OrderedAct]) -> Set[int]:
     Return the scenes a change of order moved.
 
     A scene that changes act has moved. Within an act, scenes that keep their act are
-    compared by their old order: the scenes that sit in every longest run of unchanged
-    relative order stayed put, the others moved. So dragging one scene moves just that
-    scene, swapping two neighbours moves both, and moving a whole act (or inserting or
-    removing a scene elsewhere) moves none of the scenes that stay beside their
-    neighbours. Scenes that are new, or no longer listed, are not reported.
+    compared by their old order: a scene stayed put if it belongs to *every* longest
+    subsequence of scenes still in their old relative order (not necessarily next to
+    each other); the others moved. So dragging a scene across two or more others moves
+    just that scene, while swapping two neighbours (dragging one by a single place) is
+    ambiguous and moves both. Moving a whole act, or inserting or removing a scene
+    elsewhere, moves none of the scenes that keep their relative order. Scenes that are
+    new, or no longer listed, are not reported.
 
     :param old: the in-order structure before the change
     :param new: the in-order structure after the change

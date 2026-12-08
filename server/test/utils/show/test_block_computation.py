@@ -1,5 +1,7 @@
 """Unit tests for block computation utilities."""
 
+from sqlalchemy import select
+
 from models.show import Scene, Show
 from models.stage import (
     CrewAssignment,
@@ -18,11 +20,14 @@ from test.helpers.stage_fixtures import (
 )
 from utils.show.block_computation import (
     Block,
+    _load_allocations,
+    assignment_item_key,
     compute_blocks_for_prop,
     compute_blocks_for_scenery,
     delete_orphaned_assignments_for_prop,
     delete_orphaned_assignments_for_scenery,
     find_affected_crew_assignments,
+    find_affected_items,
     find_orphaned_assignments_for_prop,
     find_orphaned_assignments_for_scenery,
     get_ordered_scenes_by_act,
@@ -707,11 +712,90 @@ class TestRobustWalking(DigiScriptTestCase):
             )
 
 
+class TestFindAffectedItems(DigiScriptTestCase):
+    """The item-level crew rule, on plain data.
+
+    Act 1 has scenes 1-6, act 2 has scenes 7-8. The prop is allocated to 1-3 and 5-6
+    (two blocks, separated by the unallocated scene 4); the scenery to 7-8.
+    """
+
+    PROP = ("prop", 1)
+    SCENERY = ("scenery", 1)
+    ALLOCATIONS = {PROP: {1, 2, 3, 5, 6}, SCENERY: {7, 8}}
+    OLD = [OrderedAct(10, [1, 2, 3, 4, 5, 6]), OrderedAct(20, [7, 8])]
+
+    def test_table(self):
+        moved, changed = "scene_moved", "block_changed"
+        rows = [
+            ("unchanged", [(10, [1, 2, 3, 4, 5, 6]), (20, [7, 8])], {}),
+            (
+                "allocated scene moved within its block",
+                [(10, [1, 3, 2, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: moved},
+            ),
+            (
+                "allocated scene moved to the other block",
+                [(10, [1, 2, 4, 5, 6, 3]), (20, [7, 8])],
+                {self.PROP: moved},
+            ),
+            (
+                "unallocated separator moved: the blocks merge",
+                [(10, [1, 2, 3, 5, 6, 4]), (20, [7, 8])],
+                {self.PROP: changed},
+            ),
+            (
+                "allocated scene moved to another act",
+                [(10, [1, 3, 4, 5, 6]), (20, [7, 2, 8])],
+                {self.PROP: moved, self.SCENERY: changed},
+            ),
+            (
+                "scenes of the other act swapped: only that act's item",
+                [(10, [1, 2, 3, 4, 5, 6]), (20, [8, 7])],
+                {self.SCENERY: moved},
+            ),
+            (
+                "whole acts swapped: blocks are unchanged",
+                [(20, [7, 8]), (10, [1, 2, 3, 4, 5, 6])],
+                {},
+            ),
+            (
+                "new scene added inside a block: adds never affect anything",
+                [(10, [1, 2, 99, 3, 4, 5, 6]), (20, [7, 8, 98])],
+                {},
+            ),
+            (
+                "allocated scene deleted: its block changes",
+                [(10, [1, 3, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: changed},
+            ),
+            (
+                "separator deleted: the blocks merge",
+                [(10, [1, 2, 3, 5, 6]), (20, [7, 8])],
+                {self.PROP: changed},
+            ),
+        ]
+        for name, new, expected in rows:
+            with self.subTest(name):
+                found = find_affected_items(
+                    self.OLD, [OrderedAct(a, s) for a, s in new], self.ALLOCATIONS
+                )
+                self.assertEqual(expected, found)
+
+    def test_deleting_an_unallocated_scene_outside_any_block_changes_nothing(self):
+        old = [OrderedAct(10, [1, 2, 3, 4, 5, 6, 9]), OrderedAct(20, [7, 8])]
+        new = [OrderedAct(10, [1, 2, 3, 4, 5, 6]), OrderedAct(20, [7, 8])]
+        self.assertEqual({}, find_affected_items(old, new, self.ALLOCATIONS))
+
+    def test_an_item_with_no_allocations_is_never_affected(self):
+        new = [OrderedAct(10, [6, 5, 4, 3, 2, 1]), OrderedAct(20, [8, 7])]
+        self.assertEqual({}, find_affected_items(self.OLD, new, {self.PROP: set()}))
+
+
 class TestFindAffectedCrewAssignments(DigiScriptTestCase):
-    """Crew assignments a change of order invalidates (user decision on 2.8).
+    """An affected item loses every crew assignment it has, set and strike alike.
 
     Scenes 1-3 and 5-6 are allocated to one prop in two blocks, separated by the
-    unallocated scene 4. SET is on the first scene of each block, STRIKE on the last.
+    unallocated scene 4; the scenery is allocated to scenes 1-2 of act 2.
     """
 
     def setUp(self):
@@ -739,156 +823,98 @@ class TestFindAffectedCrewAssignments(DigiScriptTestCase):
                         prop_id=self.prop_id,
                     )
                 )
+            for scene_id in (self.t1, self.t2):
+                session.add(
+                    SceneryAllocation(scenery_id=self.scenery_id, scene_id=scene_id)
+                )
+            for scene_id, kind in ((self.t1, "set"), (self.t2, "strike")):
+                session.add(
+                    CrewAssignment(
+                        crew_id=self.crew_id,
+                        scene_id=scene_id,
+                        assignment_type=kind,
+                        scenery_id=self.scenery_id,
+                    )
+                )
             session.commit()
-
-    def _affected(self, act1_scenes, act2_scenes=None, ignore=()):
-        """Return ``{(type, scene number, reason)}`` for a proposed order."""
-        numbers = {v: k for k, v in self.s.items()}
-        new = [OrderedAct(self.act_id, [self.s[n] for n in act1_scenes])]
-        new.append(OrderedAct(self.act2_id, list(act2_scenes or [self.t1, self.t2])))
-        old = [
+        self.old = [
             OrderedAct(self.act_id, [self.s[n] for n in range(1, 7)]),
             OrderedAct(self.act2_id, [self.t1, self.t2]),
+        ]
+
+    def _affected(self, act1_scenes, act2_scenes=None, ignore=()):
+        """Return ``{(item type, assignment type, scene id, reason)}``."""
+        new = [
+            OrderedAct(self.act_id, [self.s[n] for n in act1_scenes]),
+            OrderedAct(self.act2_id, list(act2_scenes or [self.t1, self.t2])),
         ]
         with self._app.get_db().sessionmaker() as session:
             show = session.get(Show, self.show_id)
             found = find_affected_crew_assignments(
-                session, show, old, new, [self.s[n] for n in ignore]
+                session, show, self.old, new, [self.s[n] for n in ignore]
             )
             return {
-                (a.assignment_type, numbers[a.scene_id], reason) for a, reason in found
+                (
+                    "prop" if a.prop_id is not None else "scenery",
+                    a.assignment_type,
+                    a.scene_id,
+                    reason,
+                )
+                for a, reason in found
             }
 
-    def test_table(self):
-        rows = [
-            ("unchanged", [1, 2, 3, 4, 5, 6], set()),
-            (
-                "scene moved within a block",
-                [1, 3, 2, 4, 5, 6],
-                {("set", 1, "block_changed"), ("strike", 3, "scene_moved")},
-            ),
-            (
-                "scene moved to the front of its block",
-                [2, 1, 3, 4, 5, 6],
-                {("set", 1, "scene_moved"), ("strike", 3, "block_changed")},
-            ),
-            (
-                "scene moved out of a block into another",
-                [1, 2, 4, 5, 6, 3],
-                {
-                    ("set", 1, "block_changed"),
-                    ("strike", 3, "scene_moved"),
-                    ("set", 5, "block_changed"),
-                    ("strike", 6, "not_on_boundary"),
-                },
-            ),
-            (
-                "scenes of another act reordered: unrelated assignments survive",
-                "act2_swapped",
-                set(),
-            ),
-            (
-                "unallocated separator moved away merges blocks",
-                [1, 2, 3, 5, 6, 4],
-                {("strike", 3, "not_on_boundary"), ("set", 5, "not_on_boundary")},
-            ),
-            (
-                "scene added: nothing strands",
-                "added",
-                set(),
-            ),
-        ]
-        for name, order, expected in rows:
-            with self.subTest(name):
-                if order == "act2_swapped":
-                    self.assertEqual(
-                        expected,
-                        self._affected([1, 2, 3, 4, 5, 6], [self.t2, self.t1]),
-                    )
-                elif order == "added":
-                    # a new scene listed between two others
-                    with self._app.get_db().sessionmaker() as session:
-                        extra = create_act_with_scenes(session, self.show_id, "X", 1)[
-                            1
-                        ][0]
-                        session.commit()
-                    self.s[99] = extra
-                    self.assertEqual(expected, self._affected([1, 2, 99, 3, 4, 5, 6]))
-                else:
-                    self.assertEqual(expected, self._affected(order))
+    def prop_assignments(self, reason, skip=()):
+        return {
+            ("prop", kind, self.s[n], reason)
+            for n, kind in ((1, "set"), (3, "strike"), (5, "set"), (6, "strike"))
+            if n not in skip
+        }
 
-    def test_moving_a_scene_to_another_act(self):
+    def test_an_item_on_a_moved_scene_loses_all_its_assignments(self):
         self.assertEqual(
-            {("set", 1, "block_changed"), ("strike", 3, "block_changed")},
-            self._affected([1, 3, 4, 5, 6], [self.t1, self.s[2]]),
+            self.prop_assignments("scene_moved"), self._affected([1, 2, 3, 4, 6, 5])
         )
 
-    def test_moving_a_whole_act_changes_no_block(self):
-        numbers = {v: k for k, v in self.s.items()}
-        old = [
-            OrderedAct(self.act_id, [self.s[n] for n in range(1, 7)]),
-            OrderedAct(self.act2_id, [self.t1, self.t2]),
-        ]
-        new = [old[1], old[0]]
-        with self._app.get_db().sessionmaker() as session:
-            show = session.get(Show, self.show_id)
-            found = find_affected_crew_assignments(session, show, old, new)
-        self.assertEqual([], [(numbers[a.scene_id], r) for a, r in found])
-
-    def test_deleting_an_allocated_scene_clears_the_block_it_leaves(self):
+    def test_a_merged_block_loses_all_its_assignments(self):
         self.assertEqual(
-            {("set", 1, "block_changed"), ("strike", 3, "block_changed")},
-            self._affected([1, 3, 4, 5, 6], ignore=[2]),
+            self.prop_assignments("block_changed"),
+            self._affected([1, 2, 3, 5, 6, 4]),
         )
 
-    def test_deleting_the_scene_an_assignment_sits_on_does_not_report_it(self):
-        # set@1 goes with scene 1; strike@3 is on the boundary of the block it leaves
+    def test_unaffected_items_keep_everything(self):
+        self.assertEqual(set(), self._affected([1, 2, 3, 4, 5, 6]))
+        # only the scenery's act changes
         self.assertEqual(
-            {("strike", 3, "block_changed")},
+            {
+                ("scenery", "set", self.t1, "scene_moved"),
+                ("scenery", "strike", self.t2, "scene_moved"),
+            },
+            self._affected([1, 2, 3, 4, 5, 6], [self.t2, self.t1]),
+        )
+
+    def test_assignments_on_deleted_scenes_are_not_reported(self):
+        # set@1 goes with scene 1; the rest of the prop's assignments are removed
+        self.assertEqual(
+            self.prop_assignments("block_changed", skip=(1,)),
             self._affected([2, 3, 4, 5, 6], ignore=[1]),
         )
 
-    def test_deleting_an_unallocated_separator_merges_blocks(self):
+    def test_other_shows_allocations_are_not_loaded(self):
+        with self._app.get_db().sessionmaker() as session:
+            other_show = create_show(session, "Other show")
+            _, other_prop = create_prop(session, other_show, name="Other")
+            session.add(PropsAllocation(props_id=other_prop, scene_id=self.s[4]))
+            session.commit()
+            allocations = _load_allocations(session, session.get(Show, self.show_id))
+        self.assertNotIn(("prop", other_prop), allocations)
         self.assertEqual(
-            {("strike", 3, "not_on_boundary"), ("set", 5, "not_on_boundary")},
-            self._affected([1, 2, 3, 5, 6], ignore=[4]),
+            {("prop", self.prop_id), ("scenery", self.scenery_id)}, set(allocations)
         )
 
-    def test_assignments_for_other_items_survive(self):
+    def test_assignment_item_key(self):
         with self._app.get_db().sessionmaker() as session:
-            for n in (2, 3):
-                session.add(
-                    SceneryAllocation(scenery_id=self.scenery_id, scene_id=self.s[n])
-                )
-            session.add(
-                CrewAssignment(
-                    crew_id=self.crew_id,
-                    scene_id=self.s[3],
-                    assignment_type="strike",
-                    scenery_id=self.scenery_id,
-                )
-            )
-            session.commit()
-        # scene 5 moving only disturbs the prop's blocks, not the scenery block 2-3
-        affected = self._affected([1, 2, 3, 4, 6, 5])
-        self.assertNotIn(("strike", 3, "block_changed"), affected)
-        self.assertEqual(
-            {("set", 5, "scene_moved"), ("strike", 6, "scene_moved")}, affected
-        )
-
-    def test_scenery_assignments_are_checked_too(self):
-        with self._app.get_db().sessionmaker() as session:
-            for n in (1, 2):
-                session.add(
-                    SceneryAllocation(scenery_id=self.scenery_id, scene_id=self.s[n])
-                )
-            session.add(
-                CrewAssignment(
-                    crew_id=self.crew_id,
-                    scene_id=self.s[2],
-                    assignment_type="strike",
-                    scenery_id=self.scenery_id,
-                )
-            )
-            session.commit()
-        self.assertIn(("strike", 2, "scene_moved"), self._affected([2, 1, 3, 4, 5, 6]))
+            keys = {
+                assignment_item_key(a)
+                for a in session.scalars(select(CrewAssignment)).all()
+            }
+        self.assertEqual({("prop", self.prop_id), ("scenery", self.scenery_id)}, keys)

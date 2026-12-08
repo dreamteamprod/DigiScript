@@ -15,6 +15,7 @@ from utils.show.running_order import (
     RevisionScript,
     SceneLink,
     ScriptContext,
+    Violation,
     check_structure,
     insert_act,
     insert_scene,
@@ -225,6 +226,33 @@ class TestScriptContext(unittest.TestCase):
         ctx = script((1, [1, 2]), (2, [3]), current=2)
         self.assertEqual({1, 2, 3}, ctx.scenes_in_script)
 
+    def test_is_read_only(self):
+        ctx = script((1, [1, 2]), current=1)
+        for name, value in (
+            ("revisions", ()),
+            ("current_revision_id", 5),
+            ("scenes_in_script", frozenset()),
+        ):
+            with self.subTest(name), self.assertRaises(AttributeError):
+                setattr(ctx, name, value)
+        self.assertIsInstance(ctx.revisions, tuple)
+
+
+class TestViolation(unittest.TestCase):
+    def test_fixed_keys_win_over_details(self):
+        violation = Violation(
+            KIND_SCRIPT_ORDER, (1, 2), {"kind": "other", "scene_ids": [], "extra": 3}
+        )
+        self.assertEqual(
+            {"kind": KIND_SCRIPT_ORDER, "scene_ids": [1, 2], "extra": 3},
+            violation.to_dict(),
+        )
+
+    def test_is_frozen(self):
+        violation = Violation(KIND_SCRIPT_ORDER, (1, 2))
+        with self.assertRaises(AttributeError):
+            violation.kind = KIND_CHANGE_OF_ACT
+
 
 S1, S2, S3, X = 1, 2, 3, 9
 
@@ -280,7 +308,7 @@ class TestValidateChange(unittest.TestCase):
         violations = self.check(
             [(1, [S1, S2])], [(1, [S2, S1])], ctx, [KIND_SCRIPT_ORDER]
         )
-        self.assertEqual([S2, S1], violations[0].scene_ids)
+        self.assertEqual((S2, S1), violations[0].scene_ids)
         self.assertEqual(S1, violations[0].details["required_earlier"])
 
     def test_other_revision_requires_when_current_lacks_scene(self):
@@ -547,6 +575,18 @@ class TestMovedScenes(unittest.TestCase):
                 [(1, [1, 2]), (2, [3, 4])],
                 [(2, [3, 4]), (1, [1, 2])],
                 set(),
+            ),
+            (
+                "two separate moves in one act",
+                [(1, [1, 2, 3, 4, 5, 6])],
+                [(1, [2, 1, 3, 4, 6, 5])],
+                {1, 2, 5, 6},
+            ),
+            (
+                "one scene dragged across two others moves only it",
+                [(1, [1, 2, 3, 4])],
+                [(1, [2, 3, 1, 4])],
+                {1},
             ),
             (
                 "scene inserted or removed elsewhere moves nothing",
