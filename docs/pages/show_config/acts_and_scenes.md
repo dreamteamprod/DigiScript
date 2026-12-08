@@ -29,3 +29,9 @@ After adding scenes, they will appear in the scenes overview:
 ![](../../images/config_show/scenes_overview.png)
 
 Scenes can be edited or deleted using the corresponding buttons. The scenes table displays which act each scene belongs to and their ordering within the show.
+
+#### What deleting removes
+
+Deleting a scene also deletes its script lines, and the cues on them, from **every** revision of the script, together with its microphone, prop and scenery allocations and stage crew assignments. Deleting an act deletes all of its scenes in the same way, and the interval records of past show sessions for that act. Stage crew assignments on other scenes that the delete leaves in the wrong place are removed too. The running order closes up around the deleted item. None of this can be undone.
+
+Acts and scenes cannot be deleted (or reordered) while the script has an unsaved draft or someone has the script open for editing.
