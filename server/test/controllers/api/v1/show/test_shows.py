@@ -197,7 +197,7 @@ class TestShowsController(DigiScriptTestCase):
 
 
 class TestShowPatchFirstAct(RunningOrderApiMixin, DigiScriptTestCase):
-    """Saving the show's details never changes the first act (hand-off check 7)."""
+    """Saving the show's details never changes the first act."""
 
     def setUp(self):
         super().setUp()

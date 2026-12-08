@@ -22,6 +22,7 @@ from utils.show.running_order import (
     SceneLink,
     ScriptContext,
     Suggestion,
+    Violation,
     add_to_order,
     check_structure,
     flatten,
@@ -30,6 +31,7 @@ from utils.show.running_order import (
     move_scene_to_act,
     moved_scenes,
     order_token,
+    plan_scene_act_change,
     rebuild_snapshot,
     remove_items,
     suggest_clean_order,
@@ -235,6 +237,33 @@ class TestScriptContext(unittest.TestCase):
         ctx = script((1, [1, 2]), (2, [3]), current=2)
         self.assertEqual({1, 2, 3}, ctx.scenes_in_script)
 
+    def test_is_read_only(self):
+        ctx = script((1, [1, 2]), current=1)
+        for name, value in (
+            ("revisions", ()),
+            ("current_revision_id", 5),
+            ("scenes_in_script", frozenset()),
+        ):
+            with self.subTest(name), self.assertRaises(AttributeError):
+                setattr(ctx, name, value)
+        self.assertIsInstance(ctx.revisions, tuple)
+
+
+class TestViolation(unittest.TestCase):
+    def test_fixed_keys_win_over_details(self):
+        violation = Violation(
+            KIND_SCRIPT_ORDER, (1, 2), {"kind": "other", "scene_ids": [], "extra": 3}
+        )
+        self.assertEqual(
+            {"kind": KIND_SCRIPT_ORDER, "scene_ids": [1, 2], "extra": 3},
+            violation.to_dict(),
+        )
+
+    def test_is_frozen(self):
+        violation = Violation(KIND_SCRIPT_ORDER, (1, 2))
+        with self.assertRaises(AttributeError):
+            violation.kind = KIND_CHANGE_OF_ACT
+
 
 S1, S2, S3, X = 1, 2, 3, 9
 
@@ -290,7 +319,7 @@ class TestValidateChange(unittest.TestCase):
         violations = self.check(
             [(1, [S1, S2])], [(1, [S2, S1])], ctx, [KIND_SCRIPT_ORDER]
         )
-        self.assertEqual([S2, S1], violations[0].scene_ids)
+        self.assertEqual((S2, S1), violations[0].scene_ids)
         self.assertEqual(S1, violations[0].details["required_earlier"])
 
     def test_other_revision_requires_when_current_lacks_scene(self):
@@ -623,10 +652,62 @@ class TestRebuildSnapshot(unittest.TestCase):
         snap = linked([(1, [10])])
         duplicate = ordered([(1, [10, 10])])
         unknown = ordered([(1, [10]), (5, [])])
-        with self.assertRaises(OrderStructureError):
+        with self.assertRaises(OrderStructureError) as raised:
             rebuild_snapshot(snap, duplicate)
+        self.assertEqual(
+            {"duplicates": {"acts": [], "scenes": [10]}}, raised.exception.details
+        )
         with self.assertRaises(OrderStructureError):
             rebuild_snapshot(snap, unknown)
+
+    def test_refuses_side_inputs_that_are_not_outside_the_order(self):
+        # act 1 with scene 10 is in the order; act 2 with scene 20 is out of it
+        snap = raw(1, {1: (None, 10), 2: (None, 20)}, {10: (1, None), 20: (2, None)})
+        listed = ordered([(1, [10])])
+        cases = {
+            "append to an act in the order": {"append_to_detached": {1: [20]}},
+            "append to an unknown act": {"append_to_detached": {9: [20]}},
+            "append a scene that is listed": {"append_to_detached": {2: [10]}},
+            "append an unknown scene": {"append_to_detached": {2: [99]}},
+            "reassign a listed scene": {"reassign_acts": {10: 2}},
+            "reassign an unknown scene": {"reassign_acts": {99: 2}},
+            "reassign to an unknown act": {"reassign_acts": {20: 9}},
+            "reassign to a removed act": {
+                "reassign_acts": {20: 1},
+                "removed_acts": [1],
+            },
+        }
+        for name, kwargs in cases.items():
+            order = [] if kwargs.get("removed_acts") else listed
+            with self.subTest(name), self.assertRaises(OrderStructureError):
+                rebuild_snapshot(snap, order, **kwargs)
+
+
+class TestPlanSceneActChange(unittest.TestCase):
+    def plan(self, current, scene_id, act_id):
+        return plan_scene_act_change(walk_order(current), scene_id, act_id)
+
+    def test_in_order_scene_to_in_order_act_goes_to_its_end(self):
+        snap = linked([(1, [10, 11]), (2, [20])])
+        self.assertEqual(
+            (ordered([(1, [11]), (2, [20, 10])]), None, None), self.plan(snap, 10, 2)
+        )
+
+    def test_scene_out_of_the_order_changes_act_and_stays_out(self):
+        snap = raw(
+            1,
+            {1: (None, 10), 2: (1, 20)},
+            {10: (1, None), 20: (2, None), 30: (1, None)},
+        )
+        self.assertEqual(
+            (ordered([(1, [10]), (2, [20])]), {30: 2}, None), self.plan(snap, 30, 2)
+        )
+
+    def test_scene_into_an_act_out_of_the_order_leaves_the_order(self):
+        snap = raw(1, {1: (None, 10), 2: (None, None)}, {10: (1, None), 11: (1, 10)})
+        self.assertEqual(
+            (ordered([(1, [10])]), {11: 2}, {2: [11]}), self.plan(snap, 11, 2)
+        )
 
 
 class TestCheckStructure(unittest.TestCase):
@@ -851,6 +932,18 @@ class TestMovedScenes(unittest.TestCase):
                 [(1, [1, 2]), (2, [3, 4])],
                 [(2, [3, 4]), (1, [1, 2])],
                 set(),
+            ),
+            (
+                "two separate moves in one act",
+                [(1, [1, 2, 3, 4, 5, 6])],
+                [(1, [2, 1, 3, 4, 6, 5])],
+                {1, 2, 5, 6},
+            ),
+            (
+                "one scene dragged across two others moves only it",
+                [(1, [1, 2, 3, 4])],
+                [(1, [2, 3, 1, 4])],
+                {1},
             ),
             (
                 "scene inserted or removed elsewhere moves nothing",
