@@ -16,6 +16,15 @@ from controllers.api.constants import (
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
+from services.running_order_service import (
+    add_act_to_order,
+    is_whole_number,
+    move_scene_to_front,
+    notify_order_changed,
+    parse_position,
+    remove_from_order,
+)
+from utils.show.running_order import PositionError
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -66,28 +75,29 @@ class ActController(BaseAPIController):
                     await self.finish({"message": "Interval after missing"})
                     return
 
-                previous_act_id: int = data.get("previous_act_id", None)
-
+                # ``previous_act_id`` from older clients is ignored: the running order
+                # is only ever written by the running-order engine.
                 new_act = Act(
                     show_id=show.id,
                     name=name,
                     interval_after=interval_after,
-                    previous_act_id=previous_act_id,
                 )
-                session.add(new_act)
-                session.flush()
+                try:
+                    index, after_id = parse_position(data, "after_act_id")
+                    add_act_to_order(session, show, new_act, index, after_id)
+                except PositionError as error:
+                    session.rollback()
+                    self.set_status(400)
+                    await self.finish({"message": str(error)})
+                    return
 
-                if not show.first_act:
-                    show.first_act = new_act
-
+                new_id = new_act.id
                 session.commit()
 
                 self.set_status(200)
-                await self.finish(
-                    {"id": new_act.id, "message": "Successfully added act"}
-                )
+                await self.finish({"id": new_id, "message": "Successfully added act"})
 
-                await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                await notify_order_changed(self.application)
             else:
                 self.set_status(404)
                 await self.finish({"message": ERROR_SHOW_NOT_FOUND})
@@ -109,9 +119,13 @@ class ActController(BaseAPIController):
                     self.set_status(400)
                     await self.finish({"message": ERROR_ID_MISSING})
                     return
+                if not is_whole_number(act_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
 
                 entry: Act = session.get(Act, act_id)
-                if entry:
+                if entry and entry.show_id == show.id:
                     name = data.get("name", None)
                     if not name:
                         self.set_status(400)
@@ -126,40 +140,8 @@ class ActController(BaseAPIController):
                         return
                     entry.interval_after = interval_after
 
-                    previous_act_id: int = data.get("previous_act_id", None)
-
-                    if previous_act_id:
-                        if previous_act_id == act_id:
-                            self.set_status(400)
-                            await self.finish(
-                                {"message": "Previous act cannot be current act"}
-                            )
-                            return
-
-                        previous_act: Act = session.get(Act, previous_act_id)
-                        if not previous_act:
-                            self.set_status(400)
-                            await self.finish({"message": "Previous act not found"})
-                            return
-
-                        act_indexes = [act_id]
-                        current_act: Act = previous_act
-                        while (
-                            current_act is not None
-                            and current_act.previous_act is not None
-                        ):
-                            if current_act.previous_act.id in act_indexes:
-                                self.set_status(400)
-                                await self.finish(
-                                    {
-                                        "message": "Previous act cannot form a circular "
-                                        "dependency between acts"
-                                    }
-                                )
-                                return
-                            current_act = current_act.previous_act
-
-                    entry.previous_act_id = previous_act_id
+                    # ``previous_act_id`` is ignored: an act's position is not
+                    # changed by editing it.
 
                     session.commit()
 
@@ -200,24 +182,19 @@ class ActController(BaseAPIController):
                     return
 
                 entry: Act = session.get(Act, act_id)
-                if entry:
-                    if entry.previous_act and entry.next_act:
-                        entry.next_act.previous_act = entry.previous_act
-                    elif entry.previous_act:
-                        entry.previous_act.next_act = None
-                    elif entry.next_act:
-                        entry.next_act.previous_act = None
+                if entry and entry.show_id == show.id:
+                    # Rewrite the order without this act and its scenes (the next act
+                    # becomes first if this one was), in the same transaction as the
+                    # delete.
+                    remove_from_order(session, show, act_ids=[act_id])
 
-                    if show.first_act_id == entry.id:
-                        show.first_act = None
-
-                    session.delete(entry)
+                    session.delete(session.get(Act, act_id))
                     session.commit()
 
                     self.set_status(200)
                     await self.finish({"message": "Successfully deleted act"})
 
-                    await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                    await notify_order_changed(self.application)
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_ACT_NOT_FOUND})
@@ -245,6 +222,10 @@ class FirstSceneController(BaseAPIController):
                     self.set_status(400)
                     await self.finish({"message": ERROR_ACT_ID_MISSING})
                     return
+                if not is_whole_number(act_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
 
                 if "scene_id" not in data:
                     self.set_status(400)
@@ -252,34 +233,47 @@ class FirstSceneController(BaseAPIController):
                     return
 
                 scene_id: int = data.get("scene_id", None)
-                if scene_id:
-                    scene: Scene = session.get(Scene, scene_id)
-                    if not scene:
-                        self.set_status(404)
-                        await self.finish({"message": ERROR_SCENE_NOT_FOUND})
-                        return
-                    if scene.previous_scene_id:
-                        self.set_status(400)
-                        await self.finish(
-                            {
-                                "message": "First scene cannot already have previous scene"
-                            }
-                        )
-                        return
-
-                act: Act = session.get(Act, act_id)
-                if not act:
-                    self.set_status(404)
-                    await self.finish({"message": "Act not found"})
+                if not scene_id:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_SCENE_ID_MISSING})
+                    return
+                if not is_whole_number(scene_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
                     return
 
-                act.first_scene_id = scene_id
+                scene: Scene = session.get(Scene, scene_id)
+                if not scene:
+                    self.set_status(404)
+                    await self.finish({"message": ERROR_SCENE_NOT_FOUND})
+                    return
+
+                act: Act = session.get(Act, act_id)
+                if not act or act.show_id != show.id:
+                    self.set_status(404)
+                    await self.finish({"message": ERROR_ACT_NOT_FOUND})
+                    return
+
+                if scene.act_id != act.id:
+                    self.set_status(400)
+                    await self.finish({"message": "Scene is not in this act"})
+                    return
+
+                # Making a scene the first of its act is a reorder: move it to the
+                # front of the act through the engine rather than writing the pointer.
+                try:
+                    move_scene_to_front(session, show, act.id, scene_id)
+                except PositionError as error:
+                    session.rollback()
+                    self.set_status(400)
+                    await self.finish({"message": str(error)})
+                    return
                 session.commit()
 
                 self.set_status(200)
                 await self.finish({"message": "Successfully set first scene"})
 
-                await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                await notify_order_changed(self.application)
 
             else:
                 self.set_status(404)

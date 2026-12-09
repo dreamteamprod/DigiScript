@@ -34,6 +34,18 @@ test.afterAll(async () => {
   await ctx.close();
 });
 
+// The running order now links items as they are added, so a row's "Next Act" /
+// "Next Scene" cell repeats its neighbour's name, and the existing Scenes tab lists
+// linked scenes twice. Match on the name column only and take the first row.
+function rowByName(name: string) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return page
+    .locator('tr', {
+      has: page.locator('td:first-child', { hasText: new RegExp(`^${escaped}$`) }),
+    })
+    .first();
+}
+
 // ── Acts ───────────────────────────────────────────────────────────────────
 
 test('Acts tab is visible', async () => {
@@ -61,7 +73,7 @@ test('creates Act 2', async () => {
 });
 
 test('edits Act 2 name', async () => {
-  const actRow = page.locator('tr', { has: page.locator('td:has-text("Act 2")') });
+  const actRow = rowByName('Act 2');
   await actRow.locator('button:has-text("Edit")').click();
   await waitForModal(page, 'Edit Act');
   await page.fill('.modal.show input[type="text"]', 'Act 2 (Edited)');
@@ -71,7 +83,7 @@ test('edits Act 2 name', async () => {
 });
 
 test('deletes Act 2', async () => {
-  const actRow = page.locator('tr', { has: page.locator('td:has-text("Act 2 (Edited)")') });
+  const actRow = rowByName('Act 2 (Edited)');
   await actRow.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(page.locator('td:has-text("Act 2 (Edited)")').first()).not.toBeVisible({
@@ -109,7 +121,7 @@ test('creates Scene 2 in Act 1', async () => {
 });
 
 test('edits Scene 2 name', async () => {
-  const sceneRow = page.locator('tr', { has: page.locator('td:has-text("Scene 2")') });
+  const sceneRow = rowByName('Scene 2');
   await sceneRow.locator('button:has-text("Edit")').click();
   await waitForModal(page, 'Edit Scene');
   await page.fill('.modal.show input[type="text"]', 'Scene 2 (Edited)');
@@ -119,7 +131,7 @@ test('edits Scene 2 name', async () => {
 });
 
 test('deletes Scene 2', async () => {
-  const sceneRow = page.locator('tr', { has: page.locator('td:has-text("Scene 2 (Edited)")') });
+  const sceneRow = rowByName('Scene 2 (Edited)');
   await sceneRow.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(page.locator('td:has-text("Scene 2 (Edited)")').first()).not.toBeVisible({

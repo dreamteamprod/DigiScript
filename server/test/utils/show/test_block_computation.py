@@ -669,3 +669,37 @@ class TestBlockDataclass(DigiScriptTestCase):
             act_id=1, scene_ids=[10, 11, 12], set_scene_id=10, strike_scene_id=12
         )
         self.assertFalse(block.is_single_scene)
+
+
+class TestRobustWalking(DigiScriptTestCase):
+    """The block helpers must survive bad chains instead of hanging."""
+
+    def test_loop_in_scene_chain_does_not_hang(self):
+        with self._app.get_db().sessionmaker() as session:
+            show_id = create_show(session)
+            act_id, scene_ids = create_act_with_scenes(
+                session, show_id, "Act 1", 3, link_to_show=True
+            )
+            # Close the chain into a loop: scene 1 now follows scene 3.
+            session.get(Scene, scene_ids[0]).previous_scene_id = scene_ids[2]
+            session.commit()
+
+            show = session.get(Show, show_id)
+            result = get_ordered_scenes_by_act(show)
+            self.assertEqual([scene_ids], [[s.id for s in result[act_id]]])
+
+    def test_act_not_in_order_is_left_out(self):
+        with self._app.get_db().sessionmaker() as session:
+            show_id = create_show(session)
+            act_id, scene_ids = create_act_with_scenes(
+                session, show_id, "Act 1", 1, link_to_show=True
+            )
+            # Created with no link to the first act, so not in the order.
+            create_act_with_scenes(session, show_id, "Act 2", 1)
+            session.commit()
+
+            show = session.get(Show, show_id)
+            result = get_ordered_scenes_by_act(show)
+            self.assertEqual(
+                {act_id: scene_ids}, {a: [s.id for s in ss] for a, ss in result.items()}
+            )
