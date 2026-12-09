@@ -37,6 +37,7 @@ from utils.script.line_to_ydoc import (
     build_ydoc,
     ensure_trailing_page,
     fetch_script_line_data,
+    fill_missing_pages,
     numeric_page_keys,
 )
 from utils.script.ydoc_to_lines import _save_script_page, extract_lines_from_ydoc
@@ -1157,6 +1158,8 @@ class RoomManager:
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.
                     ensure_trailing_page(doc)
+                    # Likewise a draft made before pages without lines were filled in
+                    fill_missing_pages(doc)
                     backfill_uids(doc)
                     get_logger().info(
                         f"Loaded draft for revision {revision_id} "

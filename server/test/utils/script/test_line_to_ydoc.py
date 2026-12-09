@@ -14,6 +14,7 @@ from utils.script.line_to_ydoc import (
     backfill_uids,
     build_ydoc,
     ensure_trailing_page,
+    fill_missing_pages,
     numeric_page_keys,
 )
 
@@ -710,3 +711,29 @@ class TestEnsureTrailingPageConcurrency:
         for doc in (a, b):
             texts = sorted(m["text"] for m in doc.get("pages", type=pycrdt.Map)["2"])
             assert texts == ["from A", "from B"]
+
+
+class TestBuildYdocPageGaps:
+    """Pages with no lines (left by a scene delete) still exist in the doc."""
+
+    def pages(self, doc):
+        pages = doc.get("pages", type=pycrdt.Map)
+        return {int(key): len(pages[key]) for key in pages.keys()}
+
+    def test_gap_in_the_middle(self):
+        data = [
+            _make_line_data(1, next_line_id=2, page=1),
+            _make_line_data(2, previous_line_id=1, page=4),
+        ]
+        assert self.pages(build_ydoc(data, 1)) == {1: 1, 2: 0, 3: 0, 4: 1, 5: 0}
+
+    def test_script_that_starts_after_page_one(self):
+        data = [_make_line_data(1, page=3)]
+        assert self.pages(build_ydoc(data, 1)) == {1: 0, 2: 0, 3: 1, 4: 0}
+
+    def test_filling_is_idempotent_and_ignores_stray_keys(self):
+        doc = build_ydoc([_make_line_data(1, page=3)], 1)
+        doc.get("pages", type=pycrdt.Map)["junk"] = pycrdt.Array()
+        before = sorted(doc.get("pages", type=pycrdt.Map).keys())
+        fill_missing_pages(doc)
+        assert sorted(doc.get("pages", type=pycrdt.Map).keys()) == before

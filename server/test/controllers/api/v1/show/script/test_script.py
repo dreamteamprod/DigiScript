@@ -1,3 +1,6 @@
+import uuid
+
+import pycrdt
 import tornado.escape
 from sqlalchemy import select
 
@@ -2421,3 +2424,43 @@ class TestScriptPageWritesAcrossGaps(DeleteApiMixin, DigiScriptTestCase):
                 self.patch_page(2, lines, deleted=[0], **{status: [1]})
                 self.assertEqual([2, 2, 3, 3, 4, 4], self.walked_pages())
                 self.assertNotEqual(old[0]["id"], self.page_lines(2)[0]["id"])
+
+    def test_the_collaborative_editor_can_write_into_a_gap(self):
+        self.delete_pages(1, 3)
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        pages = room.doc.get("pages", type=pycrdt.Map)
+        for number in ("1", "3"):
+            self.assertEqual(0, len(pages[number]))
+            _add_new_line_to_page(
+                pages[number], self.act, self.scenes[-1], self.character_id
+            )
+
+        async def save():
+            with self._app.get_db().sessionmaker() as session:
+                await room.save_draft(session)
+
+        self.io_loop.run_sync(save)
+        self.assertEqual([1, 2, 2, 3, 4, 4], self.walked_pages())
+
+
+def _add_new_line_to_page(page_array, act_id, scene_id, character_id):
+    """Add an unsaved dialogue line to a Y.Doc page, as the client writer does."""
+    line = pycrdt.Map()
+    page_array.append(line)
+    line["_id"] = str(uuid.uuid4())
+    line["act_id"] = act_id
+    line["scene_id"] = scene_id
+    line["line_type"] = ScriptLineType.DIALOGUE.value
+    line["stage_direction_style_id"] = 0
+    parts = pycrdt.Array()
+    line["parts"] = parts
+    part = pycrdt.Map()
+    parts.append(part)
+    part["_id"] = str(uuid.uuid4())
+    part["part_index"] = 0
+    part["character_id"] = character_id
+    part["character_group_id"] = 0
+    part["line_text"] = pycrdt.Text("Written into the gap")

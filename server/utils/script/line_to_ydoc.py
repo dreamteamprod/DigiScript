@@ -308,17 +308,36 @@ def backfill_uids(doc: pycrdt.Doc) -> None:
                 _backfill_uid(part)
 
 
+def fill_missing_pages(doc: pycrdt.Doc) -> None:
+    """Add an empty page for every page number missing below the doc's last one.
+
+    A script can have pages with no lines (deleting a scene leaves them, as pages are
+    not renumbered). Clients cannot create pages (two editors creating the same one
+    would silently lose one editor's lines), so the server has to provide them. Only
+    call this while no client is connected to the doc, when it is built or loaded.
+
+    :param doc: The Y.Doc to fill in.
+    """
+    pages = doc.get("pages", type=pycrdt.Map)
+    existing = {int(key) for key in numeric_page_keys(pages)}
+    for number in range(1, max(existing, default=0)):
+        if number not in existing:
+            pages[str(number)] = pycrdt.Array()
+
+
 def build_ydoc(script_data: list[dict], revision_id: int) -> pycrdt.Doc:
     """Phase B: Build a Y.Doc from plain script line data.
 
     CPU-bound — safe to run in a background thread via run_in_executor.
-    No SQLAlchemy Session or ORM objects are used. The doc always ends in an empty
-    trailing page (page 1 for an empty script), see ``ensure_trailing_page``.
+    No SQLAlchemy Session or ORM objects are used. The doc has every page from 1 up
+    (see ``fill_missing_pages``) and always ends in an empty trailing page (page 1 for
+    an empty script), see ``ensure_trailing_page``.
 
     :param script_data: List of dicts from fetch_script_line_data.
     :param revision_id: The revision ID for metadata.
     :returns: A pycrdt.Doc representing the full script.
     """
     doc = _build_ydoc_content(script_data, revision_id)
+    fill_missing_pages(doc)
     ensure_trailing_page(doc)
     return doc
