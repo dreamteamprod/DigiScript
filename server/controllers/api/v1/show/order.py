@@ -13,6 +13,7 @@ from services.running_order_service import (
     apply_validated_change,
     build_order_payload,
     get_order_payload,
+    is_whole_number,
     load_script_context,
     load_snapshot,
     notify_order_changed,
@@ -124,9 +125,9 @@ def parse_ordered_acts(data: Any) -> List[OrderedAct]:
     for entry in data:
         if (
             not isinstance(entry, dict)
-            or not _is_id(entry.get("id"))
+            or not is_whole_number(entry.get("id"))
             or not isinstance(entry.get("scenes"), list)
-            or not all(_is_id(s) for s in entry["scenes"])
+            or not all(is_whole_number(s) for s in entry["scenes"])
         ):
             raise OrderStructureError(
                 "Each act must be an object with a whole number id and a list of "
@@ -134,10 +135,6 @@ def parse_ordered_acts(data: Any) -> List[OrderedAct]:
             )
         result.append(OrderedAct(entry["id"], list(entry["scenes"])))
     return result
-
-
-def _is_id(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @ApiRoute("show/order", ApiVersion.V1)
@@ -226,6 +223,7 @@ class RunningOrderController(BaseAPIController):
                     session, show, snapshot, ordered, context=context
                 )
             except (ChangeRefused, DraftBlocked) as error:
+                session.rollback()
                 await respond_refused(self, error)
                 return
             session.commit()

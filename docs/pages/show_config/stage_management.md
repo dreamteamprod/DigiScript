@@ -120,7 +120,7 @@ Crew assignments are also removed when the order of acts and scenes changes: whe
 - it is allocated to a scene that moved, or
 - its allocation blocks are not the same afterwards. For example, an unallocated scene between two of its blocks moved away so the blocks merged, or a scene left one of its blocks.
 
-An affected item loses **all** of its crew assignments, SET and STRIKE, on every scene, so you can assign crew to it again from scratch. Items whose blocks are unchanged keep all of their assignments. This includes items in an act that moved as a whole. Adding a new act or scene never removes any assignment.
+An affected item loses **all** of its crew assignments, SET and STRIKE, on every scene, so you can assign crew to it again from scratch. Items that are not allocated to any moved scene, and whose blocks are unchanged, keep all of their assignments. Reordering whole acts does not move any scene within its act, so it removes nothing, even for items used in several acts. Adding a new act or scene never removes any assignment, and putting a scene that was left out of the running order back into it only affects items allocated to that scene.
 
 For example, if a chair is allocated to Scenes 1-2 and 4-5, with Scene 3 between the two blocks, moving Scene 3 to the end of the act merges the blocks. Every crew assignment for the chair is then removed. A lamp allocated only to the next act keeps its assignments.
 

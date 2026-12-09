@@ -203,6 +203,7 @@ class ActController(BaseAPIController):
                     try:
                         removed = remove_from_order(session, show, act_ids=[act_id])
                     except (ChangeRefused, DraftBlocked) as error:
+                        session.rollback()
                         await respond_refused(self, error)
                         return
 
@@ -293,6 +294,7 @@ class FirstSceneController(BaseAPIController):
                     await self.finish({"message": str(error)})
                     return
                 except (ChangeRefused, DraftBlocked) as error:
+                    session.rollback()
                     await respond_refused(self, error)
                     return
                 session.commit()

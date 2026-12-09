@@ -152,6 +152,7 @@ class SceneController(BaseAPIController):
                     try:
                         removed = remove_from_order(session, show, scene_ids=[scene_id])
                     except (ChangeRefused, DraftBlocked) as error:
+                        session.rollback()
                         await respond_refused(self, error)
                         return
 
@@ -231,6 +232,7 @@ class SceneController(BaseAPIController):
                         try:
                             removed = change_scene_act(session, show, scene_id, act_id)
                         except (ChangeRefused, DraftBlocked) as error:
+                            session.rollback()
                             await respond_refused(self, error)
                             return
                         entry = session.get(Scene, scene_id)

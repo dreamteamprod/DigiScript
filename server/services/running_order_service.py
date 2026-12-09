@@ -462,9 +462,11 @@ def commit_order(
         )
         raise
     for assignment, reason in affected:
+        item_type, item_id = assignment_item_key(assignment)
         get_logger().info(
             f"Removing crew assignment {assignment.id} ({assignment.assignment_type} "
-            f"on scene {assignment.scene_id}) of show {show.id}: {reason}"
+            f"of {item_type} {item_id} by crew {assignment.crew_id} on scene "
+            f"{assignment.scene_id}) of show {show.id}: {reason}"
         )
         session.delete(assignment)
     session.flush()

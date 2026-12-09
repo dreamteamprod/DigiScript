@@ -54,6 +54,11 @@ export interface RunningOrderChangeResult {
   removed_crew_assignments: RemovedCrewAssignment[];
 }
 
+/** Response of act/scene `POST`, which also returns the new item's id. */
+export interface RunningOrderAddResult extends RunningOrderChangeResult {
+  id: number;
+}
+
 /** Body of `PUT /api/v1/show/order`. */
 export interface RunningOrderUpdate {
   token: string;
