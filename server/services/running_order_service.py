@@ -35,6 +35,7 @@ from utils.show.running_order import (
     ActLink,
     ChainSnapshot,
     OrderedAct,
+    OrderStructureError,
     PositionError,
     RevisionScript,
     RunningOrder,
@@ -80,6 +81,19 @@ async def notify_order_changed(application, removed_assignments=()) -> None:
         await application.ws_send_to_all("NOOP", "GET_CREW_ASSIGNMENTS", {})
 
 
+def is_whole_number(value: Any) -> bool:
+    """
+    Say whether a decoded JSON value is an integer (``true`` / ``false`` are not).
+
+    Ids need this check at the request: SQLite resolves ``"10"`` to row 10, so a
+    string id would get past the lookups and fail later.
+
+    :param value: The decoded value
+    :returns: Whether it can be used as an id or index
+    """
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def parse_position(
     data: Dict[str, Any], after_key: str
 ) -> Tuple[Optional[int], Optional[int]]:
@@ -94,9 +108,7 @@ def parse_position(
     values = []
     for key in ("index", after_key):
         value = data.get(key)
-        if value is not None and (
-            isinstance(value, bool) or not isinstance(value, int)
-        ):
+        if value is not None and not is_whole_number(value):
             raise PositionError(f"{key} must be a whole number")
         values.append(value)
     if values[0] is not None and values[1] is not None:
@@ -350,7 +362,8 @@ class ChainRewriteError(RuntimeError):
     """The chains could not be written as the engine computed them.
 
     This means an invariant was broken (a row vanished mid-change, or the rewritten
-    chains do not walk back to the requested order); it is logged with the show id.
+    chains do not walk back to the requested order). :func:`commit_order` logs it with
+    the show id.
     """
 
 
@@ -420,12 +433,17 @@ def commit_order(
         or a row vanished while writing
     """
     removed_acts, removed_scenes = list(removed_acts), list(removed_scenes)
-    new = rebuild_snapshot(
-        old, ordered, removed_acts, removed_scenes, append_to_detached, reassign_acts
-    )
-    walked = walk_order(new)
-    expected = [(a.id, list(a.scenes)) for a in ordered]
     try:
+        new = rebuild_snapshot(
+            old,
+            ordered,
+            removed_acts,
+            removed_scenes,
+            append_to_detached,
+            reassign_acts,
+        )
+        walked = walk_order(new)
+        expected = [(a.id, list(a.scenes)) for a in ordered]
         if [(a.id, list(a.scenes)) for a in walked.acts] != expected:
             raise ChainRewriteError(
                 "Rewritten chains do not reproduce the requested order"
@@ -438,7 +456,7 @@ def commit_order(
         )
         removed = [serialise_assignment(a, reason) for a, reason in affected]
         write_chains(session, show, new)
-    except ChainRewriteError:
+    except (OrderStructureError, ChainRewriteError):
         get_logger().error(
             f"Running order rewrite failed for show {show.id}", exc_info=True
         )

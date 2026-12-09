@@ -107,6 +107,17 @@ class TestMicrophoneSuggestRunningOrder(RunningOrderApiMixin, DigiScriptTestCase
             code, body = self.suggest()
         self.assertEqual(200, code, body)
 
+    def test_a_scene_attached_to_its_act_but_not_to_the_show_is_used(self):
+        # Old data: the walk reaches the scene through its act, so the lookup has to
+        # find it there too.
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.s2).show_id = None
+            session.commit()
+        code, body = self.suggest()
+        self.assertEqual(200, code, body)
+        scenes = {int(s) for alloc in body["allocations"].values() for s in alloc}
+        self.assertEqual({self.s1, self.s2, self.s3}, scenes)
+
     def test_a_show_with_no_act_in_the_order_is_refused(self):
         with self._app.get_db().sessionmaker() as session:
             session.get(Show, self.show_id).first_act_id = None
