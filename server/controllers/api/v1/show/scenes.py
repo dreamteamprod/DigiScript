@@ -18,6 +18,7 @@ from schemas.schemas import SceneSchema
 from services.running_order_service import (
     add_scene_to_order,
     change_scene_act,
+    is_whole_number,
     notify_order_changed,
     parse_position,
     remove_from_order,
@@ -66,6 +67,10 @@ class SceneController(BaseAPIController):
                     self.set_status(400)
                     await self.finish({"message": ERROR_ACT_ID_MISSING})
                     return
+                if not is_whole_number(act_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
 
                 name: str = data.get("name", None)
                 if not name:
@@ -86,6 +91,7 @@ class SceneController(BaseAPIController):
                     index, after_id = parse_position(data, "after_scene_id")
                     add_scene_to_order(session, show, new_scene, index, after_id)
                 except PositionError as error:
+                    session.rollback()
                     self.set_status(400)
                     await self.finish({"message": str(error)})
                     return
@@ -163,6 +169,10 @@ class SceneController(BaseAPIController):
                     self.set_status(400)
                     await self.finish({"message": ERROR_ID_MISSING})
                     return
+                if not is_whole_number(scene_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
 
                 entry: Scene = session.get(Scene, scene_id)
                 if entry and entry.show_id == show.id:
@@ -170,6 +180,10 @@ class SceneController(BaseAPIController):
                     if not act_id:
                         self.set_status(400)
                         await self.finish({"message": ERROR_ACT_ID_MISSING})
+                        return
+                    if not is_whole_number(act_id):
+                        self.set_status(400)
+                        await self.finish({"message": ERROR_INVALID_ID})
                         return
 
                     name: str = data.get("name", None)
