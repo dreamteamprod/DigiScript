@@ -1076,6 +1076,29 @@ class RoomManager:
                 return True
         return False
 
+    async def discard_room_for_revisions(self, revision_ids) -> bool:
+        """Close the active room *without saving it* if its revision's lines were
+        changed behind its back (an act or scene delete).
+
+        The room's document still holds the removed lines, so it must never be saved
+        or checkpointed again: its clients get ``ROOM_CLOSED`` and rebuild from the
+        database. Takes ``_room_lock``, so a room that was still being built from the
+        old lines when the change was committed is finished first, then closed.
+
+        :param revision_ids: Revisions whose lines changed.
+        :returns: Whether a room was closed.
+        """
+        async with self._room_lock:
+            room = self._room
+            if room is None or room.revision_id not in revision_ids:
+                return False
+            await self._delete_draft(room.revision_id)
+            # Last, with no await before the close reads it: a dirty room would be
+            # checkpointed on the way out.
+            room.mark_checkpointed()
+            await self._close_active_room_locked()
+            return True
+
     async def has_unsaved_changes(self) -> bool:
         """Return True if there are unsaved changes for the active revision."""
         if self._room and self._room._dirty:

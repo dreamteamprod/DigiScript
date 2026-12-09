@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import json
 from unittest import mock
@@ -7,6 +8,7 @@ import tornado.escape
 from tornado.ioloop import IOLoop
 
 from models.script import CompiledScript, ScriptLine
+from models.script_draft import ScriptDraft
 from models.show import Act, Scene, Show, ShowScriptType
 from test.conftest import DigiScriptTestCase
 from test.helpers.delete_fixtures import DeleteApiMixin
@@ -644,6 +646,52 @@ class TestSceneDelete(SceneDeleteTestCase):
         self.assertEqual(
             ["LOAD_CUES"], [c.args[0].action for c in events.await_args_list]
         )
+
+    def open_room(self):
+        return self.io_loop.run_sync(
+            lambda: self._app.room_manager.get_or_create_room(self.revision_id)
+        )
+
+    def room_line_ids(self, room):
+        pages = room.doc.get("pages", type=pycrdt.Map)
+        return sorted(int(line["_id"]) for key in pages.keys() for line in pages[key])
+
+    def test_an_open_room_cannot_keep_the_deleted_lines(self):
+        gone = set(self.line_ids(self.s2))
+        room = self.open_room()
+        self.assertTrue(gone <= set(self.room_line_ids(room)))
+        self.delete("scene", self.s2)
+        self.assertIsNot(room, self._app.room_manager.get_active_room())
+        rebuilt = self.open_room()
+        self.assertEqual(
+            self.line_ids(self.s1) + self.line_ids(self.s3),
+            self.room_line_ids(rebuilt),
+        )
+        # Nothing was checkpointed back into a draft on the way out.
+        self.assertEqual(0, self.count_rows(ScriptDraft))
+
+    def test_a_room_that_loses_no_lines_stays_open(self):
+        empty = self.add_scene(self.act, "Scene 4")
+        room = self.open_room()
+        self.delete("scene", empty)
+        self.assertIs(room, self._app.room_manager.get_active_room())
+
+    def test_recompile_does_not_depend_on_the_broadcasts(self):
+        compile_script = mock.AsyncMock()
+        with (
+            mock.patch.object(
+                self._app,
+                "ws_send_to_all",
+                mock.AsyncMock(side_effect=TypeError("closed socket")),
+            ),
+            mock.patch(
+                "controllers.api.v1.show.order.CompiledScript.compile_script",
+                compile_script,
+            ),
+        ):
+            self.delete("scene", self.s2)
+            self.io_loop.run_sync(lambda: asyncio.sleep(0.05))
+        compile_script.assert_awaited_once_with(self._app, self.revision_id)
 
     def run_compile(self, revision_id):
         IOLoop.current().run_sync(

@@ -30,10 +30,15 @@ from controllers.ws_controller import WebSocketController
 from digi_server.logger import get_logger
 from digi_server.settings import get_version
 from models import models
-from models.script import Script
+from models.script import (
+    Script,
+    ScriptLine,
+    ScriptLineRevisionAssociation,
+    ScriptLineType,
+)
 from models.script_draft import ScriptDraft
 from models.session import Interval, Session, ShowSession
-from models.show import Act, Show
+from models.show import Act, Scene, Show
 from models.user import User
 from rbac.role import Role
 from services.password_service import PasswordService
@@ -1729,6 +1734,50 @@ class TestScriptDraftStatusPush(_WSTestHelpers, DigiScriptTestCase):
         ws.close()
         msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
         self.assertEqual("none", msg["DATA"]["state"])
+
+    @gen_test
+    async def test_a_viewer_is_told_when_a_delete_closes_the_room(self):
+        with self._app.get_db().sessionmaker() as session:
+            act = Act(show_id=self.show_id, name="Act", interval_after=False)
+            session.add(act)
+            session.flush()
+            scene = Scene(show_id=self.show_id, act_id=act.id, name="Scene")
+            session.add(scene)
+            session.flush()
+            act.first_scene_id = scene.id
+            session.get(Show, self.show_id).first_act_id = act.id
+            line = ScriptLine(
+                act_id=act.id,
+                scene_id=scene.id,
+                page=1,
+                line_type=ScriptLineType.DIALOGUE,
+            )
+            session.add(line)
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=line.id
+                )
+            )
+            scene_id = scene.id
+            session.commit()
+        viewer, _ = await self._connect_and_auth(self.admin_id)
+        await self._join_room(viewer)
+
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.admin_id}
+        )
+        response = await self.http_client.fetch(
+            HTTPRequest(
+                self.get_url(f"/api/v1/show/scene?id={scene_id}"),
+                method="DELETE",
+                headers={"Authorization": f"Bearer {token}"},
+            ),
+            raise_error=False,
+        )
+        self.assertEqual(200, response.code, response.body)
+        await self._read_until(viewer, action="ROOM_CLOSED")
+        self.assertIsNone(self._app.room_manager.get_active_room())
 
     @gen_test
     async def test_a_checkpoint_is_pushed(self):

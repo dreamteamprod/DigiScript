@@ -17,6 +17,7 @@ from controllers.api.constants import (
     ERROR_SHOW_NOT_FOUND,
 )
 from controllers.api.v1.show.cues import CUE_EVENT_CHANNEL
+from digi_server.logger import get_logger
 from models.script import CompiledScript
 from models.show import Act, Scene, Show
 from rbac.role import Role
@@ -533,7 +534,7 @@ async def delete_item(controller, kind: str) -> None:
             return
 
         blocking = check_script_draft(session, show)
-        if blocking:
+        if blocking is not None:
             await respond_refused(controller, DraftBlocked(blocking))
             return
 
@@ -581,6 +582,19 @@ async def delete_item(controller, kind: str) -> None:
         ]
         token = current_token(session, show)
 
+    # What must happen once the lines are gone comes before anything that can fail
+    # on a client's connection.
+    for revision_id in sorted(deleted_lines.revision_ids):
+        IOLoop.current().add_callback(
+            partial(CompiledScript.compile_script, controller.application, revision_id)
+        )
+    try:
+        await controller.application.room_manager.discard_room_for_revisions(
+            deleted_lines.revision_ids
+        )
+    except Exception:
+        get_logger().exception("Failed to close the script room after a delete")
+
     impact["draft"] = None
     controller.set_status(200)
     await controller.finish(
@@ -599,8 +613,7 @@ async def delete_item(controller, kind: str) -> None:
 
 async def notify_content_deleted(application, impact, deleted_lines, cue_events):
     """
-    Tell clients about what a delete removed besides the order, and rebuild the
-    compiled script of every revision that lost lines.
+    Tell clients about what a delete removed besides the order.
 
     :param application: The Tornado application
     :param impact: The impact of the delete
@@ -620,7 +633,3 @@ async def notify_content_deleted(application, impact, deleted_lines, cue_events)
             await application.ws_send_to_all("NOOP", action, {})
     for page in sorted(set().union(*deleted_lines.pages.values())):
         await application.ws_send_to_all("NOOP", "SCRIPT_PAGE_CHANGED", {"page": page})
-    for revision_id in sorted(deleted_lines.revision_ids):
-        IOLoop.current().add_callback(
-            partial(CompiledScript.compile_script, application, revision_id)
-        )
