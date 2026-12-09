@@ -1,18 +1,18 @@
 """
 Whether the script has an active draft, on any revision.
 
-Hand-off 2.9: order changes and deletes are blocked while the script has an active
-draft, meaning unsaved changes, or someone with it open for editing even with nothing
-changed yet. The state is read from the database only, so the REST endpoint, the
-websocket push and the running-order draft check always agree:
+Order changes and deletes are blocked while anyone could still have unsaved work on
+the script, so the REST endpoint, the websocket push and the running-order draft check
+all use :func:`get_draft_status`:
 
-* ``draft``: a :class:`models.script_draft.ScriptDraft` row exists for a revision of
-  the show (the collaborative editor checkpoints unsaved changes there);
-* ``editing``: no draft, but a connected client holds the script edit lock
-  (``Session.is_editor``). In collaborative mode that flag is what makes a client an
-  editor of the room (``RoomManager`` gives the editor role only to such clients, and
-  ``has_editors`` is true exactly while one is in the room); in classic mode it is the
-  only sign that someone has the editor open;
+* ``draft``: there are unsaved changes to a revision of the show. Either a
+  :class:`models.script_draft.ScriptDraft` row exists (the collaborative editor
+  checkpoints unsaved changes there), or the open collaborative room holds changes that
+  are not checkpointed (not yet, or because writing the checkpoint failed);
+* ``editing``: no draft, but a connected client has the script open for editing
+  (``Session.is_editor``) or for cuts (``Session.is_cutting``). In collaborative mode
+  ``is_editor`` is what makes a client an editor of the room; in classic mode and cut
+  mode these flags are the only sign of unsaved work in a browser;
 * ``none``: neither.
 
 The check is registered in :data:`services.running_order_service.DRAFT_CHECKS` when
@@ -22,9 +22,9 @@ this module is imported, so every order change and delete answers ``409
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session as DBSession
 from tornado.ioloop import IOLoop
 
@@ -44,9 +44,13 @@ STATE_NONE = "none"
 STATE_EDITING = "editing"
 STATE_DRAFT = "draft"
 
-#: Websocket action pushed whenever the status changes. The client handles it with a
-#: ``getScriptDraftStatus`` Pinia action (convention-based dispatch).
+#: Websocket action pushed, with the status as its data, whenever the status changes.
+#: No client handles it yet.
 WS_ACTION = "GET_SCRIPT_DRAFT_STATUS"
+
+#: Key of ``Session.info`` under which the application makes its ``RoomManager``
+#: available to the check, which is only handed a database session.
+ROOM_MANAGER_INFO_KEY = "room_manager"
 
 #: Broadcast whenever who is editing the script changes; each one triggers a check.
 SCRIPT_CONFIG_STATUS_ACTION = "GET_SCRIPT_CONFIG_STATUS"
@@ -75,8 +79,16 @@ def get_draft_status(session: DBSession, show: Optional[Show]) -> Dict[str, Any]
             .where(Script.show_id == show.id)
         )
     )
+    unsaved_revision = _unsaved_room_revision(session, show)
+    if unsaved_revision is not None:
+        draft_revisions.add(unsaved_revision)
+
     editing = (
-        session.scalar(select(Session.internal_id).where(Session.is_editor).limit(1))
+        session.scalar(
+            select(Session.internal_id)
+            .where(or_(Session.is_editor, Session.is_cutting))
+            .limit(1)
+        )
         is not None
     )
 
@@ -97,6 +109,22 @@ def get_draft_status(session: DBSession, show: Optional[Show]) -> Dict[str, Any]
     return {"state": state, "revision_ids": sorted(revision_ids)}
 
 
+def _unsaved_room_revision(session: DBSession, show: Show) -> Optional[int]:
+    """
+    Return the revision of the open collaborative room if it belongs to the show and
+    holds changes that exist only in memory, else ``None``.
+    """
+    room_manager = session.info.get(ROOM_MANAGER_INFO_KEY)
+    room = room_manager.get_active_room() if room_manager else None
+    if room is None or not room.is_dirty:
+        return None
+    return session.scalar(
+        select(ScriptRevision.id)
+        .join(Script, Script.id == ScriptRevision.script_id)
+        .where(ScriptRevision.id == room.revision_id, Script.show_id == show.id)
+    )
+
+
 def draft_check(session: DBSession, show: Show) -> Optional[Dict[str, Any]]:
     """The :data:`~services.running_order_service.DRAFT_CHECKS` entry."""
     status = get_draft_status(session, show)
@@ -112,29 +140,38 @@ def register() -> None:
 register()
 
 
-def _current_show_status(application: DigiScriptServer) -> Dict[str, Any]:
+def _current_show_status(
+    application: DigiScriptServer,
+) -> Tuple[Optional[int], Dict[str, Any]]:
     show_setting = application.digi_settings.settings.get("current_show")
     show_id = show_setting.get_value() if show_setting else None
     with application.get_db().sessionmaker() as session:
         show = session.get(Show, show_id) if show_id else None
-        return get_draft_status(session, show)
+        return show_id, get_draft_status(session, show)
 
 
 async def push_if_changed(application: DigiScriptServer) -> None:
     """
-    Broadcast ``GET_SCRIPT_DRAFT_STATUS`` (with the status as data) if the status
-    differs from the last one broadcast by this application.
+    Broadcast ``GET_SCRIPT_DRAFT_STATUS`` if the current show or its status differs
+    from what this application last broadcast.
+
+    Nothing is assumed about what clients saw before the first broadcast (they may have
+    read a draft over REST that a restart kept), so the first check always sends.
 
     :param application: The application
     """
     try:
-        status = _current_show_status(application)
-        # Until something has been pushed, clients assume nothing blocks.
-        last = getattr(application, "script_draft_status", None) or NO_DRAFT
-        if status == last:
+        current = _current_show_status(application)
+        if application.script_draft_status == current:
             return
-        application.script_draft_status = status
-        await application.ws_send_to_all("NOOP", WS_ACTION, status)
+        # Recorded before sending, so two overlapping checks cannot leave the older
+        # status recorded; forgotten if the send fails, so the next check retries.
+        application.script_draft_status = current
+        try:
+            await application.ws_send_to_all("NOOP", WS_ACTION, current[1])
+        except Exception:
+            application.script_draft_status = None
+            raise
     except Exception:
         get_logger().exception("Failed to push the script draft status")
 

@@ -1649,11 +1649,100 @@ class TestScriptDraftStatusPush(_WSTestHelpers, DigiScriptTestCase):
         self.assertEqual({"state": "none", "revision_ids": []}, msg["DATA"])
 
     @gen_test
-    async def test_nothing_is_pushed_when_the_status_is_unchanged(self):
+    async def test_the_first_check_pushes_and_an_unchanged_one_does_not(self):
+        """After a restart nothing is known about what clients last saw."""
         sender = mock.AsyncMock()
         with mock.patch.object(self._app, "ws_send_to_all", sender):
             await services.script_draft_status.push_if_changed(self._app)
-        sender.assert_not_awaited()
+            await services.script_draft_status.push_if_changed(self._app)
+        sender.assert_awaited_once_with(
+            "NOOP", DRAFT_STATUS_ACTION, {"state": "none", "revision_ids": []}
+        )
+
+    @gen_test
+    async def test_a_failed_send_is_retried_by_the_next_check(self):
+        sender = mock.AsyncMock(side_effect=[TypeError("closed socket"), None])
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            await services.script_draft_status.push_if_changed(self._app)
+            await services.script_draft_status.push_if_changed(self._app)
+        self.assertEqual(2, sender.await_count)
+
+    @gen_test
+    async def test_another_show_is_pushed_even_with_the_same_status(self):
+        with self._app.get_db().sessionmaker() as session:
+            other, _script, _revision = create_show_script_revision(session)
+            other_id = other.id
+            session.commit()
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            await services.script_draft_status.push_if_changed(self._app)
+            self._app.digi_settings.settings["current_show"].set_value(other_id)
+            await services.script_draft_status.push_if_changed(self._app)
+        self.assertEqual(2, sender.await_count)
+
+    @gen_test
+    async def test_the_check_is_scheduled_even_when_the_broadcast_fails(self):
+        broken = mock.Mock()
+        broken.write_message.return_value = None  # a closed socket
+        with (
+            mock.patch.object(services.script_draft_status, "IOLoop"),
+            mock.patch("digi_server.app_server.schedule_draft_status_push") as schedule,
+        ):
+            self._app.clients.append(broken)
+            try:
+                with self.assertRaises(TypeError):
+                    await self._app.ws_send_to_all(
+                        "NOOP", "GET_SCRIPT_CONFIG_STATUS", {}
+                    )
+            finally:
+                self._app.clients.remove(broken)
+        schedule.assert_called_once_with(self._app)
+
+    @gen_test
+    async def test_cut_mode_starting_and_stopping_is_pushed(self):
+        ws, _ = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        await ws.write_message(json.dumps({"OP": "REQUEST_SCRIPT_CUTS", "DATA": {}}))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("editing", msg["DATA"]["state"])
+
+        await ws.write_message(json.dumps({"OP": "STOP_SCRIPT_EDIT", "DATA": {}}))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("none", msg["DATA"]["state"])
+
+    @gen_test
+    async def test_an_editor_disconnecting_is_pushed(self):
+        ws, _ = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        await ws.write_message(
+            json.dumps({"OP": "REQUEST_SCRIPT_EDIT", "DATA": {"collab": True}})
+        )
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("editing", msg["DATA"]["state"])
+
+        # Disconnect without the reconnect grace period holding the edit lock.
+        self._app.pending_disconnects.grace_seconds = 0
+        ws.close()
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("none", msg["DATA"]["state"])
+
+    @gen_test
+    async def test_a_checkpoint_is_pushed(self):
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        room.doc.get("meta", type=pycrdt.Map)["edited"] = "yes"
+        self.assertTrue(await manager.checkpoint_if_dirty(room))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        while msg["DATA"]["state"] != "draft":
+            msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual([self.revision_id], msg["DATA"]["revision_ids"])
 
 
 class TestLiveSessionGuards(_WSTestHelpers, DigiScriptTestCase):

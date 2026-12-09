@@ -565,6 +565,12 @@ class ScriptRoom:
         return len(self.clients) == 0
 
     @property
+    def is_dirty(self) -> bool:
+        """Whether the document holds changes that are neither saved nor
+        checkpointed."""
+        return self._dirty
+
+    @property
     def needs_checkpoint(self) -> bool:
         return self._dirty and (
             time.monotonic() - self._last_checkpoint > CHECKPOINT_INTERVAL
@@ -1232,6 +1238,8 @@ class RoomManager:
             # the logs — on every maintenance tick.
             room._last_checkpoint = time.monotonic()
             get_logger().exception(f"Failed to checkpoint room {room.revision_id}")
+            # The unsaved changes are now only in memory; clients should know.
+            schedule_draft_status_push(self._application)
 
     def _get_draft_path(self, revision_id: int) -> str:
         """Get the filesystem path for a draft file.

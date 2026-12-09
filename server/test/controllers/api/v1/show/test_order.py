@@ -2,6 +2,7 @@
 
 from unittest import mock
 
+import pycrdt
 import tornado.escape
 from sqlalchemy import event
 
@@ -15,6 +16,7 @@ from services import running_order_service
 from test.conftest import DigiScriptTestCase
 from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from test.helpers.script_fixtures import create_show_script_revision
 from test.helpers.stage_fixtures import create_crew, create_prop
 
 
@@ -1194,6 +1196,27 @@ class TestScriptDraftBlocksChanges(DeleteOrderTestCase):
     def test_editor_open_without_changes_blocks(self):
         self.add_editor()
         self.assert_blocked({"state": "editing", "revision_ids": [self.revision_id]})
+
+    def test_cut_mode_blocks(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(Session(internal_id="cutter", is_cutting=True))
+            session.commit()
+        self.assert_blocked({"state": "editing", "revision_ids": [self.revision_id]})
+
+    def test_unsaved_changes_held_only_in_an_open_room_block(self):
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        room.doc.get("meta", type=pycrdt.Map)["edited"] = "yes"
+        self.assert_blocked({"state": "draft", "revision_ids": [self.revision_id]})
+
+    def test_another_shows_draft_does_not_block(self):
+        with self._app.get_db().sessionmaker() as session:
+            _show, _script, other = create_show_script_revision(session)
+            session.add(ScriptDraft(revision_id=other.id, data_path="/x"))
+            session.commit()
+        self.delete("scene", self.s1)
 
     def test_adds_renames_and_interval_changes_stay_allowed(self):
         self.add_draft(self.revision_id)

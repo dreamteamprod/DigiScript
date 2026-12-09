@@ -1,5 +1,6 @@
 """Tests for ``controllers/api/v1/show/script/draft.py``."""
 
+import pycrdt
 import tornado.escape
 
 from models.script import ScriptRevision
@@ -55,6 +56,41 @@ class TestScriptDraftStatus(DigiScriptTestCase):
             },
             self.status(),
         )
+
+    def test_cut_mode_counts_as_editing(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(Session(internal_id="cutter", is_cutting=True))
+            session.commit()
+        self.assertEqual(
+            {"state": "editing", "revision_ids": [self.current_revision]},
+            self.status(),
+        )
+
+    def test_unsaved_changes_held_only_in_an_open_room_are_a_draft(self):
+        """A checkpoint that failed leaves a dirty room and no draft row."""
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.current_revision)
+        )
+        self.assertEqual({"state": "none", "revision_ids": []}, self.status())
+        room.doc.get("meta", type=pycrdt.Map)["edited"] = "yes"
+        self.assertEqual(
+            {"state": "draft", "revision_ids": [self.current_revision]},
+            self.status(),
+        )
+
+    def test_another_shows_draft_and_room_do_not_count(self):
+        with self._app.get_db().sessionmaker() as session:
+            _show, _script, other = create_show_script_revision(session)
+            other_revision = other.id
+            session.add(ScriptDraft(revision_id=other_revision, data_path="/x"))
+            session.commit()
+        self.assertEqual({"state": "none", "revision_ids": []}, self.status())
+
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(lambda: manager.get_or_create_room(other_revision))
+        room.doc.get("meta", type=pycrdt.Map)["edited"] = "yes"
+        self.assertEqual({"state": "none", "revision_ids": []}, self.status())
 
     def test_no_show_loaded(self):
         self._app.digi_settings.settings["current_show"].set_value(None)

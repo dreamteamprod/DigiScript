@@ -38,6 +38,7 @@ from models.user import User
 from rbac.rbac import RBACController
 from services.login_throttle import LoginThrottle
 from services.script_draft_status import (
+    ROOM_MANAGER_INFO_KEY,
     SCRIPT_CONFIG_STATUS_ACTION,
 )
 from services.script_draft_status import (
@@ -88,7 +89,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
         # Numbered, replayable broadcasts (issue #1573); one epoch per app start.
         self.event_log: EventLog = EventLog()
         # Last script draft status pushed to clients (services.script_draft_status).
-        self.script_draft_status: Optional[dict] = None
+        self.script_draft_status: Optional[tuple] = None
 
         self._db: DigiSQLAlchemy = models.db
         self.jwt_service: JWTService = None
@@ -305,6 +306,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
         # Initialize the RoomManager for collaborative editing
         self.room_manager = RoomManager(self)
         self.room_manager.start()
+        self.get_db().set_session_info(ROOM_MANAGER_INFO_KEY, self.room_manager)
 
         # Get static files path - adjust for PyInstaller if needed
         if is_frozen():
@@ -667,6 +669,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
                     },
                 )
             await self.room_manager.close_active_room()
+        schedule_draft_status_push(self)
         await self.ws_send_to_all("NOOP", "SHOW_CHANGED", {})
 
     def get_db(self) -> DigiSQLAlchemy:
@@ -691,16 +694,17 @@ class DigiScriptServer(PrometheusMixIn, Application):
         return None
 
     async def ws_send_to_all(self, ws_op: str, ws_action: str, ws_data: dict):
+        if ws_action == SCRIPT_CONFIG_STATUS_ACTION:
+            # Every change of who is editing the script announces itself with this
+            # action; check whether the script draft status changed with it.
+            # Scheduled first, so a send that fails below does not lose the check.
+            schedule_draft_status_push(self)
         # Iterate a copy: a failed send calls the peer's on_close, which removes it
         # from self.clients and would otherwise make this loop skip the next one.
         for client in self.clients.copy():
             await client.write_message(
                 {"OP": ws_op, "DATA": ws_data, "ACTION": ws_action}
             )
-        if ws_action == SCRIPT_CONFIG_STATUS_ACTION:
-            # Every change of who is editing the script announces itself with this
-            # action; check whether the script draft status changed with it.
-            schedule_draft_status_push(self)
 
     async def ws_send_to_user(
         self, user_id: int, ws_op: str, ws_action: str, ws_data: dict
