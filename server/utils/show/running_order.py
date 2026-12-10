@@ -11,6 +11,9 @@ reader and writer goes through this module, which
   exactly once, either "in the order" or "not in the order"),
 * knows what the script requires (the order in which every script revision first
   reaches each scene) and judges proposed changes against it,
+* proposes a repaired order for any show, bringing in items left out of the order
+  and putting items in the script into their required order (:func:`suggest_order`),
+  and adds single items where the script puts them (:func:`add_to_order`),
 * rewrites the chains from an ordered structure, so the pointers are only ever written
   from a complete, consistent order,
 * inserts, removes and moves items within that ordered structure
@@ -41,16 +44,19 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import (
     Any,
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     Literal,
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -897,9 +903,14 @@ def rebuild_snapshot(
     return ChainSnapshot(first_act, new_acts, new_scenes)
 
 
+def copy_order(ordered: Iterable[OrderedAct]) -> List[OrderedAct]:
+    """Return a copy of an in-order structure that can be changed freely."""
+    return [OrderedAct(a.id, list(a.scenes)) for a in ordered]
+
+
 def to_ordered(order: RunningOrder) -> List[OrderedAct]:
     """Return a copy of the in-order structure of *order*."""
-    return [OrderedAct(a.id, list(a.scenes)) for a in order.acts]
+    return copy_order(order.acts)
 
 
 # =============================================================================
@@ -940,7 +951,7 @@ def insert_act(
     :raises PositionError: if the position is invalid
     """
     position = _insert_index([a.id for a in ordered], index, after_id, "act")
-    result = [OrderedAct(a.id, list(a.scenes)) for a in ordered]
+    result = copy_order(ordered)
     result.insert(position, OrderedAct(act_id, []))
     return result
 
@@ -963,7 +974,7 @@ def insert_scene(
     :returns: a new structure; with neither argument the scene goes last in its act
     :raises PositionError: if the act is not in the order or the position is invalid
     """
-    result = [OrderedAct(a.id, list(a.scenes)) for a in ordered]
+    result = copy_order(ordered)
     target = next((a for a in result if a.id == act_id), None)
     if target is None:
         raise PositionError("The act is not in the running order")
@@ -1074,3 +1085,492 @@ def move_scene_to_act(
         raise PositionError("The act is not in the running order")
     target.scenes.append(scene_id)
     return result
+
+
+# =============================================================================
+# Suggested order
+# =============================================================================
+
+SuggestedStatus = Literal["in_order", "moved", "added_script", "added_created"]
+
+#: Was in the order, and keeps its place relative to the other items that were.
+STATUS_IN_ORDER: SuggestedStatus = "in_order"
+#: Was in the order, and the suggestion moves it (see :func:`_moved_items`).
+STATUS_MOVED: SuggestedStatus = "moved"
+#: Was not in the order; placed where the script puts it.
+STATUS_ADDED_SCRIPT: SuggestedStatus = "added_script"
+#: Was not in the order and has no script lines; placed by creation order and links.
+STATUS_ADDED_CREATED: SuggestedStatus = "added_created"
+
+
+@dataclass(frozen=True)
+class SuggestedScene:
+    """A scene in a suggested order, with why it is where it is."""
+
+    id: int
+    status: SuggestedStatus
+    page: Optional[int] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"id": self.id, "status": self.status, "page": self.page}
+
+
+@dataclass(frozen=True)
+class SuggestedAct:
+    """An act in a suggested order, with why it is where it is."""
+
+    id: int
+    status: SuggestedStatus
+    page: Optional[int] = None
+    scenes: Tuple[SuggestedScene, ...] = ()
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "status": self.status,
+            "page": self.page,
+            "scenes": [s.to_dict() for s in self.scenes],
+        }
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    """A proposed complete order."""
+
+    acts: Tuple[SuggestedAct, ...]
+
+    def ordered(self) -> List[OrderedAct]:
+        """Return the suggestion as a plain ordered structure."""
+        return [OrderedAct(a.id, [s.id for s in a.scenes]) for a in self.acts]
+
+    def to_payload(self) -> Dict[str, Any]:
+        return {"acts": [a.to_dict() for a in self.acts]}
+
+
+def _complete(
+    walked: List[int],
+    everything: Iterable[int],
+    previous_of: Mapping[int, Optional[int]],
+) -> List[int]:
+    """
+    Append the items the walk did not reach, in creation order.
+
+    Chains of linked items are kept together: an unplaced item whose previous item is
+    already placed starts a chain that is followed link by link. Where several items
+    name the same previous item (a fork), only the lowest id follows it directly; the
+    others come later, in id order, so a fork sibling of a walked item is not
+    necessarily straight after it.
+    """
+    ids = set(everything)
+    placed: List[int] = list(walked)
+    seen: Set[int] = set(walked)
+    children: Dict[int, List[int]] = defaultdict(list)
+    for item in sorted(ids):
+        prev = previous_of.get(item)
+        if prev is not None and prev in ids and prev != item:
+            children[prev].append(item)
+
+    def follow(start: int) -> None:
+        current: Optional[int] = start
+        while current is not None and current not in seen:
+            seen.add(current)
+            placed.append(current)
+            current = next((c for c in children[current] if c not in seen), None)
+
+    def starts_a_chain(item: int) -> bool:
+        prev = previous_of.get(item)
+        return prev is None or prev not in ids or prev in seen or prev == item
+
+    for item in sorted(ids):
+        if item not in seen and starts_a_chain(item):
+            follow(item)
+    for item in sorted(ids):  # pure loops with no head
+        if item not in seen:
+            follow(item)
+    return placed
+
+
+def _topological(base: List[int], edges: Set[Tuple[int, int]]) -> List[int]:
+    """
+    Sort *base* so edges ``(x, y)`` put x before y, otherwise keeping base order.
+
+    If the edges form a cycle, the earliest remaining item is taken anyway, so some
+    edges are broken; callers must check the result.
+    """
+    remaining = list(base)
+    incoming: Dict[int, Set[int]] = defaultdict(set)
+    for x, y in edges:
+        if x in base and y in base and x != y:
+            incoming[y].add(x)
+    result: List[int] = []
+    done: Set[int] = set()
+    while remaining:
+        pick = next((i for i in remaining if incoming[i] <= done), remaining[0])
+        remaining.remove(pick)
+        done.add(pick)
+        result.append(pick)
+    return result
+
+
+def _sort_by_script(
+    base: List[int], scripted: Set[int], edges: Set[Tuple[int, int]]
+) -> List[int]:
+    """
+    Put scripted items into their required order.
+
+    Each item outside the script stays after whatever preceded it in *base*.
+    """
+    head: List[int] = []
+    tails: Dict[int, List[int]] = {}
+    current: Optional[int] = None
+    for item in base:
+        if item in scripted:
+            current = item
+            tails[item] = []
+        elif current is None:
+            head.append(item)
+        else:
+            tails[current].append(item)
+    ordered = _topological([i for i in base if i in scripted], edges)
+    out = list(head)
+    for item in ordered:
+        out.append(item)
+        out.extend(tails[item])
+    return out
+
+
+def _requirements(
+    context: ScriptContext, scene_ids: Iterable[int]
+) -> Iterator[Requirement]:
+    """Yield what the script requires of each pair of the scenes."""
+    for a, b in combinations(sorted(scene_ids), 2):
+        requirement = context.requirement(a, b)
+        if requirement is not None:
+            yield requirement
+
+
+def _scene_order_for_act(
+    snapshot: ChainSnapshot,
+    context: ScriptContext,
+    act_id: int,
+    walked: List[int],
+) -> List[int]:
+    """
+    Order one act's scenes.
+
+    The walked scenes come first, then the act's other scenes (see :func:`_complete`).
+    The scenes that are in the script are then sorted into their required order, and
+    each other scene stays after whatever preceded it (see :func:`_sort_by_script`).
+    """
+    own = [s for s, link in snapshot.scenes.items() if link.act_id == act_id]
+    previous = {s: snapshot.scenes[s].previous_scene_id for s in own}
+    base = _complete(walked, own, previous)
+    scripted = {s for s in own if s in context.scenes_in_script}
+    edges = {(r.earlier, r.later) for r in _requirements(context, scripted)}
+    return _sort_by_script(base, scripted, edges)
+
+
+def _act_edges(
+    snapshot: ChainSnapshot, context: ScriptContext
+) -> Tuple[Set[int], Set[Tuple[int, int]]]:
+    """Return the acts with script lines, and the act pairs the script orders."""
+    scene_act = {
+        s: snapshot.scenes[s].act_id
+        for s in context.scenes_in_script
+        if s in snapshot.scenes and snapshot.scenes[s].act_id in snapshot.acts
+    }
+    edges = {
+        (scene_act[r.earlier], scene_act[r.later])
+        for r in _requirements(context, scene_act)
+        if scene_act[r.earlier] != scene_act[r.later]
+    }
+    return set(scene_act.values()), edges
+
+
+def _moved_items(walked: List[int], final: List[int]) -> Set[int]:
+    """
+    Return the walked items the suggestion moves.
+
+    Like :func:`moved_scenes`: an item keeps its place if it belongs to every longest
+    subsequence of walked items still in their walked order; jumping one item over
+    two or more others moves only that item (swapping two neighbours moves both).
+    """
+    rank = {item: i for i, item in enumerate(walked)}
+    kept = [item for item in final if item in rank]
+    stable = _always_in_longest_increasing([rank[item] for item in kept])
+    return {item for i, item in enumerate(kept) if i not in stable}
+
+
+def _status(
+    item: int, walked: Set[int], moved: Set[int], scripted: bool
+) -> SuggestedStatus:
+    if item not in walked:
+        return STATUS_ADDED_SCRIPT if scripted else STATUS_ADDED_CREATED
+    return STATUS_MOVED if item in moved else STATUS_IN_ORDER
+
+
+def _first_page(context: ScriptContext, scene_ids: Iterable[int]) -> Optional[int]:
+    pages = [
+        p["first"] for p in (context.pages_for(s) for s in scene_ids) if p is not None
+    ]
+    return min(pages) if pages else None
+
+
+def suggest_order(snapshot: ChainSnapshot, context: ScriptContext) -> Suggestion:
+    """
+    Build a complete proposed order for any show.
+
+    Items left out of the order are brought in, and items in the script are put into
+    their required order (which can move items that are in the order). For acts, and
+    for the scenes in each act:
+
+    1. take the walked order, then the rest in the order they were created, keeping
+       chains of linked items together (see :func:`_complete`);
+    2. put the items in the script into their required order; each item outside the
+       script stays after whatever preceded it.
+
+    The result can still disagree with the script when the requirements form a cycle
+    (see :func:`_topological`); use :func:`suggest_clean_order` for a result that is
+    guaranteed to be clean.
+
+    :param snapshot: the persisted chains
+    :param context: the script knowledge
+    :returns: the suggestion, with a status and page for each item
+    """
+    current = walk_order(snapshot)
+    walked_acts = [a.id for a in current.acts]
+    walked_act_set = set(walked_acts)
+    scene_walks = {a.id: list(a.scenes) for a in current.acts}
+    scene_walks.update(current.detached_scene_walks)
+
+    scripted_acts, act_edges = _act_edges(snapshot, context)
+    act_prev = {a: snapshot.acts[a].previous_act_id for a in snapshot.acts}
+    final_acts = _sort_by_script(
+        _complete(walked_acts, snapshot.acts, act_prev), scripted_acts, act_edges
+    )
+    moved_acts = _moved_items(walked_acts, final_acts)
+
+    suggested: List[SuggestedAct] = []
+    for act_id in final_acts:
+        # scenes of an act that was not in the order were not in the order either
+        walked_here = scene_walks.get(act_id, []) if act_id in walked_act_set else []
+        final = _scene_order_for_act(
+            snapshot, context, act_id, scene_walks.get(act_id, [])
+        )
+        moved = _moved_items(walked_here, final)
+        scenes = tuple(
+            SuggestedScene(
+                s,
+                _status(s, set(walked_here), moved, s in context.scenes_in_script),
+                _first_page(context, [s]),
+            )
+            for s in final
+        )
+        suggested.append(
+            SuggestedAct(
+                act_id,
+                _status(act_id, walked_act_set, moved_acts, act_id in scripted_acts),
+                _first_page(
+                    context, [s for s in final if s in context.scenes_in_script]
+                ),
+                scenes,
+            )
+        )
+    return Suggestion(tuple(suggested))
+
+
+# =============================================================================
+# Clean suggestions and "add to order"
+# =============================================================================
+
+REASON_NO_CLEAN_ORDER = "no_clean_order"
+REASON_NO_CLEAN_POSITION = "no_clean_position"
+
+
+def describe_conflict(
+    disagreement: Disagreement,
+    context: ScriptContext,
+    scene_acts: Mapping[int, int],
+) -> Dict[str, Any]:
+    """
+    Describe a pair of scenes listed the opposite way round from the script.
+
+    :param disagreement: the pair as the order lists it
+    :param context: the script knowledge
+    :param scene_acts: each scene's act id
+    :returns: JSON-serialisable description: the scenes, their acts, which must come
+        first, and the revisions the requirement comes from
+    """
+    return {
+        "scene_ids": [disagreement.first, disagreement.second],
+        "act_ids": [scene_acts[disagreement.first], scene_acts[disagreement.second]],
+        "required_earlier": disagreement.second,
+        "required_later": disagreement.first,
+        "source": disagreement.source,
+        "revision_ids": list(disagreement.revision_ids),
+        "revisions": context.revision_numbers(disagreement.revision_ids),
+        "pages": {
+            str(s): context.pages_for(s, disagreement.revision_ids)
+            for s in (disagreement.first, disagreement.second)
+        },
+    }
+
+
+def _describe_all(
+    disagreements: Iterable[Disagreement],
+    context: ScriptContext,
+    ordered: Sequence[OrderedAct],
+) -> List[Dict[str, Any]]:
+    scene_acts = {s: a.id for a in ordered for s in a.scenes}
+    return [describe_conflict(d, context, scene_acts) for d in disagreements]
+
+
+class NoCleanOrder:
+    """
+    No complete order avoids every disagreement with the script.
+
+    :param conflicts: the pairs the best attempt still lists the wrong way round,
+        described by :func:`describe_conflict`
+    """
+
+    def __init__(self, conflicts: List[Dict[str, Any]]):
+        self.conflicts = conflicts
+
+    def to_payload(self) -> Dict[str, Any]:
+        return {
+            "suggestion": None,
+            "reason": REASON_NO_CLEAN_ORDER,
+            "conflicts": self.conflicts,
+        }
+
+
+def suggest_clean_order(
+    snapshot: ChainSnapshot, context: ScriptContext
+) -> Suggestion | NoCleanOrder:
+    """
+    Return a suggested order only if it has no disagreement with the script.
+
+    When revisions require inconsistent orders, or the script interleaves acts, no
+    order satisfies every pair; the user then has to decide by hand, so no suggestion is
+    offered and the conflicting pairs are returned instead.
+
+    :param snapshot: the persisted chains
+    :param context: the script knowledge
+    :returns: a :class:`Suggestion` that a ``PUT`` would accept, or :class:`NoCleanOrder`
+    """
+    suggestion = suggest_order(snapshot, context)
+    ordered = suggestion.ordered()
+    bad = context.disagreements(flatten(ordered))
+    if not bad:
+        return suggestion
+    return NoCleanOrder(_describe_all(bad, context, ordered))
+
+
+class NoCleanPosition(Exception):
+    """
+    Placing an item where the script puts it would create a disagreement.
+
+    :param conflicts: the new disagreements, described by :func:`describe_conflict`
+    """
+
+    def __init__(self, conflicts: List[Dict[str, Any]]):
+        super().__init__("No position avoids disagreeing with the script")
+        self.conflicts = conflicts
+
+
+def _first_required_after(
+    context: ScriptContext,
+    items: List[int],
+    scenes_of: Mapping[int, List[int]],
+    new: int,
+) -> int:
+    """Index of the first item whose scenes the script places after *new*'s."""
+    for index, other in enumerate(items):
+        for mine in scenes_of[new]:
+            if any(
+                (req := context.requirement(mine, theirs)) and req.earlier == mine
+                for theirs in scenes_of[other]
+            ):
+                return index
+    return len(items)
+
+
+def _place_act(
+    snapshot: ChainSnapshot,
+    context: ScriptContext,
+    current: RunningOrder,
+    act_id: int,
+) -> List[OrderedAct]:
+    if act_id not in snapshot.acts:
+        raise PositionError("The act does not exist")
+    if act_id in {a.id for a in current.acts}:
+        raise PositionError("The act is already in the running order")
+    ordered = to_ordered(current)
+    scenes = _scene_order_for_act(
+        snapshot, context, act_id, current.detached_scene_walks.get(act_id, [])
+    )
+    scenes_of = {a.id: a.scenes for a in ordered}
+    scenes_of[act_id] = scenes
+    position = _first_required_after(
+        context, [a.id for a in ordered], scenes_of, act_id
+    )
+    ordered.insert(position, OrderedAct(act_id, scenes))
+    return ordered
+
+
+def _place_scene(
+    snapshot: ChainSnapshot,
+    context: ScriptContext,
+    current: RunningOrder,
+    scene_id: Optional[int],
+) -> List[OrderedAct]:
+    if scene_id is None or scene_id not in snapshot.scenes:
+        raise PositionError("The scene does not exist")
+    if scene_id in current.flat_scenes():
+        raise PositionError("The scene is already in the running order")
+    ordered = to_ordered(current)
+    target = next(
+        (a for a in ordered if a.id == snapshot.scenes[scene_id].act_id), None
+    )
+    if target is None:
+        raise PositionError("The scene's act is not in the running order")
+    scenes_of = {s: [s] for s in [*target.scenes, scene_id]}
+    position = _first_required_after(context, target.scenes, scenes_of, scene_id)
+    target.scenes.insert(position, scene_id)
+    return ordered
+
+
+def add_to_order(
+    snapshot: ChainSnapshot,
+    context: ScriptContext,
+    act_id: Optional[int] = None,
+    scene_id: Optional[int] = None,
+) -> List[OrderedAct]:
+    """
+    Put an item that is not in the order into it, where the script puts it.
+
+    The item goes before the first item the script places after it, otherwise at the
+    end; an act brings its scenes. If that position creates a disagreement that was not
+    there before, the item is refused: no other position could avoid it, because any
+    later position puts the item after something the script requires after it, and any
+    earlier position keeps every disagreement the preferred one has.
+
+    :param snapshot: the persisted chains
+    :param context: the script knowledge
+    :param act_id: the act to add (give this or *scene_id*)
+    :param scene_id: the scene to add; its act must already be in the order
+    :returns: the new complete in-order structure
+    :raises PositionError: if the item is unknown, already in the order, or a scene's
+        act is not in the order
+    :raises NoCleanPosition: if the position creates a new disagreement
+    """
+    current = walk_order(snapshot)
+    known = {d.key for d in context.disagreements(current.flat_scenes())}
+    if act_id is not None:
+        ordered = _place_act(snapshot, context, current, act_id)
+    else:
+        ordered = _place_scene(snapshot, context, current, scene_id)
+    new_bad = [d for d in context.disagreements(flatten(ordered)) if d.key not in known]
+    if new_bad:
+        raise NoCleanPosition(_describe_all(new_bad, context, ordered))
+    return ordered
