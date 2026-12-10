@@ -536,6 +536,8 @@ async def delete_item(controller, kind: str) -> None:
 
         blocking = check_script_draft(session, show)
         if blocking is not None:
+            # make_session commits on a normal exit, so every refusal rolls back.
+            session.rollback()
             await respond_refused(controller, DraftBlocked(blocking))
             return
 
@@ -543,6 +545,7 @@ async def delete_item(controller, kind: str) -> None:
         impact = build_impact(session, show, plan)
         expected = controller.get_argument("fingerprint", None)
         if expected is not None and expected != impact["fingerprint"]:
+            session.rollback()
             impact["draft"] = None
             controller.set_status(409)
             await controller.finish(

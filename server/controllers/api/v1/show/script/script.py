@@ -162,6 +162,7 @@ class ScriptController(BaseAPIController):
                         )
                     except ValueError as exc:
                         get_logger().error(f"POST script page: {exc}")
+                        session.rollback()
                         self.set_status(409)
                         await self.finish(
                             {
@@ -176,6 +177,7 @@ class ScriptController(BaseAPIController):
                         and page > 1
                         and (before is None or before.line.page != page - 1)
                     ):
+                        session.rollback()
                         self.set_status(400)
                         await self.finish(
                             {"message": "Previous page does not contain any lines"}

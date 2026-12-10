@@ -424,6 +424,7 @@ class TestSceneOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
         requests = [
             ("POST", "/api/v1/show/scene", {"act_id": other_act, "name": "n"}),
             ("DELETE", f"/api/v1/show/scene?id={other_scene}", None),
+            ("GET", f"/api/v1/show/scene/impact?id={other_scene}", None),
             (
                 "PATCH",
                 "/api/v1/show/scene",
@@ -536,10 +537,15 @@ class TestSceneDeleteImpact(SceneDeleteTestCase):
 
     def test_unknown_or_bad_id(self):
         self.impact("scene", 9999, expected=404)
-        code, _ = self.api("GET", "/api/v1/show/scene/impact")
-        self.assertEqual(400, code)
-        code, _ = self.api("GET", "/api/v1/show/scene/impact?id=x")
-        self.assertEqual(400, code)
+        self.delete("scene", 9999, expected=404)
+        for method, path in (
+            ("GET", "/api/v1/show/scene/impact"),
+            ("DELETE", "/api/v1/show/scene"),
+        ):
+            for query in ("", "?id=x", "?id=1.5", "?id=true"):
+                with self.subTest(method, query=query):
+                    code, body = self.api(method, path + query)
+                    self.assertEqual(400, code, body)
 
     def test_fingerprint_is_stable_and_follows_the_figures(self):
         first = self.impact("scene", self.s2)["fingerprint"]

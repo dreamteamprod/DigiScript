@@ -341,6 +341,7 @@ class TestActOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
                 {"id": other_act, "name": "Taken", "interval_after": True},
             ),
             ("DELETE", f"/api/v1/show/act?id={other_act}", None),
+            ("GET", f"/api/v1/show/act/impact?id={other_act}", None),
             (
                 "POST",
                 "/api/v1/show/act/first_scene",
@@ -412,6 +413,18 @@ class ActDeleteTestCase(DeleteApiMixin, DigiScriptTestCase):
 
 
 class TestActDeleteImpact(ActDeleteTestCase):
+    def test_unknown_or_bad_id(self):
+        self.impact("act", 9999, expected=404)
+        self.delete("act", 9999, expected=404)
+        for method, path in (
+            ("GET", "/api/v1/show/act/impact"),
+            ("DELETE", "/api/v1/show/act"),
+        ):
+            for query in ("", "?id=x", "?id=1.5", "?id=true"):
+                with self.subTest(method, query=query):
+                    code, body = self.api(method, path + query)
+                    self.assertEqual(400, code, body)
+
     def test_act_with_scenes_and_no_lines(self):
         a3 = self.add_act("Act 3")
         x = self.add_scene(a3, "X")
