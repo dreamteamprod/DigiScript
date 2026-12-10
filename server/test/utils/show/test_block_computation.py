@@ -1,5 +1,7 @@
 """Unit tests for block computation utilities."""
 
+import unittest
+
 from sqlalchemy import select
 
 from models.show import Scene, Show
@@ -712,7 +714,7 @@ class TestRobustWalking(DigiScriptTestCase):
             )
 
 
-class TestFindAffectedItems(DigiScriptTestCase):
+class TestFindAffectedItems(unittest.TestCase):
     """The item-level crew rule, on plain data.
 
     Act 1 has scenes 1-6, act 2 has scenes 7-8. The prop is allocated to 1-3 and 5-6
@@ -780,6 +782,22 @@ class TestFindAffectedItems(DigiScriptTestCase):
                     self.OLD, [OrderedAct(a, s) for a, s in new], self.ALLOCATIONS
                 )
                 self.assertEqual(expected, found)
+
+    def test_reordering_whole_acts_keeps_an_item_used_in_several_of_them(self):
+        old = [
+            OrderedAct(10, [1, 2]),
+            OrderedAct(20, [3, 4]),
+            OrderedAct(30, [5, 6]),
+        ]
+        allocations = {self.PROP: {1, 3, 5}, self.SCENERY: {1, 2, 4, 5, 6}}
+        first, second, third = old
+        for name, new in (
+            ("first two swapped", [second, first, third]),
+            ("last act to the front", [third, first, second]),
+            ("reversed", [third, second, first]),
+        ):
+            with self.subTest(name):
+                self.assertEqual({}, find_affected_items(old, new, allocations))
 
     def test_deleting_an_unallocated_scene_outside_any_block_changes_nothing(self):
         old = [OrderedAct(10, [1, 2, 3, 4, 5, 6, 9]), OrderedAct(20, [7, 8])]
@@ -939,9 +957,12 @@ class TestFindAffectedCrewAssignments(DigiScriptTestCase):
             other_show = create_show(session, "Other show")
             _, other_prop = create_prop(session, other_show, name="Other")
             session.add(PropsAllocation(props_id=other_prop, scene_id=self.s[4]))
+            _, other_scenery = create_scenery(session, other_show, name="Other flat")
+            session.add(SceneryAllocation(scenery_id=other_scenery, scene_id=self.s[4]))
             session.commit()
             allocations = _load_allocations(session, session.get(Show, self.show_id))
         self.assertNotIn(("prop", other_prop), allocations)
+        self.assertNotIn(("scenery", other_scenery), allocations)
         self.assertEqual(
             {("prop", self.prop_id), ("scenery", self.scenery_id)}, set(allocations)
         )

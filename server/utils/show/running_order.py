@@ -156,7 +156,12 @@ class OrderStructureError(ValueError):
 
 
 class PositionError(ValueError):
-    """An insert position (index / after id) is invalid."""
+    """
+    A requested position or move is not possible.
+
+    Raised for an invalid insert position (index / after id), and for a move whose
+    act or scene is not where the move needs it (for example, not in the order).
+    """
 
 
 # =============================================================================
@@ -683,22 +688,46 @@ def _check_listed(
     listed_acts = [a.id for a in ordered]
     listed_scenes = [s for a in ordered for s in a.scenes]
     duplicates = {
-        "acts": sorted({a for a in listed_acts if listed_acts.count(a) > 1}),
-        "scenes": sorted({s for s in listed_scenes if listed_scenes.count(s) > 1}),
+        "acts": sorted(a for a, n in Counter(listed_acts).items() if n > 1),
+        "scenes": sorted(s for s, n in Counter(listed_scenes).items() if n > 1),
     }
     if any(duplicates.values()):
         raise OrderStructureError(
             "The order lists an act or scene more than once",
             {"duplicates": duplicates},
         )
-    bad = [a for a in listed_acts if a not in snapshot.acts or a in gone_acts] + [
-        s for s in listed_scenes if s not in snapshot.scenes or s in gone_scenes
-    ]
-    if bad:
+    unknown = {
+        "acts": sorted(set(listed_acts) - (set(snapshot.acts) - gone_acts)),
+        "scenes": sorted(set(listed_scenes) - (set(snapshot.scenes) - gone_scenes)),
+    }
+    if any(unknown.values()):
         raise OrderStructureError(
-            "The order refers to acts or scenes that do not exist",
-            {"unknown": {"ids": sorted(set(bad))}},
+            "The order refers to acts or scenes that do not exist", {"unknown": unknown}
         )
+
+
+def _misplaced_appends(
+    snapshot: ChainSnapshot,
+    append_to_detached: Mapping[int, List[int]],
+    reassign_acts: Mapping[int, int],
+) -> Set[int]:
+    """
+    Return the scenes that cannot be appended where ``append_to_detached`` says.
+
+    A scene must end up in that act (after any reassignment) and must not already be
+    in the act's chain.
+    """
+    chains = walk_order(snapshot).detached_scene_walks
+    return {
+        scene_id
+        for act_id, scene_ids in append_to_detached.items()
+        for scene_id in scene_ids
+        if scene_id in snapshot.scenes
+        and (
+            reassign_acts.get(scene_id, snapshot.scenes[scene_id].act_id) != act_id
+            or scene_id in chains.get(act_id, ())
+        )
+    }
 
 
 def _check_side_inputs(
@@ -714,8 +743,9 @@ def _check_side_inputs(
     Refuse side inputs that do not describe items outside the order.
 
     ``append_to_detached`` must name surviving acts that are not listed, and surviving
-    scenes that are not listed; ``reassign_acts`` must move surviving, unlisted scenes
-    to surviving acts.
+    scenes that are not listed, belong to that act and are not already in its chain;
+    ``reassign_acts`` must move surviving, unlisted scenes to surviving acts (which
+    may be listed).
     """
     live_acts = set(snapshot.acts) - gone_acts
     live_scenes = set(snapshot.scenes) - gone_scenes
@@ -730,6 +760,7 @@ def _check_side_inputs(
     bad_scenes.update(
         s for s in reassign_acts if s not in live_scenes or s in listed_scenes
     )
+    bad_scenes.update(_misplaced_appends(snapshot, append_to_detached, reassign_acts))
     if bad_acts or bad_scenes:
         raise OrderStructureError(
             "Items placed outside the order must exist and not be in the order",
@@ -748,7 +779,8 @@ def _relinked_scene(
     Return the link of a scene that is left outside the order.
 
     Its previous scene is kept only if that scene is also outside the order, survives,
-    and ends up in the same act, so no fork or cross-act link can be made.
+    and ends up in the same act, so no cross-act link or link into the order can be
+    made. A fork that already exists between scenes outside the order is left as it is.
     """
     previous = snapshot.scenes[scene_id].previous_scene_id
     previous_link = snapshot.scenes.get(previous) if previous is not None else None
@@ -802,8 +834,10 @@ def rebuild_snapshot(
         (scene id to new act id); they stay out of the order
     :returns: the new chains
     :raises OrderStructureError: if *ordered* refers to unknown or removed items or
-        lists an item twice, or if a side input names an item that is unknown,
-        removed or listed in *ordered*
+        lists an item twice; if a side input names an unknown or removed item, or a
+        scene that is listed in *ordered*; or if ``append_to_detached`` names a listed
+        act, or a scene that would not be in that act or is already in its chain
+        (a ``reassign_acts`` target may be a listed act)
     """
     append_to_detached = append_to_detached or {}
     reassign_acts = reassign_acts or {}
@@ -1020,9 +1054,10 @@ def plan_scene_act_change(
     Work out the order for moving a scene to another act.
 
     If the scene and its new act are both in the order, the scene goes to the end of
-    the new act. Otherwise the scene is out of the order, or its new act is: it
-    changes act without joining the order (and, if the new act is out of the order,
-    joins the end of that act's own chain).
+    the new act. Otherwise it changes act and ends up outside the order: a scene that
+    was already outside stays there, and a scene that was in the order leaves it
+    because its new act is not in the order. If the new act is outside the order, the
+    scene joins the end of that act's own chain.
 
     :param current: the walk of the persisted chains
     :param scene_id: the scene that changes act

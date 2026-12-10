@@ -1,5 +1,6 @@
 """Tests for the running-order endpoints (``controllers/api/v1/show/order.py``)."""
 
+import contextlib
 from unittest import mock
 
 import tornado.escape
@@ -234,7 +235,8 @@ class TestPutOrder(OrderTestCase):
         }
         for name, body in bodies.items():
             with self.subTest(name):
-                code, response = self.api("PUT", "/api/v1/show/order", body)
+                with self.assertNoLogs("DigiScript", "ERROR"):
+                    code, response = self.api("PUT", "/api/v1/show/order", body)
                 self.assertEqual(400, code, response)
                 self.assertEqual("malformed", response["reason"])
                 self.assertEqual(before, self.db_chains())
@@ -658,6 +660,40 @@ class TestCrewStranding(OrderTestCase):
         self.assertEqual("Pat Smith", first["crew_name"])
         self.assertEqual(0, self.assignment_count())
 
+    @contextlib.contextmanager
+    def assert_crew_list_refreshed(self):
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            yield
+        actions = [call.args[1] for call in sender.await_args_list]
+        self.assertIn("GET_CREW_ASSIGNMENTS", actions)
+
+    def test_deleting_an_act_removes_the_rest_of_an_item_it_used(self):
+        other, scene = self.add_second_act_using_the_prop()
+        with (
+            self.assert_crew_list_refreshed(),
+            self.assertLogs("DigiScript", "INFO") as logs,
+        ):
+            code, body = self.api("DELETE", f"/api/v1/show/act?id={other}")
+        self.assertEqual(200, code, body)
+        # set@E goes with its scene and is not reported
+        self.assert_whole_item_removed(body, self.all_assignments("block_changed"))
+        removal = next(
+            line for line in logs.output if "Removing crew assignment" in line
+        )
+        self.assertIn(f"of prop {self.prop_id} by crew {self.crew_id}", removal)
+
+    def test_changing_the_act_of_an_allocated_scene_removes_the_item(self):
+        other = self.add_act("Act 2")
+        with self.assert_crew_list_refreshed():
+            code, body = self.api(
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": self.sb, "act_id": other, "name": "B"},
+            )
+        self.assertEqual(200, code, body)
+        self.assert_whole_item_removed(body, self.all_assignments("scene_moved"))
+
     def assert_whole_item_removed(self, body, expected):
         self.assertEqual(expected, self.removed(body))
         self.assertEqual(self.get_order()["token"], body["token"])
@@ -670,7 +706,8 @@ class TestCrewStranding(OrderTestCase):
         self.assert_whole_item_removed(body, self.all_assignments("scene_moved"))
 
     def test_deleting_the_separator_removes_every_assignment_of_the_item(self):
-        code, body = self.api("DELETE", f"/api/v1/show/scene?id={self.sep}")
+        with self.assert_crew_list_refreshed():
+            code, body = self.api("DELETE", f"/api/v1/show/scene?id={self.sep}")
         self.assertEqual(200, code, body)
         self.assert_whole_item_removed(body, self.all_assignments("block_changed"))
 
@@ -684,11 +721,12 @@ class TestCrewStranding(OrderTestCase):
 
     def test_first_scene_removes_every_assignment_of_the_item(self):
         # the separator goes to the front, so A-B and C-D become one block
-        code, body = self.api(
-            "POST",
-            "/api/v1/show/act/first_scene",
-            {"act_id": self.act, "scene_id": self.sep},
-        )
+        with self.assert_crew_list_refreshed():
+            code, body = self.api(
+                "POST",
+                "/api/v1/show/act/first_scene",
+                {"act_id": self.act, "scene_id": self.sep},
+            )
         self.assertEqual(200, code, body)
         self.assert_whole_item_removed(body, self.all_assignments("block_changed"))
 
@@ -706,6 +744,34 @@ class TestCrewStranding(OrderTestCase):
         self.assertNotIn("GET_CREW_ASSIGNMENTS", actions)
         self.assertEqual([], body["removed_crew_assignments"])
         self.assertEqual(4, self.assignment_count())
+
+    def add_second_act_using_the_prop(self):
+        """Add Act 2 with one scene the prop is allocated to, set in it."""
+        act = self.add_act("Act 2")
+        scene = self.add_scene(act, "E")
+        with self._app.get_db().sessionmaker() as session:
+            session.add(PropsAllocation(props_id=self.prop_id, scene_id=scene))
+            session.add(
+                CrewAssignment(
+                    crew_id=self.crew_id,
+                    scene_id=scene,
+                    assignment_type="set",
+                    prop_id=self.prop_id,
+                )
+            )
+            session.commit()
+        return act, scene
+
+    def test_swapping_acts_that_both_use_the_item_removes_nothing(self):
+        other, scene = self.add_second_act_using_the_prop()
+        body = self.put_order(
+            [
+                (other, [scene]),
+                (self.act, [self.sa, self.sb, self.sep, self.sc, self.sd]),
+            ]
+        )
+        self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual(5, self.assignment_count())
 
     def test_unrelated_assignments_survive_a_move(self):
         self.api("POST", "/api/v1/show/scene", {"act_id": self.act, "name": "Free"})

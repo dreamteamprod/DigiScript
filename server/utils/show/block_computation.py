@@ -175,8 +175,14 @@ def assignment_item_key(assignment: CrewAssignment) -> ItemKey:
 
 def _block_shapes(
     order: Sequence[OrderedAct], allocated: Set[int]
-) -> List[Tuple[int, ...]]:
-    return [tuple(b.scene_ids) for b in compute_blocks_from_order(order, allocated)]
+) -> Set[Tuple[int, ...]]:
+    """
+    Return an item's blocks as the scenes in each, ignoring the order of the blocks.
+
+    Blocks never span acts, so reordering whole acts only changes the order the
+    blocks come in. No two blocks share a scene, so a set loses nothing.
+    """
+    return {tuple(b.scene_ids) for b in compute_blocks_from_order(order, allocated)}
 
 
 def find_affected_items(
@@ -196,7 +202,9 @@ def find_affected_items(
       scene left a block, blocks merged or split). An assignment that stops being on a
       block boundary always means its blocks changed, so it is covered here.
 
-    Items whose blocks are identical before and after keep everything. A scene that
+    An item that is not allocated to any moved scene, and has the same blocks before
+    and after, keeps everything; the order the blocks come in does not matter, so
+    reordering whole acts affects nothing. A scene that
     enters the order (it was not in *old_order*) is left out of an item's new blocks
     unless the item is allocated to it: so adding a new scene, which has no
     allocations, never affects an item, while placing a scene the item *is* allocated
