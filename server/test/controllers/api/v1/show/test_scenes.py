@@ -7,12 +7,16 @@ import pycrdt
 import tornado.escape
 from tornado.ioloop import IOLoop
 
-from models.script import CompiledScript, ScriptLine
+from models.cue import Cue, CueGroup
+from models.mics import MicrophoneAllocation
+from models.script import CompiledScript, ScriptLine, ScriptLineRevisionAssociation
 from models.script_draft import ScriptDraft
 from models.show import Act, Scene, Show, ShowScriptType
+from models.stage import CrewAssignment, PropsAllocation, SceneryAllocation
 from test.conftest import DigiScriptTestCase
 from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from test.helpers.stage_fixtures import create_scenery
 from utils.script.line_to_ydoc import build_ydoc, fetch_script_line_data
 
 
@@ -425,7 +429,7 @@ class SceneDeleteTestCase(DeleteApiMixin, DigiScriptTestCase):
 
 
 class TestSceneDeleteImpact(SceneDeleteTestCase):
-    """Hand-off 2.7: the figures each scene delete dialog shows."""
+    """The figures a scene delete dialog shows."""
 
     def test_nothing_depends_on_it(self):
         empty = self.add_scene(self.act, "Scene 4")
@@ -515,7 +519,7 @@ class TestSceneDeleteImpact(SceneDeleteTestCase):
 
 
 class TestSceneDelete(SceneDeleteTestCase):
-    """Hand-off check 2: lines and cues go from every revision, all others stay."""
+    """Lines and cues go from every revision, all others stay."""
 
     def build_two_revisions(self):
         """Cues on S1 and S2, a cut on S2, then a second revision with more."""
@@ -646,6 +650,154 @@ class TestSceneDelete(SceneDeleteTestCase):
         self.assertEqual(
             ["LOAD_CUES"], [c.args[0].action for c in events.await_args_list]
         )
+
+    def add_cue_group(self, line_id, cue_type_id):
+        code, body = self.api(
+            "POST",
+            "/api/v1/show/cues/groups",
+            {
+                "cueTypeId": cue_type_id,
+                "lineId": line_id,
+                "cues": [
+                    {"ident": "1", "sortOrder": 0},
+                    {"ident": "2", "sortOrder": 1},
+                ],
+            },
+        )
+        self.assertEqual(200, code, body)
+
+    def test_a_cue_group_goes_with_its_line(self):
+        self.add_cue_group(self.line_ids(self.s2)[0], self.add_cue_type())
+        self.delete("scene", self.s2)
+        self.assertEqual(0, self.count_rows(CueGroup))
+        self.assertEqual(0, self.count_rows(Cue))
+
+    def test_cues_also_placed_on_a_surviving_line_are_kept(self):
+        """A cue is shared by revisions; it only goes with its last placement."""
+        self.add_cue_group(self.line_ids(self.s2)[-1], self.add_cue_type())
+        _, cues = self.cue_rows()
+        second = self.new_revision()
+        # In revision 2 the line moves to Scene 3, taking the cue group with it.
+        code, body = self.api("GET", "/api/v1/show/script?page=2")
+        self.assertEqual(200, code, body)
+        lines = body["lines"]
+        lines[-1]["scene_id"] = self.s3
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/script?page=2",
+            {
+                "page": lines,
+                "status": {
+                    "added": [],
+                    "updated": [len(lines) - 1],
+                    "deleted": [],
+                    "inserted": [],
+                },
+            },
+        )
+        self.assertEqual(200, code, body)
+
+        self.delete("scene", self.s2)
+
+        placements, remaining = self.cue_rows()
+        self.assertEqual(cues, remaining)
+        self.assertEqual({second}, {revision for revision, _l, _c in placements})
+        self.assertEqual(1, self.count_rows(CueGroup))
+
+    def snapshot_everything(self):
+        return (
+            self.db_chains(),
+            self.walk_revision(self.revision_id),
+            self.cue_rows(),
+            self.count_rows(MicrophoneAllocation),
+            self.count_rows(PropsAllocation),
+            self.count_rows(CrewAssignment),
+        )
+
+    def test_a_failure_part_way_through_changes_nothing(self):
+        self.add_cue(self.line_ids(self.s2)[0], self.add_cue_type())
+        self.allocate(self.s2, mics=1, props=1, crew=1)
+        before = self.snapshot_everything()
+        with mock.patch(
+            "controllers.api.v1.show.order.delete_interval_records",
+            side_effect=RuntimeError("disk full"),
+        ):
+            self.delete_raw(self.s2, expected=500)
+        self.assertEqual(before, self.snapshot_everything())
+
+    def delete_raw(self, scene_id, expected):
+        """DELETE without decoding the body (a 500 is not JSON)."""
+        response = self.fetch(
+            f"/api/v1/show/scene?id={scene_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(expected, response.code)
+
+    def test_a_broken_line_list_is_reported_and_changes_nothing(self):
+        first = self.line_ids(self.s1)[0]
+        gone = self.line_ids(self.s2)[1]
+        with self._app.get_db().sessionmaker() as session:
+            # A link into the scene with no matching link back.
+            session.get(
+                ScriptLineRevisionAssociation, (self.revision_id, first)
+            ).next_line_id = gone
+            session.commit()
+        before = (self.db_chains(), self.count_rows(ScriptLine))
+        with self.assertLogs(level="ERROR") as logs:
+            body = self.delete("scene", self.s2, expected=409)
+        self.assertEqual("broken_script", body["reason"])
+        self.assertEqual([self.revision_id], body["details"]["revision_ids"])
+        self.assertIn("needs repair", body["message"])
+        self.assertIn(str((self.revision_id, first)), "\n".join(logs.output))
+        self.assertEqual(before, (self.db_chains(), self.count_rows(ScriptLine)))
+
+    def delete_capturing_notifications(self, scene_id):
+        """:returns: ``(broadcast (action, data) pairs, numbered events)``"""
+        sender = mock.AsyncMock()
+        events = mock.AsyncMock()
+        with (
+            mock.patch.object(self._app, "ws_send_to_all", sender),
+            mock.patch.object(self._app, "ws_send_event", events),
+            mock.patch(
+                "controllers.api.v1.show.order.CompiledScript.compile_script",
+                mock.AsyncMock(),
+            ),
+        ):
+            self.delete("scene", scene_id)
+        return (
+            [(c.args[1], c.args[2]) for c in sender.await_args_list],
+            [c.args[0] for c in events.await_args_list],
+        )
+
+    def test_cues_are_reloaded_for_each_revision_that_lost_some(self):
+        self.build_two_revisions()
+        _, events = self.delete_capturing_notifications(self.s2)
+        self.assertEqual(["LOAD_CUES", "LOAD_CUES"], [e.action for e in events])
+        self.assertEqual(
+            [str(r) for r in sorted((self.rev1, self.rev2))], [e.scope for e in events]
+        )
+
+    def test_exactly_the_changed_pages_are_announced(self):
+        """Page 2 loses its lines and page 3's first line gets a new predecessor."""
+        actions, _ = self.delete_capturing_notifications(self.s2)
+        self.assertEqual(
+            [{"page": 2}, {"page": 3}],
+            [data for action, data in actions if action == "SCRIPT_PAGE_CHANGED"],
+        )
+
+    def test_stage_items_are_reloaded_only_for_what_was_allocated(self):
+        self.allocate(self.s2, props=1, crew=1)
+        with self._app.get_db().sessionmaker() as session:
+            _, scenery_id = create_scenery(session, self.show_id)
+            session.add(SceneryAllocation(scenery_id=scenery_id, scene_id=self.s2))
+            session.commit()
+        actions, _ = self.delete_capturing_notifications(self.s2)
+        names = {action for action, _data in actions}
+        self.assertLessEqual(
+            {"GET_PROPS_LIST", "GET_SCENERY_LIST", "GET_CREW_ASSIGNMENTS"}, names
+        )
+        self.assertNotIn("GET_MIC_ALLOCATIONS", names)
 
     def open_room(self):
         return self.io_loop.run_sync(

@@ -24,6 +24,7 @@ from rbac.role import Role
 from services.delete_impact_service import (
     KIND_ACT,
     KIND_SCENE,
+    BrokenLineList,
     build_impact,
     delete_interval_records,
     delete_script_lines,
@@ -444,6 +445,7 @@ class RunningOrderStatsController(BaseAPIController):
 # =============================================================================
 
 REASON_IMPACT_CHANGED = "impact_changed"
+REASON_BROKEN_SCRIPT = "broken_script"
 
 _DELETE_KINDS = {
     KIND_ACT: (Act, ERROR_ACT_NOT_FOUND, "act"),
@@ -567,9 +569,24 @@ async def delete_item(controller, kind: str) -> None:
             await respond_refused(controller, error)
             return
 
-        deleted_lines = delete_script_lines(
-            session, plan.removed_scenes, plan.line_act_ids
-        )
+        try:
+            deleted_lines = delete_script_lines(
+                session, plan.removed_scenes, plan.line_act_ids
+            )
+        except BrokenLineList as error:
+            session.rollback()
+            get_logger().error(f"Cannot delete {noun} {item_id}: {error}")
+            revisions = ", ".join(str(r) for r in error.revision_ids)
+            controller.set_status(409)
+            await controller.finish(
+                {
+                    "message": f"The script's line order needs repair before this "
+                    f"{noun} can be deleted (script revision id {revisions})",
+                    "reason": REASON_BROKEN_SCRIPT,
+                    "details": {"revision_ids": error.revision_ids},
+                }
+            )
+            return
         delete_interval_records(session, plan.removed_acts)
         session.delete(session.get(model, item_id))
         session.commit()

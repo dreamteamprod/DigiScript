@@ -36,4 +36,6 @@ Scenes can be edited or deleted using the corresponding buttons. The scenes tabl
 
 Deleting a scene also deletes its script lines, and the cues on them, from **every** revision of the script, together with its microphone, prop and scenery allocations and stage crew assignments. Deleting an act deletes all of its scenes in the same way, and the interval records of past show sessions for that act. A delete counts as a change to the running order, so it also removes crew assignments for the props and scenery it affects (see the link above). The running order closes up around the deleted item. None of this can be undone.
 
-Acts and scenes cannot be deleted (or reordered) while the script has an unsaved draft or someone has the script open for editing.
+Acts and scenes cannot be deleted, reordered, moved to another act or made the first scene while the script has an unsaved draft or someone has the script open for editing or cutting. You can still add new ones.
+
+Deleting does not renumber the script's pages: pages that only held deleted lines are left empty.

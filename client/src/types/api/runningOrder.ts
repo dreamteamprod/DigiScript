@@ -98,7 +98,7 @@ export type RunningOrderRefusal =
       violations: RunningOrderViolation[];
     }
   | { reason: 'stale'; message: string; latest: RunningOrder }
-  | { reason: 'draft'; message: string; details: ScriptDraftStatus }
+  | { reason: 'draft'; message: string; details: BlockingDraftStatus }
   /** `POST /api/v1/show/order/add` only: the new disagreements the item would create. */
   | {
       reason: 'no_clean_position';
@@ -236,7 +236,7 @@ interface DeleteImpactBase {
   /** Crew assignments on other scenes the delete removes. */
   stranded_crew_assignments: RemovedCrewAssignment[];
   /** Non-null when a script draft blocks the delete. */
-  draft: ScriptDraftStatus | null;
+  draft: BlockingDraftStatus | null;
   /** Send back as `fingerprint` on DELETE. */
   fingerprint: string;
 }
@@ -277,6 +277,25 @@ export interface DeleteImpactChanged {
   message: string;
   impact: DeleteImpact;
 }
+
+/** A draft status that blocks order changes and deletes. */
+export type BlockingDraftStatus = ScriptDraftStatus & { state: 'editing' | 'draft' };
+
+/** 409 body when a revision's line list needs repair before anything can be deleted. */
+export interface DeleteBrokenScript {
+  reason: 'broken_script';
+  message: string;
+  details: { revision_ids: number[] };
+}
+
+/**
+ * The JSON bodies a refused `DELETE /api/v1/show/act|scene` can have. A live session
+ * also answers 409, but its body is not JSON.
+ */
+export type DeleteRefusal =
+  | Extract<RunningOrderRefusal, { reason: RunningOrderRefusalReason | 'draft' }>
+  | DeleteImpactChanged
+  | DeleteBrokenScript;
 
 /** Body of `POST /api/v1/show/order/add`: exactly one of `act_id` / `scene_id`. */
 export type AddToRunningOrder =

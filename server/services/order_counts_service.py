@@ -157,7 +157,15 @@ def load_revisions(session: Session, show: Show) -> List[RevisionInfo]:
     ]
 
 
-def _line_filter(scene_ids: Sequence[int], act_ids: Sequence[int]):
+def line_filter(scene_ids: Sequence[int], act_ids: Sequence[int]):
+    """
+    The condition for the script lines of some scenes and acts, shared by the
+    impact figures and the delete so they cannot disagree.
+
+    :param scene_ids: Scenes whose lines match
+    :param act_ids: Acts whose lines match, scene or not
+    :returns: A SQL condition, or ``None`` if both are empty
+    """
     clauses = []
     if scene_ids:
         clauses.append(ScriptLine.scene_id.in_(list(scene_ids)))
@@ -183,7 +191,7 @@ def load_script_figures(
     """
     revisions = load_revisions(session, show)
     figures = ScriptFigures(revisions=revisions)
-    condition = _line_filter(scene_ids, act_ids)
+    condition = line_filter(scene_ids, act_ids)
     if not revisions or condition is None:
         return figures
     revision_ids = [r.id for r in revisions]
@@ -284,7 +292,10 @@ def load_interval_counts(session: Session, act_ids: Sequence[int]) -> Dict[int, 
 
 
 def build_stats_payload(
-    session: Session, show: Show, scenes: Sequence[Tuple[int, int]], act_ids: List[int]
+    session: Session,
+    show: Show,
+    scenes: Sequence[Tuple[int, Optional[int]]],
+    act_ids: List[int],
 ) -> Dict[str, Any]:
     """
     Build the ``GET /api/v1/show/order/stats`` payload.

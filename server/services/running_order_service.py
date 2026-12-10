@@ -46,7 +46,6 @@ from utils.show.running_order import (
     order_token,
     plan_scene_act_change,
     rebuild_snapshot,
-    remove_items,
     to_ordered,
     validate_change,
     walk_order,
@@ -286,8 +285,7 @@ DraftCheck = Callable[[Session, Show], Optional[Dict[str, Any]]]
 
 #: Checks that can refuse an order change because the script is being edited. Each
 #: returns ``None`` to allow the change, or details (possibly empty) of the blocking
-#: draft. PR 3 of the Acts & Scenes redesign (delete impact and draft status) registers
-#: the script draft check here; until then nothing blocks.
+#: draft. :mod:`services.script_draft_status` registers the script draft check.
 DRAFT_CHECKS: List[DraftCheck] = []
 
 
@@ -619,42 +617,6 @@ def add_scene_to_order(
         )
     ordered = insert_scene(ordered, scene.act_id, scene.id, index, after_id)
     return commit_order(session, show, snapshot, ordered)
-
-
-def remove_from_order(
-    session: Session,
-    show: Show,
-    act_ids: Iterable[int] = (),
-    scene_ids: Iterable[int] = (),
-) -> List[Dict[str, Any]]:
-    """
-    Rewrite the order without some acts (and their scenes) and scenes.
-
-    Call it before deleting the rows, in the same transaction: the order is joined up
-    around the removed items, and the next act or scene becomes first if a first one
-    is removed. The change is judged by the script rules and the draft hook.
-
-    :param session: Database session
-    :param show: The show
-    :param act_ids: Acts about to be deleted
-    :param scene_ids: Scenes about to be deleted
-    :returns: The crew assignments removed
-    :raises ChangeRefused: if the rules refuse the change
-    :raises DraftBlocked: if the script has an active draft
-    """
-    act_ids, scene_ids = list(act_ids), list(scene_ids)
-    snapshot = load_snapshot(session, show)
-    ordered = remove_items(
-        to_ordered(walk_order(snapshot)), act_ids=act_ids, scene_ids=scene_ids
-    )
-    return apply_validated_change(
-        session,
-        show,
-        snapshot,
-        ordered,
-        removed_acts=act_ids,
-        removed_scenes=scene_ids,
-    )
 
 
 def change_scene_act(

@@ -1,5 +1,5 @@
 """
-Deleting an act or a scene, and what that takes with it (hand-off 2.7).
+Deleting an act or a scene, and what that takes with it.
 
 One :class:`DeletePlan` serves both the impact endpoints (what the delete dialog
 lists) and the delete itself, so the figures shown, the ``fingerprint`` the client
@@ -9,7 +9,7 @@ Deleting a scene deletes its script lines from every revision, with their line p
 cuts and cue placements (cues left with no placement are deleted too), its
 allocations and crew assignments; the running order joins up (promoting the next
 first scene) and crew assignments on other scenes that the delete strands are removed
-(the 2B rule in :func:`utils.show.block_computation.find_affected_crew_assignments`).
+(the rule in :func:`utils.show.block_computation.find_affected_crew_assignments`).
 Deleting an act does the same for each of its scenes and for lines filed under the
 act, deletes its past interval records, and promotes the next first act.
 """
@@ -35,6 +35,7 @@ from models.session import Interval
 from models.show import Act, Scene, Show
 from models.stage import CrewAssignment
 from services.order_counts_service import (
+    line_filter,
     load_allocation_counts,
     load_interval_counts,
     load_script_figures,
@@ -205,6 +206,22 @@ def fingerprint(impact: Dict[str, Any]) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
 
 
+class BrokenLineList(Exception):
+    """A revision's line list is inconsistent around lines that are to be deleted.
+
+    :ivar links: ``(revision_id, line_id)`` of surviving lines that would still point
+        at a deleted line
+    """
+
+    def __init__(self, links: List[Tuple[int, int]]):
+        self.links = sorted(links)
+        self.revision_ids = sorted({revision_id for revision_id, _line in links})
+        super().__init__(
+            "Lines still linked to deleted lines (revision, line): "
+            + ", ".join(str(link) for link in self.links)
+        )
+
+
 @dataclass
 class DeletedLines:
     """What :func:`delete_script_lines` removed.
@@ -229,6 +246,99 @@ def _walk_out(gone: Dict[int, Tuple[Optional[int], Optional[int]]], start, index
     return None if current in gone else current
 
 
+def _relink_around_deleted_lines(
+    session: Session, lines: Dict[int, Optional[int]], result: DeletedLines
+) -> None:
+    """
+    In every revision, link the surviving neighbours of each run of deleted lines to
+    each other, and record the revisions and pages that change.
+
+    :param session: Database session
+    :param lines: ``{line id: page}`` of the lines to be deleted
+    :param result: Filled in with the affected revisions and pages
+    :raises BrokenLineList: if a surviving line would still point at a deleted one
+    """
+    line_ids = list(lines)
+    by_revision: Dict[int, Dict[int, Tuple[Optional[int], Optional[int]]]] = {}
+    for revision_id, line_id, previous, following in session.execute(
+        select(
+            ScriptLineRevisionAssociation.revision_id,
+            ScriptLineRevisionAssociation.line_id,
+            ScriptLineRevisionAssociation.previous_line_id,
+            ScriptLineRevisionAssociation.next_line_id,
+        ).where(ScriptLineRevisionAssociation.line_id.in_(line_ids))
+    ):
+        by_revision.setdefault(revision_id, {})[line_id] = (previous, following)
+
+    #: Surviving lines that now follow a deleted run, per revision
+    followers: Dict[int, Set[int]] = {}
+    for revision_id, gone in by_revision.items():
+        result.revision_ids.add(revision_id)
+        result.pages[revision_id] = {
+            lines[line_id] for line_id in gone if lines[line_id] is not None
+        }
+        for previous, following in gone.values():
+            if previous is not None and previous not in gone:
+                # ``previous`` survives: it now points past the run.
+                _set_link(
+                    session,
+                    revision_id,
+                    previous,
+                    next_line_id=_walk_out(gone, following, 1),
+                )
+            if following is not None and following not in gone:
+                # ``following`` survives: it now points back past the run.
+                _set_link(
+                    session,
+                    revision_id,
+                    following,
+                    previous_line_id=_walk_out(gone, previous, 0),
+                )
+                followers.setdefault(revision_id, set()).add(following)
+
+    # A link with no matching link back is not repaired above, and would only fail
+    # as a foreign key error when the line goes.
+    broken = session.execute(
+        select(
+            ScriptLineRevisionAssociation.revision_id,
+            ScriptLineRevisionAssociation.line_id,
+        ).where(
+            ScriptLineRevisionAssociation.line_id.not_in(line_ids),
+            or_(
+                ScriptLineRevisionAssociation.next_line_id.in_(line_ids),
+                ScriptLineRevisionAssociation.previous_line_id.in_(line_ids),
+            ),
+        )
+    ).all()
+    if broken:
+        raise BrokenLineList([tuple(row) for row in broken])
+
+    follower_ids = set().union(*followers.values())
+    if follower_ids:
+        pages = dict(
+            session.execute(
+                select(ScriptLine.id, ScriptLine.page).where(
+                    ScriptLine.id.in_(follower_ids)
+                )
+            ).all()
+        )
+        for revision_id, ids in followers.items():
+            result.pages[revision_id].update(
+                pages[i] for i in ids if pages[i] is not None
+            )
+
+
+def _set_link(session: Session, revision_id: int, line_id: int, **values) -> None:
+    session.execute(
+        update(ScriptLineRevisionAssociation)
+        .where(
+            ScriptLineRevisionAssociation.revision_id == revision_id,
+            ScriptLineRevisionAssociation.line_id == line_id,
+        )
+        .values(**values)
+    )
+
+
 def delete_script_lines(
     session: Session, scene_ids: List[int], act_ids: List[int]
 ) -> DeletedLines:
@@ -249,69 +359,22 @@ def delete_script_lines(
     :param scene_ids: Scenes whose lines go
     :param act_ids: Acts whose lines go, scene or not
     :returns: What was removed
+    :raises BrokenLineList: if a surviving line would still point at a deleted one
     """
     result = DeletedLines()
-    conditions = []
-    if scene_ids:
-        conditions.append(ScriptLine.scene_id.in_(scene_ids))
-    if act_ids:
-        conditions.append(ScriptLine.act_id.in_(act_ids))
-    if not conditions:
+    condition = line_filter(scene_ids, act_ids)
+    if condition is None:
         return result
 
     lines = dict(
-        session.execute(
-            select(ScriptLine.id, ScriptLine.page).where(or_(*conditions))
-        ).all()
+        session.execute(select(ScriptLine.id, ScriptLine.page).where(condition)).all()
     )
     if not lines:
         return result
     line_ids = list(lines)
 
     # 1. Join each revision's line list up around the lines that go.
-    by_revision: Dict[int, Dict[int, Tuple[Optional[int], Optional[int]]]] = {}
-    for revision_id, line_id, previous, following in session.execute(
-        select(
-            ScriptLineRevisionAssociation.revision_id,
-            ScriptLineRevisionAssociation.line_id,
-            ScriptLineRevisionAssociation.previous_line_id,
-            ScriptLineRevisionAssociation.next_line_id,
-        ).where(ScriptLineRevisionAssociation.line_id.in_(line_ids))
-    ):
-        by_revision.setdefault(revision_id, {})[line_id] = (previous, following)
-
-    for revision_id, gone in by_revision.items():
-        result.revision_ids.add(revision_id)
-        pages = result.pages.setdefault(revision_id, set())
-        pages.update(lines[line_id] for line_id in gone if lines[line_id] is not None)
-        for previous, following in gone.values():
-            if previous is not None and previous not in gone:
-                # ``previous`` survives: it now points past the run.
-                new_next = _walk_out(gone, following, 1)
-                session.execute(
-                    update(ScriptLineRevisionAssociation)
-                    .where(
-                        ScriptLineRevisionAssociation.revision_id == revision_id,
-                        ScriptLineRevisionAssociation.line_id == previous,
-                    )
-                    .values(next_line_id=new_next)
-                )
-            if following is not None and following not in gone:
-                # ``following`` survives: it now points back past the run.
-                new_previous = _walk_out(gone, previous, 0)
-                session.execute(
-                    update(ScriptLineRevisionAssociation)
-                    .where(
-                        ScriptLineRevisionAssociation.revision_id == revision_id,
-                        ScriptLineRevisionAssociation.line_id == following,
-                    )
-                    .values(previous_line_id=new_previous)
-                )
-                following_page = session.scalar(
-                    select(ScriptLine.page).where(ScriptLine.id == following)
-                )
-                if following_page is not None:
-                    pages.add(following_page)
+    _relink_around_deleted_lines(session, lines, result)
 
     # 2. Cue placements, then any cue or cue group left with none (same helpers as
     # the script PATCH path).
@@ -347,16 +410,12 @@ def delete_script_lines(
     return result
 
 
-def delete_interval_records(session: Session, act_ids: List[int]) -> int:
+def delete_interval_records(session: Session, act_ids: List[int]) -> None:
     """
     Delete the past interval records of some acts.
 
     :param session: Database session
     :param act_ids: The acts
-    :returns: How many were deleted
     """
-    if not act_ids:
-        return 0
-    count = load_interval_counts(session, act_ids)
-    session.execute(delete(Interval).where(Interval.act_id.in_(act_ids)))
-    return sum(count.values())
+    if act_ids:
+        session.execute(delete(Interval).where(Interval.act_id.in_(act_ids)))

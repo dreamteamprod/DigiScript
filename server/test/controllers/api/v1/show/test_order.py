@@ -997,7 +997,7 @@ class DeleteOrderTestCase(DeleteApiMixin, DigiScriptTestCase):
 
 
 class TestOrderStats(DeleteOrderTestCase):
-    """``GET /api/v1/show/order/stats`` (hand-off 2.3)."""
+    """``GET /api/v1/show/order/stats``."""
 
     def stats(self):
         code, body = self.api("GET", "/api/v1/show/order/stats")
@@ -1122,7 +1122,7 @@ class TestOrderStats(DeleteOrderTestCase):
 
 
 class TestScriptDraftBlocksChanges(DeleteOrderTestCase):
-    """Hand-off 2.9 / check 14: the real draft check, on any revision."""
+    """The script draft check, on any revision, blocks order changes and deletes."""
 
     def setUp(self):
         super().setUp()
@@ -1287,8 +1287,8 @@ class TestDeletePermissionsAndLock(DeleteOrderTestCase):
 
 
 class TestDeleteStrandsCrew(DeleteOrderTestCase):
-    """Check 15 (api): the impact names the crew assignments a delete strands on other
-    scenes, and the delete removes exactly those."""
+    """The impact names the crew assignments a delete strands on other scenes, and
+    the delete removes exactly those."""
 
     def setUp(self):
         super().setUp()
@@ -1333,8 +1333,8 @@ class TestDeleteStrandsCrew(DeleteOrderTestCase):
         self.assertFalse(remaining & {r["id"] for r in stranded})
 
     def test_deleting_a_scene_an_item_is_allocated_to_unsets_the_whole_item(self):
-        """The decided rule: a deleted scene counts as moved, so an item allocated to
-        it loses every crew assignment; an item the delete does not touch keeps its."""
+        """The deleted scene leaves the item's block (``block_changed``), so the item
+        loses every crew assignment; an item the delete does not touch keeps its."""
         with self._app.get_db().sessionmaker() as session:
             _, lamp_id = create_prop(session, self.show_id, name="Lamp")
             crew_id = create_crew(session, self.show_id, "Sam", "Jones")
@@ -1362,6 +1362,10 @@ class TestDeleteStrandsCrew(DeleteOrderTestCase):
         on_surviving = {i for i, scene in table.items() if scene != self.sb}
         self.assertEqual(
             on_surviving, {r["id"] for r in impact["stranded_crew_assignments"]}
+        )
+        self.assertEqual(
+            {"block_changed"},
+            {r["reason"] for r in impact["stranded_crew_assignments"]},
         )
         body = self.delete("scene", self.sb, impact["fingerprint"])
         self.assertEqual(
