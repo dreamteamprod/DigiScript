@@ -6,9 +6,11 @@ from sqlalchemy import select
 from models.script import ScriptLine
 from models.session import Interval
 from models.show import Act, Scene, Show, ShowScriptType
+from models.stage import CrewAssignment, PropsAllocation
 from test.conftest import DigiScriptTestCase
 from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from test.helpers.stage_fixtures import create_crew, create_prop
 from utils.show.running_order import PositionError
 
 
@@ -514,6 +516,28 @@ class TestActDelete(ActDeleteTestCase):
         self.assertEqual({kept[0]}, {p[1] for p in placements})
         self.assertEqual(1, len(cues))
         self.assertEqual(1, self.count_rows(Interval))
+
+    def test_crew_assignments_in_other_acts_are_kept(self):
+        with self._app.get_db().sessionmaker() as session:
+            _, prop_id = create_prop(session, self.show_id, name="Lamp")
+            crew_id = create_crew(session, self.show_id, "Sam", "Jones")
+            session.add(PropsAllocation(props_id=prop_id, scene_id=self.s4))
+            for kind in ("set", "strike"):
+                session.add(
+                    CrewAssignment(
+                        crew_id=crew_id,
+                        scene_id=self.s4,
+                        assignment_type=kind,
+                        prop_id=prop_id,
+                    )
+                )
+            session.commit()
+
+        impact = self.impact("act", self.a1)
+        self.assertEqual([], impact["stranded_crew_assignments"])
+        body = self.delete("act", self.a1, impact["fingerprint"])
+        self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual(2, self.count_rows(CrewAssignment))
 
     def test_deleting_the_first_act_with_lines_promotes_the_next(self):
         self.delete("act", self.a1)
