@@ -44,11 +44,13 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import (
     Any,
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     Literal,
     Mapping,
@@ -1237,6 +1239,16 @@ def _sort_by_script(
     return out
 
 
+def _requirements(
+    context: ScriptContext, scene_ids: Iterable[int]
+) -> Iterator[Requirement]:
+    """Yield what the script requires of each pair of the scenes."""
+    for a, b in combinations(sorted(scene_ids), 2):
+        requirement = context.requirement(a, b)
+        if requirement is not None:
+            yield requirement
+
+
 def _scene_order_for_act(
     snapshot: ChainSnapshot,
     context: ScriptContext,
@@ -1244,20 +1256,18 @@ def _scene_order_for_act(
     walked: List[int],
 ) -> List[int]:
     """
-    Order one act's scenes: the walk, then the rest (see :func:`_complete`), then the
-    scenes in the script sorted into their required order.
+    Order one act's scenes.
+
+    The walked scenes come first, then the act's other scenes (see :func:`_complete`).
+    The scenes that are in the script are then sorted into their required order, and
+    each other scene stays after whatever preceded it (see :func:`_sort_by_script`).
     """
     own = [s for s, link in snapshot.scenes.items() if link.act_id == act_id]
     previous = {s: snapshot.scenes[s].previous_scene_id for s in own}
     base = _complete(walked, own, previous)
-    scripted = sorted(s for s in own if s in context.scenes_in_script)
-    edges: Set[Tuple[int, int]] = set()
-    for i, a in enumerate(scripted):
-        for b in scripted[i + 1 :]:
-            req = context.requirement(a, b)
-            if req:
-                edges.add((req.earlier, req.later))
-    return _sort_by_script(base, set(scripted), edges)
+    scripted = {s for s in own if s in context.scenes_in_script}
+    edges = {(r.earlier, r.later) for r in _requirements(context, scripted)}
+    return _sort_by_script(base, scripted, edges)
 
 
 def _act_edges(
@@ -1269,13 +1279,11 @@ def _act_edges(
         for s in context.scenes_in_script
         if s in snapshot.scenes and snapshot.scenes[s].act_id in snapshot.acts
     }
-    scripted = sorted(scene_act)
-    edges: Set[Tuple[int, int]] = set()
-    for i, a in enumerate(scripted):
-        for b in scripted[i + 1 :]:
-            req = context.requirement(a, b)
-            if req is not None and scene_act[req.earlier] != scene_act[req.later]:
-                edges.add((scene_act[req.earlier], scene_act[req.later]))
+    edges = {
+        (scene_act[r.earlier], scene_act[r.later])
+        for r in _requirements(context, scene_act)
+        if scene_act[r.earlier] != scene_act[r.later]
+    }
     return set(scene_act.values()), edges
 
 
@@ -1285,7 +1293,7 @@ def _moved_items(walked: List[int], final: List[int]) -> Set[int]:
 
     Like :func:`moved_scenes`: an item keeps its place if it belongs to every longest
     subsequence of walked items still in their walked order; jumping one item over
-    others moves only that item.
+    two or more others moves only that item (swapping two neighbours moves both).
     """
     rank = {item: i for i, item in enumerate(walked)}
     kept = [item for item in final if item in rank]
@@ -1417,25 +1425,22 @@ def _describe_all(
     return [describe_conflict(d, context, scene_acts) for d in disagreements]
 
 
-@dataclass(frozen=True)
 class NoCleanOrder:
     """
     No complete order avoids every disagreement with the script.
 
-    :param conflicts: the pairs the best attempt still lists the wrong way round
-    :param context: the script knowledge, to describe them
-    :param attempt: the best attempt, which places every conflicting scene
+    :param conflicts: the pairs the best attempt still lists the wrong way round,
+        described by :func:`describe_conflict`
     """
 
-    conflicts: Tuple[Disagreement, ...]
-    context: ScriptContext
-    attempt: Tuple[OrderedAct, ...]
+    def __init__(self, conflicts: List[Dict[str, Any]]):
+        self.conflicts = conflicts
 
     def to_payload(self) -> Dict[str, Any]:
         return {
             "suggestion": None,
             "reason": REASON_NO_CLEAN_ORDER,
-            "conflicts": _describe_all(self.conflicts, self.context, self.attempt),
+            "conflicts": self.conflicts,
         }
 
 
@@ -1458,7 +1463,7 @@ def suggest_clean_order(
     bad = context.disagreements(flatten(ordered))
     if not bad:
         return suggestion
-    return NoCleanOrder(tuple(bad), context, tuple(ordered))
+    return NoCleanOrder(_describe_all(bad, context, ordered))
 
 
 class NoCleanPosition(Exception):

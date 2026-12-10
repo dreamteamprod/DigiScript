@@ -464,6 +464,13 @@ class TestSuggestOrder(unittest.TestCase):
             [(a.id, a.status, a.page) for a in result.acts],
         )
 
+    def test_an_acts_page_is_where_the_script_first_reaches_it(self):
+        snap = linked([(1, [S1, S2]), (2, [S3])])
+        result = suggest_order(snap, script((1, [S1, S2, S3]), current=1))
+        first, second = result.acts
+        self.assertEqual([1, 2], [s.page for s in first.scenes])
+        self.assertEqual((1, 3), (first.page, second.page))
+
     def test_suggestion_has_no_disagreements(self):
         snap = linked([(1, [S3, S2]), (2, [S1, X])])
         ctx = script((1, [S1, S2, S3]), current=1)
