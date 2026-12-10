@@ -3,16 +3,21 @@
 import contextlib
 from unittest import mock
 
+import pycrdt
 import tornado.escape
+from sqlalchemy import event
 
 from controllers.api.v1.show.order import violations_response
-from models.session import ShowSession
+from models.script_draft import ScriptDraft
+from models.session import Session, ShowSession
 from models.show import Act, Scene, Show
 from models.stage import CrewAssignment, PropsAllocation
 from models.user import User
 from services import running_order_service
 from test.conftest import DigiScriptTestCase
+from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from test.helpers.script_fixtures import create_show_script_revision
 from test.helpers.stage_fixtures import create_crew, create_prop
 
 
@@ -1049,3 +1054,389 @@ class TestAddToOrderEndpoint(OrderTestCase):
             actions,
         )
         self.assertNotIn("GET_CREW_ASSIGNMENTS", actions)
+
+
+class DeleteOrderTestCase(DeleteApiMixin, DigiScriptTestCase):
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+
+
+class TestOrderStats(DeleteOrderTestCase):
+    """``GET /api/v1/show/order/stats``."""
+
+    def stats(self):
+        code, body = self.api("GET", "/api/v1/show/order/stats")
+        self.assertEqual(200, code, body)
+        return body
+
+    def scene_stats(self, body, scene_id):
+        return next(s for s in body["scenes"] if s["id"] == scene_id)
+
+    def test_empty_show(self):
+        body = self.stats()
+        self.assertEqual(self.revision_id, body["current_revision_id"])
+        self.assertEqual(
+            [
+                {
+                    "id": self.revision_id,
+                    "revision": 1,
+                    "description": "Initial",
+                    "current": True,
+                }
+            ],
+            body["revisions"],
+        )
+        self.assertEqual([], body["scenes"])
+        self.assertEqual([], body["acts"])
+
+    def test_counts_per_scene_and_revision(self):
+        act = self.add_act("Act 1")
+        s1 = self.add_scene(act, "S1")
+        s2 = self.add_scene(act, "S2")
+        unscripted = self.add_scene(act, "S3")
+        self.post_page(act, s1, 1, 2)
+        self.post_page(act, s1, 2, 1)
+        self.post_page(act, s2, 3, 2)
+        cue_type = self.add_cue_type()
+        self.add_cue(self.line_ids(s1)[0], cue_type)
+        self.cut_lines(self.line_ids(s2))  # cut lines still count
+        rev1 = self.revision_id
+        rev2 = self.new_revision()
+        self.delete_page_lines(3)  # S2 leaves the current revision
+        self.allocate(s1, mics=2, props=1, crew=1)
+        self.add_interval_records(act, 3)
+
+        body = self.stats()
+        self.assertEqual(rev2, body["current_revision_id"])
+        self.assertEqual([rev2, rev1], [r["id"] for r in body["revisions"]])
+        self.assertEqual(
+            [
+                {
+                    "revision_id": rev2,
+                    "revision": 2,
+                    "current": True,
+                    "lines": 3,
+                    "first_page": 1,
+                    "last_page": 2,
+                    "cues": 1,
+                },
+                {
+                    "revision_id": rev1,
+                    "revision": 1,
+                    "current": False,
+                    "lines": 3,
+                    "first_page": 1,
+                    "last_page": 2,
+                    "cues": 1,
+                },
+            ],
+            self.scene_stats(body, s1)["revisions"],
+        )
+        self.assertEqual(
+            {"mics": 2, "props": 1, "scenery": 0, "crew": 1},
+            self.scene_stats(body, s1)["allocations"],
+        )
+        # "No lines in this revision": only another revision has lines.
+        self.assertEqual(
+            [(rev1, False, 2)],
+            [
+                (r["revision_id"], r["current"], r["lines"])
+                for r in self.scene_stats(body, s2)["revisions"]
+            ],
+        )
+        # "No script lines yet".
+        self.assertEqual([], self.scene_stats(body, unscripted)["revisions"])
+        self.assertEqual(act, self.scene_stats(body, unscripted)["act_id"])
+        self.assertEqual([{"id": act, "interval_records": 3}], body["acts"])
+
+    def test_query_count_does_not_grow_with_the_show(self):
+        def build(acts, scenes_per_act, pages_per_scene):
+            for a in range(acts):
+                act = self.add_act(f"Act {a}")
+                for _ in range(scenes_per_act):
+                    scene = self.add_scene(act)
+                    for _ in range(pages_per_scene):
+                        build.page += 1
+                        self.post_page(act, scene, build.page, 3)
+
+        build.page = 0
+        build(1, 2, 1)
+        small = self.count_queries(self.stats)
+        build(2, 3, 2)
+        self.assertEqual(small, self.count_queries(self.stats))
+        self.assertLessEqual(small, 15)
+
+    def count_queries(self, call):
+        statements = []
+
+        def listener(*_args, **_kwargs):
+            statements.append(1)
+
+        engine = self._app.get_db().engine
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            call()
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        return len(statements)
+
+    def test_readable_during_a_live_session_and_without_write_rights(self):
+        self.start_live_session()
+        code, _ = self.api("GET", "/api/v1/show/order/stats")
+        self.assertEqual(200, code)
+
+
+class TestScriptDraftBlocksChanges(DeleteOrderTestCase):
+    """The script draft check, on any revision, blocks order changes and deletes."""
+
+    def setUp(self):
+        super().setUp()
+        self.a1 = self.add_act("A1")
+        self.a2 = self.add_act("A2")
+        self.s1 = self.add_scene(self.a1, "S1")
+        self.s2 = self.add_scene(self.a1, "S2")
+        self.loose = self.add_loose_act("Loose")
+
+    def add_draft(self, revision_id):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=revision_id, data_path="/nowhere"))
+            session.commit()
+
+    def add_editor(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(Session(internal_id="editor-1", is_editor=True))
+            session.commit()
+
+    def blocked_requests(self):
+        token = self.get_order()["token"]
+        return {
+            "PUT order": (
+                "PUT",
+                "/api/v1/show/order",
+                {
+                    "token": token,
+                    "acts": [
+                        {"id": self.a2, "scenes": []},
+                        {"id": self.a1, "scenes": [self.s1, self.s2]},
+                    ],
+                },
+            ),
+            "Add to Order": (
+                "POST",
+                "/api/v1/show/order/add",
+                {"token": token, "act_id": self.loose},
+            ),
+            "scene act change": (
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": self.s2, "act_id": self.a2, "name": "S2"},
+            ),
+            "first scene": (
+                "POST",
+                "/api/v1/show/act/first_scene",
+                {"act_id": self.a1, "scene_id": self.s2},
+            ),
+            "DELETE scene": ("DELETE", f"/api/v1/show/scene?id={self.s1}", None),
+            "DELETE act": ("DELETE", f"/api/v1/show/act?id={self.a1}", None),
+        }
+
+    def assert_blocked(self, details):
+        before = self.db_chains()
+        for name, (method, path, body) in self.blocked_requests().items():
+            with self.subTest(name):
+                code, response = self.api(method, path, body)
+                self.assertEqual(409, code, response)
+                self.assertEqual("draft", response["reason"])
+                self.assertEqual(details, response["details"])
+        self.assertEqual(before, self.db_chains())
+
+    def test_unsaved_draft_on_an_older_revision_blocks_moves_and_deletes(self):
+        old_revision = self.revision_id
+        self.new_revision()
+        self.add_draft(old_revision)
+        self.assert_blocked({"state": "draft", "revision_ids": [old_revision]})
+        impact = self.impact("scene", self.s1)
+        self.assertEqual("draft", impact["draft"]["state"])
+
+    def test_editor_open_without_changes_blocks(self):
+        self.add_editor()
+        self.assert_blocked({"state": "editing", "revision_ids": [self.revision_id]})
+
+    def test_cut_mode_blocks(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(Session(internal_id="cutter", is_cutting=True))
+            session.commit()
+        self.assert_blocked({"state": "editing", "revision_ids": [self.revision_id]})
+
+    def test_unsaved_changes_held_only_in_an_open_room_block(self):
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        room.doc.get("meta", type=pycrdt.Map)["edited"] = "yes"
+        self.assert_blocked({"state": "draft", "revision_ids": [self.revision_id]})
+
+    def test_another_shows_draft_does_not_block(self):
+        with self._app.get_db().sessionmaker() as session:
+            _show, _script, other = create_show_script_revision(session)
+            session.add(ScriptDraft(revision_id=other.id, data_path="/x"))
+            session.commit()
+        self.delete("scene", self.s1)
+
+    def test_adds_renames_and_interval_changes_stay_allowed(self):
+        self.add_draft(self.revision_id)
+        self.add_editor()
+        self.add_act("Added")
+        self.add_scene(self.a1, "Added")
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/act",
+            {"id": self.a1, "name": "Renamed", "interval_after": True},
+        )
+        self.assertEqual(200, code, body)
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": self.s1, "act_id": self.a1, "name": "Renamed"},
+        )
+        self.assertEqual(200, code, body)
+
+    def test_draft_is_reported_before_a_stale_fingerprint(self):
+        self.add_draft(self.revision_id)
+        body = self.delete("scene", self.s1, fingerprint="stale", expected=409)
+        self.assertEqual("draft", body["reason"])
+
+    def test_nothing_blocks_once_the_draft_is_gone(self):
+        self.add_draft(self.revision_id)
+        with self._app.get_db().sessionmaker() as session:
+            session.query(ScriptDraft).delete()
+            session.commit()
+        self.delete("scene", self.s1)
+
+
+class TestDeletePermissionsAndLock(DeleteOrderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.act = self.add_act("Act 1")
+        self.scene = self.add_scene(self.act, "Scene 1")
+        with self._app.get_db().sessionmaker() as session:
+            user = User(username="regular", is_admin=False, password="test")
+            session.add(user)
+            session.flush()
+            user_id = user.id
+            session.commit()
+        self.user_token = self._app.jwt_service.create_access_token(
+            {"user_id": user_id}
+        )
+
+    def test_delete_with_fingerprint_needs_write_rights(self):
+        for kind, item in (("scene", self.scene), ("act", self.act)):
+            with self.subTest(kind):
+                fingerprint = self.impact(kind, item)["fingerprint"]
+                code, _ = self.api(
+                    "DELETE",
+                    f"/api/v1/show/{kind}?id={item}&fingerprint={fingerprint}",
+                    token=self.user_token,
+                )
+                self.assertEqual(403, code)
+        self.assertEqual([(self.act, [self.scene])], self.order_of())
+
+    def test_live_session_refuses_delete_but_not_impact(self):
+        self.start_live_session()
+        for kind, item in (("scene", self.scene), ("act", self.act)):
+            with self.subTest(kind):
+                self.impact(kind, item)
+                fingerprint = self.impact(kind, item)["fingerprint"]
+                self.delete(kind, item, fingerprint, expected=409)
+        self.assertEqual([(self.act, [self.scene])], self.order_of())
+
+
+class TestDeleteStrandsCrew(DeleteOrderTestCase):
+    """The impact names the crew assignments a delete strands on other scenes, and
+    the delete removes exactly those."""
+
+    def setUp(self):
+        super().setUp()
+        self.act = self.add_act("Act 1")
+        self.sa, self.sb, self.sep, self.sc = [
+            self.add_scene(self.act, name) for name in ("A", "B", "Separator", "C")
+        ]
+        with self._app.get_db().sessionmaker() as session:
+            _, prop_id = create_prop(session, self.show_id, name="Kitchen table")
+            crew_id = create_crew(session, self.show_id, "Pat", "Smith")
+            for scene_id in (self.sa, self.sb, self.sc):
+                session.add(PropsAllocation(props_id=prop_id, scene_id=scene_id))
+            for scene_id, kind in (
+                (self.sa, "set"),
+                (self.sb, "strike"),
+                (self.sc, "set"),
+                (self.sc, "strike"),
+            ):
+                session.add(
+                    CrewAssignment(
+                        crew_id=crew_id,
+                        scene_id=scene_id,
+                        assignment_type=kind,
+                        prop_id=prop_id,
+                    )
+                )
+            session.commit()
+
+    def test_impact_lists_and_delete_removes_the_same_assignments(self):
+        impact = self.impact("scene", self.sep)
+        stranded = impact["stranded_crew_assignments"]
+        self.assertTrue(stranded)
+        body = self.delete("scene", self.sep, impact["fingerprint"])
+        self.assertEqual(
+            sorted(stranded, key=lambda r: r["id"]),
+            sorted(body["removed_crew_assignments"], key=lambda r: r["id"]),
+        )
+        self.assertEqual({"Kitchen table"}, {r["item_name"] for r in stranded})
+        self.assertEqual({"Pat Smith"}, {r["crew_name"] for r in stranded})
+        with self._app.get_db().sessionmaker() as session:
+            remaining = {a.id for a in session.query(CrewAssignment).all()}
+        self.assertFalse(remaining & {r["id"] for r in stranded})
+
+    def test_deleting_a_scene_an_item_is_allocated_to_unsets_the_whole_item(self):
+        """The deleted scene leaves the item's block (``block_changed``), so the item
+        loses every crew assignment; an item the delete does not touch keeps its."""
+        with self._app.get_db().sessionmaker() as session:
+            _, lamp_id = create_prop(session, self.show_id, name="Lamp")
+            crew_id = create_crew(session, self.show_id, "Sam", "Jones")
+            session.add(PropsAllocation(props_id=lamp_id, scene_id=self.sc))
+            lamp_assignments = []
+            for kind in ("set", "strike"):
+                assignment = CrewAssignment(
+                    crew_id=crew_id,
+                    scene_id=self.sc,
+                    assignment_type=kind,
+                    prop_id=lamp_id,
+                )
+                session.add(assignment)
+                session.flush()
+                lamp_assignments.append(assignment.id)
+            table = {
+                a.id: a.scene_id
+                for a in session.query(CrewAssignment).filter(
+                    CrewAssignment.prop_id != lamp_id
+                )
+            }
+            session.commit()
+
+        impact = self.impact("scene", self.sb)
+        on_surviving = {i for i, scene in table.items() if scene != self.sb}
+        self.assertEqual(
+            on_surviving, {r["id"] for r in impact["stranded_crew_assignments"]}
+        )
+        self.assertEqual(
+            {"block_changed"},
+            {r["reason"] for r in impact["stranded_crew_assignments"]},
+        )
+        body = self.delete("scene", self.sb, impact["fingerprint"])
+        self.assertEqual(
+            on_surviving, {r["id"] for r in body["removed_crew_assignments"]}
+        )
+        with self._app.get_db().sessionmaker() as session:
+            remaining = {a.id for a in session.query(CrewAssignment).all()}
+        self.assertEqual(set(lamp_assignments), remaining)

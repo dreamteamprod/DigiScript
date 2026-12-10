@@ -22,7 +22,12 @@ from models.script import (
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import ScriptLineSchema
-from utils.script.line_helpers import create_new_line, validate_line
+from utils.script.line_helpers import (
+    create_new_line,
+    find_page_insertion_point,
+    link_as_first_line,
+    validate_line,
+)
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import (
@@ -75,11 +80,11 @@ class ScriptController(BaseAPIController):
 
                 first_line = None
                 for line in revision_lines:
-                    if (
-                        page == 1
-                        and line.previous_line is None
-                        or line.previous_line.page == page - 1
-                    ):
+                    # The page's first line follows nothing or a line on an earlier
+                    # page: not necessarily page - 1, since deleting a scene can
+                    # leave pages with no lines (and the script may then start
+                    # after page 1).
+                    if line.previous_line is None or line.previous_line.page < page:
                         if first_line:
                             self.set_status(400)
                             self.finish(
@@ -146,8 +151,43 @@ class ScriptController(BaseAPIController):
 
                 lines = escape.json_decode(self.request.body)
 
+                before: Optional[ScriptLineRevisionAssociation] = None
+                after: Optional[ScriptLineRevisionAssociation] = None
+                if lines:
+                    # Found before any new line exists, as new associations are
+                    # unlinked until the loop below has chained them together.
+                    try:
+                        before, after = find_page_insertion_point(
+                            session, revision.id, page
+                        )
+                    except ValueError as exc:
+                        get_logger().error(f"POST script page: {exc}")
+                        session.rollback()
+                        self.set_status(409)
+                        await self.finish(
+                            {
+                                "message": "Script revision's line order is already "
+                                "inconsistent; cannot safely insert"
+                            }
+                        )
+                        return
+                    # A new page at the end of the script must follow straight on.
+                    if (
+                        after is None
+                        and page > 1
+                        and (before is None or before.line.page != page - 1)
+                    ):
+                        session.rollback()
+                        self.set_status(400)
+                        await self.finish(
+                            {"message": "Previous page does not contain any lines"}
+                        )
+                        return
+
+                new_lines: List[ScriptLine] = []
+                new_associations: List[ScriptLineRevisionAssociation] = []
                 previous_line: Optional[ScriptLineRevisionAssociation] = None
-                for index, line in enumerate(lines):
+                for line in lines:
                     # Validate each line before we do anything with it
                     valid_status, valid_reason = self._validate_line(show, line)
                     if not valid_status:
@@ -175,103 +215,6 @@ class ScriptController(BaseAPIController):
                     session.add(line_revision)
                     session.flush()
 
-                    if index == 0 and page > 1:
-                        # First line and not the first page, so need to get the last line of the
-                        # previous page and set its next line to this one
-                        prev_page_lines: List[ScriptLineRevisionAssociation] = (
-                            session.scalars(
-                                select(ScriptLineRevisionAssociation).where(
-                                    ScriptLineRevisionAssociation.revision_id
-                                    == revision.id,
-                                    ScriptLineRevisionAssociation.line.has(
-                                        page=page - 1
-                                    ),
-                                )
-                            ).all()
-                        )
-
-                        if not prev_page_lines:
-                            session.rollback()
-                            self.set_status(400)
-                            await self.finish(
-                                {"message": "Previous page does not contain any lines"}
-                            )
-                            return
-
-                        # Perform some iteration here to establish the first line of the script
-                        # of the previous page
-                        first_line = None
-                        for prev_line in prev_page_lines:
-                            if (
-                                prev_line.previous_line is None
-                                or prev_line.previous_line.page
-                                == prev_line.line.page - 1
-                            ):
-                                if first_line:
-                                    session.rollback()
-                                    self.set_status(400)
-                                    await self.finish(
-                                        {
-                                            "message": "Failed to establish page line order for "
-                                            "previous page"
-                                        }
-                                    )
-                                    return
-
-                                first_line = prev_line
-
-                        # Construct an ordered list of lines, because we need to get the last
-                        # line of a page, and right now there is no better way of doing it
-                        previous_lines = []
-                        prev_line = first_line
-                        while prev_line:
-                            if prev_line.line.page != page - 1:
-                                break
-
-                            previous_lines.append(prev_line)
-                            prev_line = session.get(
-                                ScriptLineRevisionAssociation,
-                                (revision.id, prev_line.next_line_id),
-                            )
-
-                        # previous_lines[-1].next_line_id may already point to
-                        # a real page after this one (e.g. POSTing a fresh page
-                        # back in after every one of its lines was deleted) —
-                        # preserve it on the new line, or the chain to
-                        # everything after this page is silently severed even
-                        # though those associations still exist in the table
-                        # (the same bug create_new_line had, fixed below).
-                        old_next_id = previous_lines[-1].next_line_id
-                        previous_lines[-1].next_line_id = line_obj.id
-                        line_revision.previous_line_id = previous_lines[-1].line_id
-                        line_revision.next_line_id = old_next_id
-                        if old_next_id is not None:
-                            next_association = session.get(
-                                ScriptLineRevisionAssociation,
-                                (revision.id, old_next_id),
-                            )
-                            if next_association is not None:
-                                next_association.previous_line_id = line_obj.id
-                            else:
-                                get_logger().error(
-                                    f"POST script page: previous line's "
-                                    f"next_line_id={old_next_id} has no "
-                                    f"ScriptLineRevisionAssociation for "
-                                    f"revision={revision.id} — the chain is "
-                                    f"already broken ahead of this insert"
-                                )
-                                session.rollback()
-                                self.set_status(409)
-                                await self.finish(
-                                    {
-                                        "message": "Script revision's line "
-                                        "order is already inconsistent ahead "
-                                        "of this page; cannot safely insert"
-                                    }
-                                )
-                                return
-                        session.flush()
-
                     # Set the next and previous line reference
                     if previous_line:
                         previous_line.next_line = line_obj
@@ -296,6 +239,18 @@ class ScriptController(BaseAPIController):
                     session.flush()
 
                     previous_line = line_revision
+                    new_lines.append(line_obj)
+                    new_associations.append(line_revision)
+
+                # Splice the chained new lines into the revision's list
+                if new_lines:
+                    if before is not None:
+                        before.next_line = new_lines[0]
+                        new_associations[0].previous_line = before.line
+                    if after is not None:
+                        after.previous_line = new_lines[-1]
+                        new_associations[-1].next_line = after.line
+                    session.flush()
 
                 # Update the revision edit time
                 revision.edited_at = datetime.now(UTC)
@@ -393,7 +348,20 @@ class ScriptController(BaseAPIController):
                             )
                             return
 
-                        if not first_line.previous_line:
+                        # Nothing before it is right only if this page starts the
+                        # script (earlier pages can be empty after a scene delete)
+                        starts_script = not first_line.previous_line
+                        if starts_script and session.scalar(
+                            select(ScriptLineRevisionAssociation.line_id)
+                            .where(
+                                ScriptLineRevisionAssociation.revision_id
+                                == revision.id,
+                                ScriptLineRevisionAssociation.line.has(
+                                    ScriptLine.page < page
+                                ),
+                            )
+                            .limit(1)
+                        ):
                             session.rollback()
                             self.set_status(400)
                             await self.finish(
@@ -404,12 +372,16 @@ class ScriptController(BaseAPIController):
                             )
                             return
 
-                        previous_line = session.get(
-                            ScriptLineRevisionAssociation,
-                            (revision.id, first_line.previous_line.id),
+                        previous_line = (
+                            None
+                            if starts_script
+                            else session.get(
+                                ScriptLineRevisionAssociation,
+                                (revision.id, first_line.previous_line.id),
+                            )
                         )
 
-                        if not previous_line:
+                        if not starts_script and not previous_line:
                             session.rollback()
                             self.set_status(400)
                             await self.finish(
@@ -456,6 +428,8 @@ class ScriptController(BaseAPIController):
                             self.set_status(409)
                             await self.finish({"message": str(exc)})
                             return
+                        if previous_line is None:
+                            link_as_first_line(session, line_association)
                         previous_line = line_association
                     elif index in status["inserted"]:
                         # Validate the line
@@ -476,23 +450,28 @@ class ScriptController(BaseAPIController):
                         line_association = ScriptLineRevisionAssociation(
                             revision_id=revision.id, line_id=line_object.id
                         )
-                        line_association.previous_line = previous_line.line
-                        session.add(line_association)
-                        session.flush()
+                        if previous_line is None:
+                            session.add(line_association)
+                            session.flush()
+                            link_as_first_line(session, line_association)
+                        else:
+                            line_association.previous_line = previous_line.line
+                            session.add(line_association)
+                            session.flush()
 
-                        if previous_line.next_line:
-                            next_association: ScriptLineRevisionAssociation = (
-                                session.get(
-                                    ScriptLineRevisionAssociation,
-                                    (revision.id, previous_line.next_line.id),
+                            if previous_line.next_line:
+                                next_association: ScriptLineRevisionAssociation = (
+                                    session.get(
+                                        ScriptLineRevisionAssociation,
+                                        (revision.id, previous_line.next_line.id),
+                                    )
                                 )
-                            )
-                            next_association.previous_line = line_object
-                            line_association.next_line = next_association.line
+                                next_association.previous_line = line_object
+                                line_association.next_line = next_association.line
 
-                        previous_line.next_line = line_object
+                            previous_line.next_line = line_object
 
-                        session.flush()
+                            session.flush()
 
                         previous_line = line_association
                     elif (

@@ -1,10 +1,23 @@
+import asyncio
+import gzip
+import json
 from unittest import mock
 
+import pycrdt
 import tornado.escape
+from tornado.ioloop import IOLoop
 
+from models.cue import Cue, CueGroup
+from models.mics import MicrophoneAllocation
+from models.script import CompiledScript, ScriptLine, ScriptLineRevisionAssociation
+from models.script_draft import ScriptDraft
 from models.show import Act, Scene, Show, ShowScriptType
+from models.stage import CrewAssignment, PropsAllocation, SceneryAllocation
 from test.conftest import DigiScriptTestCase
+from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from test.helpers.stage_fixtures import create_scenery
+from utils.script.line_to_ydoc import build_ydoc, fetch_script_line_data
 from utils.show.running_order import PositionError
 
 
@@ -411,6 +424,7 @@ class TestSceneOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
         requests = [
             ("POST", "/api/v1/show/scene", {"act_id": other_act, "name": "n"}),
             ("DELETE", f"/api/v1/show/scene?id={other_scene}", None),
+            ("GET", f"/api/v1/show/scene/impact?id={other_scene}", None),
             (
                 "PATCH",
                 "/api/v1/show/scene",
@@ -427,3 +441,453 @@ class TestSceneOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
                 code, _ = self.api(method, path, body)
                 self.assertEqual(404, code)
                 self.assertEqual(before, (self.db_chains(), self.db_chains(other_show)))
+
+
+class SceneDeleteTestCase(DeleteApiMixin, DigiScriptTestCase):
+    """Act 1 with scenes S1-S3 scripted on pages 1-3 (2, 3 and 2 lines)."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+        self.act = self.add_act("Act 1")
+        self.s1, self.s2, self.s3 = [
+            self.add_scene(self.act, name) for name in ("Scene 1", "Scene 2", "Scene 3")
+        ]
+        for page, (scene, count) in enumerate(
+            ((self.s1, 2), (self.s2, 3), (self.s3, 2)), start=1
+        ):
+            self.post_page(self.act, scene, page, count)
+
+
+class TestSceneDeleteImpact(SceneDeleteTestCase):
+    """The figures a scene delete dialog shows."""
+
+    def test_nothing_depends_on_it(self):
+        empty = self.add_scene(self.act, "Scene 4")
+        impact = self.impact("scene", empty)
+        self.assertEqual("scene", impact["kind"])
+        self.assertEqual("Scene 4", impact["name"])
+        self.assertEqual("Act 1", impact["act_name"])
+        self.assertEqual([], impact["revisions"])
+        self.assertEqual(
+            {"mics": 0, "props": 0, "scenery": 0, "crew": 0}, impact["allocations"]
+        )
+        self.assertEqual([], impact["stranded_crew_assignments"])
+        self.assertIsNone(impact["draft"])
+        self.assertTrue(impact["fingerprint"])
+
+    def test_allocations_without_lines(self):
+        empty = self.add_scene(self.act, "Scene 4")
+        self.allocate(empty, mics=4, props=2, crew=1)
+        impact = self.impact("scene", empty)
+        self.assertEqual([], impact["revisions"])
+        self.assertEqual(
+            {"mics": 4, "props": 2, "scenery": 0, "crew": 1}, impact["allocations"]
+        )
+
+    def test_lines_in_every_revision_current_first(self):
+        cue_type = self.add_cue_type()
+        s2_lines = self.line_ids(self.s2)
+        self.add_cue(s2_lines[0], cue_type, "1")
+        first_revision = self.revision_id
+        second_revision = self.new_revision()
+        self.add_cue(s2_lines[1], cue_type, "2")
+        # Revision 2 gets an extra Scene 2 line on page 4.
+        self.post_page(self.act, self.s2, 4, 1)
+
+        impact = self.impact("scene", self.s2)
+        self.assertEqual(second_revision, impact["current_revision_id"])
+        self.assertEqual(
+            [
+                {
+                    "revision_id": second_revision,
+                    "revision": 2,
+                    "current": True,
+                    "lines": 4,
+                    "first_page": 2,
+                    "last_page": 4,
+                    "cues": 2,
+                },
+                {
+                    "revision_id": first_revision,
+                    "revision": 1,
+                    "current": False,
+                    "lines": 3,
+                    "first_page": 2,
+                    "last_page": 2,
+                    "cues": 1,
+                },
+            ],
+            impact["revisions"],
+        )
+
+    def test_cut_lines_count(self):
+        self.cut_lines(self.line_ids(self.s2))
+        self.assertEqual(3, self.impact("scene", self.s2)["revisions"][0]["lines"])
+
+    def test_lines_only_in_another_revision(self):
+        first_revision = self.revision_id
+        self.new_revision()
+        self.delete_page_lines(3)  # Scene 3 leaves the current revision only
+        impact = self.impact("scene", self.s3)
+        self.assertEqual(
+            [(first_revision, False, 2)],
+            [(r["revision_id"], r["current"], r["lines"]) for r in impact["revisions"]],
+        )
+
+    def test_unknown_or_bad_id(self):
+        self.impact("scene", 9999, expected=404)
+        self.delete("scene", 9999, expected=404)
+        for method, path in (
+            ("GET", "/api/v1/show/scene/impact"),
+            ("DELETE", "/api/v1/show/scene"),
+        ):
+            for query in ("", "?id=x", "?id=1.5", "?id=true"):
+                with self.subTest(method, query=query):
+                    code, body = self.api(method, path + query)
+                    self.assertEqual(400, code, body)
+
+    def test_fingerprint_is_stable_and_follows_the_figures(self):
+        first = self.impact("scene", self.s2)["fingerprint"]
+        self.assertEqual(first, self.impact("scene", self.s2)["fingerprint"])
+        self.allocate(self.s2, mics=1)
+        self.assertNotEqual(first, self.impact("scene", self.s2)["fingerprint"])
+
+
+class TestSceneDelete(SceneDeleteTestCase):
+    """Lines and cues go from every revision, all others stay."""
+
+    def build_two_revisions(self):
+        """Cues on S1 and S2, a cut on S2, then a second revision with more."""
+        cue_type = self.add_cue_type()
+        self.add_cue(self.line_ids(self.s1)[0], cue_type, "keep")
+        self.add_cue(self.line_ids(self.s2)[0], cue_type, "go")
+        self.cut_lines(self.line_ids(self.s2)[:1])
+        self.rev1 = self.revision_id
+        self.rev2 = self.new_revision()
+        self.add_cue(self.line_ids(self.s2)[1], cue_type, "go too")
+        self.post_page(self.act, self.s3, 4, 1)  # revision 2 only
+
+    def test_deletes_lines_cues_and_cuts_from_every_revision(self):
+        self.build_two_revisions()
+        gone = set(self.line_ids(self.s2))
+        kept = {*self.line_ids(self.s1), *self.line_ids(self.s3)}
+        placements, _ = self.cue_rows()
+        kept_placements = [p for p in placements if p[1] not in gone]
+        before_rev1 = self.walk_revision(self.rev1)
+        before_rev2 = self.walk_revision(self.rev2)
+
+        fingerprint = self.impact("scene", self.s2)["fingerprint"]
+        body = self.delete("scene", self.s2, fingerprint=fingerprint)
+
+        self.assertEqual("Successfully deleted scene", body["message"])
+        self.assertEqual(self.get_order()["token"], body["token"])
+        self.assertEqual(
+            [line for line in before_rev1 if line not in gone],
+            self.walk_revision(self.rev1),
+        )
+        self.assertEqual(
+            [line for line in before_rev2 if line not in gone],
+            self.walk_revision(self.rev2),
+        )
+        self.assertEqual(kept, set(self.line_ids(self.s1) + self.line_ids(self.s3)))
+        self.assertEqual(0, self.count_rows(ScriptLine, ScriptLine.id.in_(list(gone))))
+        placements, cues = self.cue_rows()
+        self.assertEqual(kept_placements, placements)
+        self.assertEqual(sorted({p[2] for p in kept_placements}), cues)
+        self.assertEqual([], self.cut_rows())
+        self.assertEqual([(self.act, [self.s1, self.s3])], self.order_of())
+
+    def test_script_pages_still_read_and_compile_after_a_gap(self):
+        self.delete("scene", self.s2)
+        code, body = self.api("GET", "/api/v1/show/script?page=3")
+        self.assertEqual(200, code, body)
+        self.assertEqual(2, len(body["lines"]))
+        code, body = self.api("GET", "/api/v1/show/script?page=2")
+        self.assertEqual(200, code, body)
+        self.assertEqual([], body["lines"])
+        self.run_compile(self.revision_id)
+        self.assertEqual(2, len(self.load_compiled(self.revision_id)["3"]))
+
+    def test_deleting_the_first_scripted_scene(self):
+        """The script then starts after page 1; it must still read and compile."""
+        body = self.delete("scene", self.s1)
+        self.assertEqual([(self.act, [self.s2, self.s3])], self.order_of())
+        self.assertEqual(5, len(self.walk_revision(self.revision_id)))
+        code, body = self.api("GET", "/api/v1/show/script?page=2")
+        self.assertEqual(200, code, body)
+        self.assertEqual(3, len(body["lines"]))
+        self.run_compile(self.revision_id)
+        self.assertEqual(3, len(self.load_compiled(self.revision_id)["2"]))
+
+    def test_collaborative_editor_builds_the_script_after_a_delete(self):
+        """The collaborative editor's document starts at the new first page and
+        holds exactly the remaining lines."""
+        self.delete("scene", self.s1)
+        self.delete("scene", self.s2)
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        pages = build_ydoc(data, self.revision_id).get("pages", type=pycrdt.Map)
+        lines = {
+            key: [int(line["_id"]) for line in pages[key]]
+            for key in pages.keys()
+            if len(pages[key])
+        }
+        self.assertEqual({"3": self.line_ids(self.s3)}, lines)
+
+    def test_deleting_the_last_scripted_scene(self):
+        self.delete("scene", self.s3)
+        self.assertEqual(5, len(self.walk_revision(self.revision_id)))
+        self.assertEqual([(self.act, [self.s1, self.s2])], self.order_of())
+
+    def test_partial_script_with_cues(self):
+        """The reproduced 500s: first scene, partial script, lines with cues."""
+        cue_type = self.add_cue_type()
+        for line in self.line_ids(self.s1):
+            self.add_cue(line, cue_type)
+        self.delete("scene", self.s1)
+        self.assertEqual(([], []), self.cue_rows())
+
+    def test_fingerprint_mismatch_changes_nothing(self):
+        fingerprint = self.impact("scene", self.s2)["fingerprint"]
+        self.allocate(self.s2, mics=1)
+        before = (self.db_chains(), self.walk_revision(self.revision_id))
+        body = self.delete("scene", self.s2, fingerprint=fingerprint, expected=409)
+        self.assertEqual("impact_changed", body["reason"])
+        self.assertEqual(1, body["impact"]["allocations"]["mics"])
+        self.assertNotEqual(fingerprint, body["impact"]["fingerprint"])
+        self.assertEqual(
+            before, (self.db_chains(), self.walk_revision(self.revision_id))
+        )
+        # The new fingerprint lets the delete through.
+        self.delete("scene", self.s2, fingerprint=body["impact"]["fingerprint"])
+
+    def test_response_reports_what_was_deleted_and_notifies(self):
+        cue_type = self.add_cue_type()
+        self.add_cue(self.line_ids(self.s2)[0], cue_type)
+        self.allocate(self.s2, mics=1)
+        sender = mock.AsyncMock()
+        events = mock.AsyncMock()
+        with (
+            mock.patch.object(self._app, "ws_send_to_all", sender),
+            mock.patch.object(self._app, "ws_send_event", events),
+            mock.patch(
+                "controllers.api.v1.show.order.CompiledScript.compile_script",
+                mock.AsyncMock(),
+            ),
+        ):
+            body = self.delete("scene", self.s2)
+        self.assertEqual(3, body["deleted"]["revisions"][0]["lines"])
+        self.assertEqual(1, body["deleted"]["revisions"][0]["cues"])
+        actions = [(c.args[1], c.args[2]) for c in sender.await_args_list]
+        self.assertIn(("SCRIPT_PAGE_CHANGED", {"page": 2}), actions)
+        self.assertIn(("GET_MIC_ALLOCATIONS", {}), actions)
+        self.assertIn(("GET_RUNNING_ORDER", {}), actions)
+        self.assertEqual(
+            ["LOAD_CUES"], [c.args[0].action for c in events.await_args_list]
+        )
+
+    def add_cue_group(self, line_id, cue_type_id):
+        code, body = self.api(
+            "POST",
+            "/api/v1/show/cues/groups",
+            {
+                "cueTypeId": cue_type_id,
+                "lineId": line_id,
+                "cues": [
+                    {"ident": "1", "sortOrder": 0},
+                    {"ident": "2", "sortOrder": 1},
+                ],
+            },
+        )
+        self.assertEqual(200, code, body)
+
+    def test_a_cue_group_goes_with_its_line(self):
+        self.add_cue_group(self.line_ids(self.s2)[0], self.add_cue_type())
+        self.delete("scene", self.s2)
+        self.assertEqual(0, self.count_rows(CueGroup))
+        self.assertEqual(0, self.count_rows(Cue))
+
+    def test_cues_also_placed_on_a_surviving_line_are_kept(self):
+        """A cue is shared by revisions; it only goes with its last placement."""
+        self.add_cue_group(self.line_ids(self.s2)[-1], self.add_cue_type())
+        _, cues = self.cue_rows()
+        second = self.new_revision()
+        # In revision 2 the line moves to Scene 3, taking the cue group with it.
+        code, body = self.api("GET", "/api/v1/show/script?page=2")
+        self.assertEqual(200, code, body)
+        lines = body["lines"]
+        lines[-1]["scene_id"] = self.s3
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/script?page=2",
+            {
+                "page": lines,
+                "status": {
+                    "added": [],
+                    "updated": [len(lines) - 1],
+                    "deleted": [],
+                    "inserted": [],
+                },
+            },
+        )
+        self.assertEqual(200, code, body)
+
+        self.delete("scene", self.s2)
+
+        placements, remaining = self.cue_rows()
+        self.assertEqual(cues, remaining)
+        self.assertEqual({second}, {revision for revision, _l, _c in placements})
+        self.assertEqual(1, self.count_rows(CueGroup))
+
+    def snapshot_everything(self):
+        return (
+            self.db_chains(),
+            self.walk_revision(self.revision_id),
+            self.cue_rows(),
+            self.count_rows(MicrophoneAllocation),
+            self.count_rows(PropsAllocation),
+            self.count_rows(CrewAssignment),
+        )
+
+    def test_a_failure_part_way_through_changes_nothing(self):
+        self.add_cue(self.line_ids(self.s2)[0], self.add_cue_type())
+        self.allocate(self.s2, mics=1, props=1, crew=1)
+        before = self.snapshot_everything()
+        with mock.patch(
+            "controllers.api.v1.show.order.delete_interval_records",
+            side_effect=RuntimeError("disk full"),
+        ):
+            self.delete_raw(self.s2, expected=500)
+        self.assertEqual(before, self.snapshot_everything())
+
+    def delete_raw(self, scene_id, expected):
+        """DELETE without decoding the body (a 500 is not JSON)."""
+        response = self.fetch(
+            f"/api/v1/show/scene?id={scene_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(expected, response.code)
+
+    def test_a_broken_line_list_is_reported_and_changes_nothing(self):
+        first = self.line_ids(self.s1)[0]
+        gone = self.line_ids(self.s2)[1]
+        with self._app.get_db().sessionmaker() as session:
+            # A link into the scene with no matching link back.
+            session.get(
+                ScriptLineRevisionAssociation, (self.revision_id, first)
+            ).next_line_id = gone
+            session.commit()
+        before = (self.db_chains(), self.count_rows(ScriptLine))
+        with self.assertLogs(level="ERROR") as logs:
+            body = self.delete("scene", self.s2, expected=409)
+        self.assertEqual("broken_script", body["reason"])
+        self.assertEqual([self.revision_id], body["details"]["revision_ids"])
+        self.assertIn("needs repair", body["message"])
+        self.assertIn(str((self.revision_id, first)), "\n".join(logs.output))
+        self.assertEqual(before, (self.db_chains(), self.count_rows(ScriptLine)))
+
+    def delete_capturing_notifications(self, scene_id):
+        """:returns: ``(broadcast (action, data) pairs, numbered events)``"""
+        sender = mock.AsyncMock()
+        events = mock.AsyncMock()
+        with (
+            mock.patch.object(self._app, "ws_send_to_all", sender),
+            mock.patch.object(self._app, "ws_send_event", events),
+            mock.patch(
+                "controllers.api.v1.show.order.CompiledScript.compile_script",
+                mock.AsyncMock(),
+            ),
+        ):
+            self.delete("scene", scene_id)
+        return (
+            [(c.args[1], c.args[2]) for c in sender.await_args_list],
+            [c.args[0] for c in events.await_args_list],
+        )
+
+    def test_cues_are_reloaded_for_each_revision_that_lost_some(self):
+        self.build_two_revisions()
+        _, events = self.delete_capturing_notifications(self.s2)
+        self.assertEqual(["LOAD_CUES", "LOAD_CUES"], [e.action for e in events])
+        self.assertEqual(
+            [str(r) for r in sorted((self.rev1, self.rev2))], [e.scope for e in events]
+        )
+
+    def test_exactly_the_changed_pages_are_announced(self):
+        """Page 2 loses its lines and page 3's first line gets a new predecessor."""
+        actions, _ = self.delete_capturing_notifications(self.s2)
+        self.assertEqual(
+            [{"page": 2}, {"page": 3}],
+            [data for action, data in actions if action == "SCRIPT_PAGE_CHANGED"],
+        )
+
+    def test_stage_items_are_reloaded_only_for_what_was_allocated(self):
+        self.allocate(self.s2, props=1, crew=1)
+        with self._app.get_db().sessionmaker() as session:
+            _, scenery_id = create_scenery(session, self.show_id)
+            session.add(SceneryAllocation(scenery_id=scenery_id, scene_id=self.s2))
+            session.commit()
+        actions, _ = self.delete_capturing_notifications(self.s2)
+        names = {action for action, _data in actions}
+        self.assertLessEqual(
+            {"GET_PROPS_LIST", "GET_SCENERY_LIST", "GET_CREW_ASSIGNMENTS"}, names
+        )
+        self.assertNotIn("GET_MIC_ALLOCATIONS", names)
+
+    def open_room(self):
+        return self.io_loop.run_sync(
+            lambda: self._app.room_manager.get_or_create_room(self.revision_id)
+        )
+
+    def room_line_ids(self, room):
+        pages = room.doc.get("pages", type=pycrdt.Map)
+        return sorted(int(line["_id"]) for key in pages.keys() for line in pages[key])
+
+    def test_an_open_room_cannot_keep_the_deleted_lines(self):
+        gone = set(self.line_ids(self.s2))
+        room = self.open_room()
+        self.assertTrue(gone <= set(self.room_line_ids(room)))
+        self.delete("scene", self.s2)
+        self.assertIsNot(room, self._app.room_manager.get_active_room())
+        rebuilt = self.open_room()
+        self.assertEqual(
+            self.line_ids(self.s1) + self.line_ids(self.s3),
+            self.room_line_ids(rebuilt),
+        )
+        # Nothing was checkpointed back into a draft on the way out.
+        self.assertEqual(0, self.count_rows(ScriptDraft))
+
+    def test_a_room_that_loses_no_lines_stays_open(self):
+        empty = self.add_scene(self.act, "Scene 4")
+        room = self.open_room()
+        self.delete("scene", empty)
+        self.assertIs(room, self._app.room_manager.get_active_room())
+
+    def test_recompile_does_not_depend_on_the_broadcasts(self):
+        compile_script = mock.AsyncMock()
+        with (
+            mock.patch.object(
+                self._app,
+                "ws_send_to_all",
+                mock.AsyncMock(side_effect=TypeError("closed socket")),
+            ),
+            mock.patch(
+                "controllers.api.v1.show.order.CompiledScript.compile_script",
+                compile_script,
+            ),
+        ):
+            self.delete("scene", self.s2)
+            self.io_loop.run_sync(lambda: asyncio.sleep(0.05))
+        compile_script.assert_awaited_once_with(self._app, self.revision_id)
+
+    def run_compile(self, revision_id):
+        IOLoop.current().run_sync(
+            lambda: CompiledScript.compile_script(self._app, revision_id)
+        )
+
+    def load_compiled(self, revision_id):
+        with self._app.get_db().sessionmaker() as session:
+            path = session.get(CompiledScript, revision_id).data_path
+        with open(path, "rb") as handle:
+            return json.loads(gzip.decompress(handle.read()))

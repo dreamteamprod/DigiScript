@@ -30,12 +30,14 @@ from models.script import CompiledScript, ScriptRevision
 from models.script_draft import ScriptDraft
 from models.session import Session
 from models.user import User
+from services.script_draft_status import schedule_push as schedule_draft_status_push
 from utils.database import DigiDBSession
 from utils.script.line_to_ydoc import (
     backfill_uids,
     build_ydoc,
     ensure_trailing_page,
     fetch_script_line_data,
+    fill_missing_pages,
     numeric_page_keys,
 )
 from utils.script.ydoc_to_lines import _save_script_page, extract_lines_from_ydoc
@@ -564,6 +566,12 @@ class ScriptRoom:
         return len(self.clients) == 0
 
     @property
+    def is_dirty(self) -> bool:
+        """Whether the document holds changes that are neither saved nor
+        checkpointed."""
+        return self._dirty
+
+    @property
     def needs_checkpoint(self) -> bool:
         return self._dirty and (
             time.monotonic() - self._last_checkpoint > CHECKPOINT_INTERVAL
@@ -991,6 +999,7 @@ class RoomManager:
         room.stop_observing()
         self._room = None
         get_logger().info(f"Closed active room for revision {room.revision_id}")
+        schedule_draft_status_push(self._application)
 
     async def checkpoint_if_dirty(self, room: ScriptRoom) -> bool:
         """Checkpoint *room* under ``_room_lock`` if it is dirty and still the
@@ -1068,6 +1077,29 @@ class RoomManager:
                 return True
         return False
 
+    async def discard_room_for_revisions(self, revision_ids) -> bool:
+        """Close the active room *without saving it* if its revision's lines were
+        changed behind its back (an act or scene delete).
+
+        The room's document still holds the removed lines, so it must never be saved
+        or checkpointed again: its clients get ``ROOM_CLOSED`` and rebuild from the
+        database. Takes ``_room_lock``, so a room that was still being built from the
+        old lines when the change was committed is finished first, then closed.
+
+        :param revision_ids: Revisions whose lines changed.
+        :returns: Whether a room was closed.
+        """
+        async with self._room_lock:
+            room = self._room
+            if room is None or room.revision_id not in revision_ids:
+                return False
+            await self._delete_draft(room.revision_id)
+            # Last, with no await before the close reads it: a dirty room would be
+            # checkpointed on the way out.
+            room.mark_checkpointed()
+            await self._close_active_room_locked()
+            return True
+
     async def has_unsaved_changes(self) -> bool:
         """Return True if there are unsaved changes for the active revision."""
         if self._room and self._room._dirty:
@@ -1098,6 +1130,7 @@ class RoomManager:
             if draft:
                 session.delete(draft)
                 session.commit()
+        schedule_draft_status_push(self._application)
 
     async def _load_or_build_doc(self, revision_id: int) -> pycrdt.Doc:
         """Load a Y.Doc from draft file or build from ScriptLine models.
@@ -1125,6 +1158,8 @@ class RoomManager:
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.
                     ensure_trailing_page(doc)
+                    # Likewise a draft made before pages without lines were filled in
+                    fill_missing_pages(doc)
                     backfill_uids(doc)
                     get_logger().info(
                         f"Loaded draft for revision {revision_id} "
@@ -1163,6 +1198,9 @@ class RoomManager:
 
             # Build from ScriptLine models
             script_data = fetch_script_line_data(session, revision_id)
+
+        # A stale or corrupt draft record may have been removed above.
+        schedule_draft_status_push(self._application)
 
         # Phase B: CPU-bound Y.Doc construction in background thread
         doc = await IOLoop.current().run_in_executor(
@@ -1217,6 +1255,8 @@ class RoomManager:
 
             room.mark_checkpointed()
             get_logger().debug(f"Checkpointed room {room.revision_id} to {draft_path}")
+            # The first checkpoint creates the draft record.
+            schedule_draft_status_push(self._application)
         except Exception:
             # Advance the checkpoint clock (but NOT _dirty — the write failed, so
             # changes are still unsaved) so a persistent error (e.g. disk full)
@@ -1224,6 +1264,8 @@ class RoomManager:
             # the logs — on every maintenance tick.
             room._last_checkpoint = time.monotonic()
             get_logger().exception(f"Failed to checkpoint room {room.revision_id}")
+            # The unsaved changes are now only in memory; clients should know.
+            schedule_draft_status_push(self._application)
 
     def _get_draft_path(self, revision_id: int) -> str:
         """Get the filesystem path for a draft file.
@@ -1261,6 +1303,7 @@ class RoomManager:
             if removed_drafts:
                 session.commit()
                 get_logger().info(f"Removed {len(removed_drafts)} stale draft records")
+                schedule_draft_status_push(self._application)
 
             # Remove unreferenced draft files
             if os.path.isdir(draft_dir):

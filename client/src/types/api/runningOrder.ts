@@ -103,7 +103,7 @@ export type RunningOrderRefusal =
       violations: RunningOrderViolation[];
     }
   | { reason: 'stale'; message: string; latest: RunningOrder }
-  | { reason: 'draft'; message: string; details: Record<string, unknown> }
+  | { reason: 'draft'; message: string; details: BlockingDraftStatus }
   /** `POST /api/v1/show/order/add` only: the new disagreements the item would create. */
   | {
       reason: 'no_clean_position';
@@ -179,6 +179,128 @@ export interface SuggestedRunningOrderNone {
 
 /** Response of `GET /api/v1/show/order/suggestion`. */
 export type SuggestedRunningOrder = SuggestedRunningOrderClean | SuggestedRunningOrderNone;
+
+/** Lines, pages and cues of a scene (or act) in one script revision. */
+export interface RevisionLineFigures {
+  revision_id: number;
+  revision: number | null;
+  current: boolean;
+  /** Every line, cut lines and every line type included. */
+  lines: number;
+  first_page: number | null;
+  last_page: number | null;
+  cues: number;
+}
+
+export interface AllocationCounts {
+  mics: number;
+  props: number;
+  scenery: number;
+  crew: number;
+}
+
+export interface ScriptRevisionSummary {
+  id: number;
+  revision: number | null;
+  description: string | null;
+  current: boolean;
+}
+
+/**
+ * Response of `GET /api/v1/show/order/stats`. A scene lists only revisions with lines
+ * in it, current first: empty means "No script lines yet"; non-empty without a
+ * `current` entry means "No lines in this revision".
+ */
+export interface RunningOrderStats {
+  current_revision_id: number | null;
+  /** Current revision first, then the others, newest first. */
+  revisions: ScriptRevisionSummary[];
+  scenes: {
+    id: number;
+    act_id: number | null;
+    revisions: RevisionLineFigures[];
+    allocations: AllocationCounts;
+  }[];
+  acts: { id: number; interval_records: number }[];
+}
+
+/** Script draft status (`GET /api/v1/show/script/draft_status`, WS `GET_SCRIPT_DRAFT_STATUS`). */
+export interface ScriptDraftStatus {
+  /** `draft`: unsaved changes on some revision; `editing`: someone has the editor open. */
+  state: 'none' | 'editing' | 'draft';
+  revision_ids: number[];
+}
+
+interface DeleteImpactBase {
+  id: number;
+  name: string | null;
+  current_revision_id: number | null;
+  /** Per revision, current first; only revisions with lines. */
+  revisions: RevisionLineFigures[];
+  allocations: AllocationCounts;
+  /** Crew assignments on other scenes the delete removes. */
+  stranded_crew_assignments: RemovedCrewAssignment[];
+  /** Non-null when a script draft blocks the delete. */
+  draft: BlockingDraftStatus | null;
+  /** Send back as `fingerprint` on DELETE. */
+  fingerprint: string;
+}
+
+/** Response of `GET /api/v1/show/scene/impact?id=`. */
+export interface SceneDeleteImpact extends DeleteImpactBase {
+  kind: 'scene';
+  act_id: number | null;
+  act_name: string | null;
+}
+
+/** Response of `GET /api/v1/show/act/impact?id=`; `revisions` are totals for the act. */
+export interface ActDeleteImpact extends DeleteImpactBase {
+  kind: 'act';
+  /** In running order, then scenes not in the order. */
+  scenes: {
+    id: number;
+    name: string | null;
+    revisions: RevisionLineFigures[];
+    allocations: AllocationCounts;
+  }[];
+  /** Lines filed under the act with no scene of it. */
+  lines_without_scene: RevisionLineFigures[];
+  interval_records: number;
+}
+
+export type DeleteImpact = SceneDeleteImpact | ActDeleteImpact;
+
+/** Response of a successful `DELETE /api/v1/show/act|scene?id=[&fingerprint=]`. */
+export interface DeleteResult extends RunningOrderChangeResult {
+  /** What was deleted (the impact at the time of the delete). */
+  deleted: DeleteImpact;
+}
+
+/** 409 body when the impact changed since the client fetched it. */
+export interface DeleteImpactChanged {
+  reason: 'impact_changed';
+  message: string;
+  impact: DeleteImpact;
+}
+
+/** A draft status that blocks order changes and deletes. */
+export type BlockingDraftStatus = ScriptDraftStatus & { state: 'editing' | 'draft' };
+
+/** 409 body when a revision's line list needs repair before anything can be deleted. */
+export interface DeleteBrokenScript {
+  reason: 'broken_script';
+  message: string;
+  details: { revision_ids: number[] };
+}
+
+/**
+ * The JSON bodies a refused `DELETE /api/v1/show/act|scene` can have. A live session
+ * also answers 409, but its body is not JSON.
+ */
+export type DeleteRefusal =
+  | Extract<RunningOrderRefusal, { reason: RunningOrderRefusalReason | 'draft' }>
+  | DeleteImpactChanged
+  | DeleteBrokenScript;
 
 /** Body of `POST /api/v1/show/order/add`: exactly one of `act_id` / `scene_id`. */
 export type AddToRunningOrder =

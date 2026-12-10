@@ -12,6 +12,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
 from digi_server.logger import get_logger
 from models.script import (
     ScriptLine,
@@ -136,3 +139,71 @@ def create_new_line(
 
     session.flush()
     return line_association, line_obj
+
+
+def find_page_insertion_point(
+    session: Session, revision_id: int, page: int
+) -> tuple[ScriptLineRevisionAssociation | None, ScriptLineRevisionAssociation | None]:
+    """Find where new lines of a page go in a revision's line list.
+
+    Page numbers need not be contiguous (deleting a scene leaves pages with no lines,
+    and the script may then start after page 1), so this follows the list instead of
+    looking for ``page - 1``.
+
+    :param session: Active SQLAlchemy session.
+    :param revision_id: The revision.
+    :param page: The page the new lines are on.
+    :returns: ``(before, after)``: the last line on an earlier page (``None`` if the
+        new lines start the script) and the line that follows it, which is on this
+        page or a later one (``None`` if the new lines end the script).
+    :raises ValueError: If the revision's line list is not a single list.
+    """
+    associations = session.scalars(
+        select(ScriptLineRevisionAssociation)
+        .where(ScriptLineRevisionAssociation.revision_id == revision_id)
+        .options(selectinload(ScriptLineRevisionAssociation.line))
+    ).all()
+    by_line_id = {a.line_id: a for a in associations}
+    first_lines = [a for a in associations if a.previous_line_id is None]
+    if associations and len(first_lines) != 1:
+        raise ValueError(
+            f"revision {revision_id} has {len(first_lines)} first lines "
+            f"({sorted(a.line_id for a in first_lines)})"
+        )
+
+    before = None
+    current = first_lines[0] if first_lines else None
+    seen: set[int] = set()
+    while current is not None and (current.line.page or 0) < page:
+        seen.add(current.line_id)
+        before = current
+        next_id = current.next_line_id
+        current = by_line_id.get(next_id)
+        if next_id is not None and (current is None or next_id in seen):
+            raise ValueError(
+                f"revision {revision_id}: line {before.line_id} has a broken link "
+                f"to line {next_id}"
+            )
+    return before, current
+
+
+def link_as_first_line(
+    session: Session, association: ScriptLineRevisionAssociation
+) -> None:
+    """Link a new, unlinked association in front of the revision's first line.
+
+    :param session: Active SQLAlchemy session.
+    :param association: The new association.
+    """
+    old_first = session.scalars(
+        select(ScriptLineRevisionAssociation).where(
+            ScriptLineRevisionAssociation.revision_id == association.revision_id,
+            ScriptLineRevisionAssociation.previous_line_id.is_(None),
+            ScriptLineRevisionAssociation.line_id != association.line_id,
+        )
+    ).first()
+    if old_first is not None:
+        new_line = session.get(ScriptLine, association.line_id)
+        association.next_line = old_first.line
+        old_first.previous_line = new_line
+    session.flush()

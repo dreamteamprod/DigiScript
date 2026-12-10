@@ -243,6 +243,7 @@ import log from 'loglevel';
 
 import { makeURL } from '@/js/utils';
 import { isWholeLineCut } from '@/js/scriptUtils';
+import { findPageWithLines } from '@/composables/useScriptNavigation';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import { useShowStore } from '@/stores/show';
 import { useScriptStore } from '@/stores/script';
@@ -399,9 +400,8 @@ function getSpacingBefore(page: number, index: number): number {
     if (currentIndex < 0) {
       currentPageIdx--;
       if (currentPageIdx < 1) break;
-      const prevPageLines = scriptStore.getScriptPage(currentPageIdx);
-      if (!prevPageLines || prevPageLines.length === 0) break;
-      currentIndex = prevPageLines.length - 1;
+      // An empty page leaves the index below zero, so the walk carries on back.
+      currentIndex = scriptStore.getScriptPage(currentPageIdx).length - 1;
       continue;
     }
     const pageLines = scriptStore.getScriptPage(currentPageIdx);
@@ -459,7 +459,7 @@ function findContextElement(
 
   while (visibleLinesFound < contextLines && curPage >= 1) {
     const pos = getPreviousLinePosition(curPage, curLine);
-    if (pos.atStart) return document.getElementById('page_1_line_0');
+    if (pos.atStart) return document.getElementById(`page_${firstPageWithLines()}_line_0`);
     curPage = pos.page;
     curLine = pos.line;
     if (curLine < 0) continue;
@@ -517,21 +517,28 @@ function navigateTo(targetPage: number, targetLineOnPage: number, preventScroll 
   return true;
 }
 
+function nextPageWithLines(from: number, step: 1 | -1): number | null {
+  return findPageWithLines(from, step, currentLoadedPage.value, scriptStore.getScriptPage);
+}
+
+/** The page the script starts on (not always page 1). */
+function firstPageWithLines(): number {
+  return nextPageWithLines(0, 1) ?? 1;
+}
+
 function moveBackwardOnePage(newPage: number): { page: number; line: number; done: boolean } {
-  const prevPage = newPage - 1;
-  if (prevPage < 1) return { page: 1, line: 0, done: true };
-  const prevPageLines = scriptStore.getScriptPage(prevPage);
-  if (!prevPageLines) return { page: prevPage, line: 0, done: true };
-  return { page: prevPage, line: Math.max(prevPageLines.length - 1, 0), done: false };
+  const prevPage = nextPageWithLines(newPage, -1);
+  if (prevPage == null) return { page: newPage, line: 0, done: true };
+  return { page: prevPage, line: scriptStore.getScriptPage(prevPage).length - 1, done: false };
 }
 
 function moveForwardOnePage(
   newPage: number,
   currentPageLines: unknown[]
 ): { page: number; line: number; done: boolean } {
-  const nextPage = newPage + 1;
-  if (nextPage > currentLoadedPage.value) {
-    return { page: currentLoadedPage.value, line: currentPageLines.length - 1, done: true };
+  const nextPage = nextPageWithLines(newPage, 1);
+  if (nextPage == null) {
+    return { page: newPage, line: currentPageLines.length - 1, done: true };
   }
   return { page: nextPage, line: 0, done: false };
 }
@@ -615,10 +622,10 @@ function handlePageNavigation(event: KeyboardEvent): void {
     return;
   event.preventDefault();
   const isPageDown = event.key === 'PageDown';
-  let targetPage = currentPage.value + (isPageDown ? 1 : -1);
-  if (targetPage < 1) targetPage = 1;
-  else if (targetPage > currentLoadedPage.value) return;
-  navigateTo(targetPage, 0);
+  const targetPage = nextPageWithLines(currentPage.value, isPageDown ? 1 : -1);
+  if (targetPage != null) navigateTo(targetPage, 0);
+  // PageUp on the first page goes to its top
+  else if (!isPageDown) navigateTo(currentPage.value, 0);
 }
 
 function handleWheelNavigation(event: WheelEvent): void {
@@ -950,7 +957,7 @@ onMounted(async () => {
     await nextTick();
     computeScriptBoundaries();
   } else {
-    navigateTo(1, 0);
+    navigateTo(firstPageWithLines(), 0);
   }
 
   fullLoad.value = true;

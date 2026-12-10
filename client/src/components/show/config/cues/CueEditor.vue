@@ -255,9 +255,10 @@ watch(
   }
 );
 
-/** Load a page and the one before and after it. Only the page itself decides the result. */
+/** Load a page, what comes before it and the page after. Only the page itself decides
+ * the result. */
 async function goToPageInner(pageNo: number): Promise<boolean> {
-  if (pageNo > 1) await scriptStore.loadScriptPage(pageNo - 1);
+  await scriptStore.loadPreviousPageWithLines(pageNo);
   if (!(await scriptStore.loadScriptPage(pageNo))) return false;
   currentEditPage.value = pageNo;
   await scriptStore.loadScriptPage(pageNo + 1);
@@ -440,8 +441,8 @@ async function stepPage(by: -1 | 1): Promise<void> {
       return;
     }
     currentEditPage.value = target;
-    const ahead = target + by;
-    if (ahead >= 1) await scriptStore.loadScriptPage(ahead);
+    if (by === 1) await scriptStore.loadScriptPage(target + 1);
+    else await scriptStore.loadPreviousPageWithLines(target);
   } finally {
     changingPage.value = false;
   }

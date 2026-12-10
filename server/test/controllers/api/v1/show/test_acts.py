@@ -1,10 +1,16 @@
 from unittest import mock
 
 import tornado.escape
+from sqlalchemy import select
 
+from models.script import ScriptLine
+from models.session import Interval
 from models.show import Act, Scene, Show, ShowScriptType
+from models.stage import CrewAssignment, PropsAllocation
 from test.conftest import DigiScriptTestCase
+from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from test.helpers.stage_fixtures import create_crew, create_prop
 from utils.show.running_order import PositionError
 
 
@@ -337,6 +343,7 @@ class TestActOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
                 {"id": other_act, "name": "Taken", "interval_after": True},
             ),
             ("DELETE", f"/api/v1/show/act?id={other_act}", None),
+            ("GET", f"/api/v1/show/act/impact?id={other_act}", None),
             (
                 "POST",
                 "/api/v1/show/act/first_scene",
@@ -388,3 +395,176 @@ class TestActOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
             )
         self.assertEqual(400, code)
         self.assertEqual(before, self.db_chains())
+
+
+class ActDeleteTestCase(DeleteApiMixin, DigiScriptTestCase):
+    """Act 1 (S1 p1, S2 p2, S3 unscripted) and Act 2 (S4 p3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+        self.a1 = self.add_act("Act 1")
+        self.a2 = self.add_act("Act 2")
+        self.s1 = self.add_scene(self.a1, "Scene 1")
+        self.s2 = self.add_scene(self.a1, "Scene 2")
+        self.s3 = self.add_scene(self.a1, "Scene 3")
+        self.s4 = self.add_scene(self.a2, "Scene 4")
+        self.post_page(self.a1, self.s1, 1, 2)
+        self.post_page(self.a1, self.s2, 2, 3)
+        self.post_page(self.a2, self.s4, 3, 2)
+
+
+class TestActDeleteImpact(ActDeleteTestCase):
+    def test_unknown_or_bad_id(self):
+        self.impact("act", 9999, expected=404)
+        self.delete("act", 9999, expected=404)
+        for method, path in (
+            ("GET", "/api/v1/show/act/impact"),
+            ("DELETE", "/api/v1/show/act"),
+        ):
+            for query in ("", "?id=x", "?id=1.5", "?id=true"):
+                with self.subTest(method, query=query):
+                    code, body = self.api(method, path + query)
+                    self.assertEqual(400, code, body)
+
+    def test_act_with_scenes_and_no_lines(self):
+        a3 = self.add_act("Act 3")
+        x = self.add_scene(a3, "X")
+        y = self.add_scene(a3, "Y")
+        self.allocate(y, mics=3)
+        impact = self.impact("act", a3)
+        self.assertEqual("act", impact["kind"])
+        self.assertEqual("Act 3", impact["name"])
+        self.assertEqual(
+            [("X", [], 0), ("Y", [], 3)],
+            [
+                (s["name"], s["revisions"], s["allocations"]["mics"])
+                for s in impact["scenes"]
+            ],
+        )
+        self.assertEqual([x, y], [s["id"] for s in impact["scenes"]])
+        self.assertEqual([], impact["revisions"])
+        self.assertEqual(3, impact["allocations"]["mics"])
+        self.assertEqual(0, impact["interval_records"])
+
+    def test_act_with_lines_current_by_scene_and_other_revision_totals(self):
+        cue_type = self.add_cue_type()
+        self.add_cue(self.line_ids(self.s2)[0], cue_type)
+        rev1 = self.revision_id
+        rev2 = self.new_revision()
+        self.post_page(self.a2, self.s4, 4, 1)
+        self.add_interval_records(self.a1, 2)
+        self.allocate(self.s1, mics=1)
+        self.allocate(self.s3, mics=1)
+
+        impact = self.impact("act", self.a1)
+        self.assertEqual(
+            [self.s1, self.s2, self.s3], [s["id"] for s in impact["scenes"]]
+        )
+        current = {
+            s["id"]: [
+                (r["lines"], r["cues"], r["first_page"], r["last_page"])
+                for r in s["revisions"]
+                if r["current"]
+            ]
+            for s in impact["scenes"]
+        }
+        self.assertEqual(
+            {self.s1: [(2, 0, 1, 1)], self.s2: [(3, 1, 2, 2)], self.s3: []}, current
+        )
+        self.assertEqual(
+            [(rev2, True, 5, 1, 1, 2), (rev1, False, 5, 1, 1, 2)],
+            [
+                (
+                    r["revision_id"],
+                    r["current"],
+                    r["lines"],
+                    r["cues"],
+                    r["first_page"],
+                    r["last_page"],
+                )
+                for r in impact["revisions"]
+            ],
+        )
+        self.assertEqual(2, impact["allocations"]["mics"])
+        self.assertEqual(2, impact["interval_records"])
+        self.assertEqual([], impact["lines_without_scene"])
+
+
+class TestActDelete(ActDeleteTestCase):
+    def test_deletes_lines_scenes_and_interval_records(self):
+        cue_type = self.add_cue_type()
+        self.add_cue(self.line_ids(self.s1)[0], cue_type)
+        self.add_cue(self.line_ids(self.s4)[0], cue_type, "keep")
+        rev1 = self.revision_id
+        rev2 = self.new_revision()
+        self.add_interval_records(self.a1, 2)
+        self.add_interval_records(self.a2, 1)
+        kept = self.line_ids(self.s4)
+
+        body = self.delete("act", self.a1, self.impact("act", self.a1)["fingerprint"])
+
+        self.assertEqual(2, body["deleted"]["interval_records"])
+        self.assertEqual([(self.a2, [self.s4])], self.order_of())
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(self.a2, session.get(Show, self.show_id).first_act_id)
+            for scene in (self.s1, self.s2, self.s3):
+                self.assertIsNone(session.get(Scene, scene))
+        self.assertEqual(kept, self.walk_revision(rev1))
+        self.assertEqual(kept, self.walk_revision(rev2))
+        placements, cues = self.cue_rows()
+        self.assertEqual({kept[0]}, {p[1] for p in placements})
+        self.assertEqual(1, len(cues))
+        self.assertEqual(1, self.count_rows(Interval))
+
+    def test_crew_assignments_in_other_acts_are_kept(self):
+        with self._app.get_db().sessionmaker() as session:
+            _, prop_id = create_prop(session, self.show_id, name="Lamp")
+            crew_id = create_crew(session, self.show_id, "Sam", "Jones")
+            session.add(PropsAllocation(props_id=prop_id, scene_id=self.s4))
+            for kind in ("set", "strike"):
+                session.add(
+                    CrewAssignment(
+                        crew_id=crew_id,
+                        scene_id=self.s4,
+                        assignment_type=kind,
+                        prop_id=prop_id,
+                    )
+                )
+            session.commit()
+
+        impact = self.impact("act", self.a1)
+        self.assertEqual([], impact["stranded_crew_assignments"])
+        body = self.delete("act", self.a1, impact["fingerprint"])
+        self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual(2, self.count_rows(CrewAssignment))
+
+    def test_deleting_the_first_act_with_lines_promotes_the_next(self):
+        self.delete("act", self.a1)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(self.a2, session.get(Show, self.show_id).first_act_id)
+        code, body = self.api("GET", "/api/v1/show/script?page=3")
+        self.assertEqual(200, code, body)
+        self.assertEqual(2, len(body["lines"]))
+
+    def test_deleting_an_act_takes_lines_filed_under_it_without_a_scene(self):
+        # A line filed under the act with no scene (the API allows it).
+        self.post_page(self.a1, None, 4)
+        with self._app.get_db().sessionmaker() as session:
+            stray_id = session.scalar(
+                select(ScriptLine.id).where(ScriptLine.scene_id.is_(None))
+            )
+        impact = self.impact("act", self.a1)
+        self.assertEqual(1, impact["lines_without_scene"][0]["lines"])
+        self.assertEqual(6, impact["revisions"][0]["lines"])
+        self.delete("act", self.a1, impact["fingerprint"])
+        self.assertEqual(0, self.count_rows(ScriptLine, ScriptLine.id == stray_id))
+        self.assertEqual(self.line_ids(self.s4), self.walk_revision(self.revision_id))
+
+    def test_detached_scene_of_the_act_goes_too(self):
+        loose = self.add_loose_scene(self.a1, "Loose")
+        impact = self.impact("act", self.a1)
+        self.assertEqual(loose, impact["scenes"][-1]["id"])
+        self.delete("act", self.a1, impact["fingerprint"])
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Scene, loose))

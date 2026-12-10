@@ -370,9 +370,10 @@ function getPreviousLine(lineIndex: number): ScriptLine | null {
   for (let i = lineIndex - 1; i >= 0; i--) {
     if (!deletedOnPage.includes(i)) return pageLines[i];
   }
-  if (currentPage.value > 1) {
-    const prevLines = scriptConfigStore.getTmpPage(currentPage.value - 1);
-    const deletedOnPrev = scriptConfigStore.getDeletedLines(currentPage.value - 1);
+  // Back over loaded pages, which may be empty (e.g. after a scene delete)
+  for (let p = currentPage.value - 1; p >= 1 && scriptConfigStore.tmpScript[String(p)]; p--) {
+    const prevLines = scriptConfigStore.getTmpPage(p);
+    const deletedOnPrev = scriptConfigStore.getDeletedLines(p);
     for (let i = prevLines.length - 1; i >= 0; i--) {
       if (!deletedOnPrev.includes(i)) return prevLines[i];
     }
@@ -386,11 +387,13 @@ function getNextLine(lineIndex: number): ScriptLine | null {
   for (let i = lineIndex + 1; i < pageLines.length; i++) {
     if (!deletedOnPage.includes(i)) return pageLines[i];
   }
-  // Check next preloaded page
-  const nextPageLines = scriptConfigStore.getTmpPage(currentPage.value + 1);
-  const deletedOnNext = scriptConfigStore.getDeletedLines(currentPage.value + 1);
-  for (let i = 0; i < nextPageLines.length; i++) {
-    if (!deletedOnNext.includes(i)) return nextPageLines[i];
+  // Forward over the preloaded pages
+  for (let p = currentPage.value + 1; scriptConfigStore.tmpScript[String(p)]; p++) {
+    const nextPageLines = scriptConfigStore.getTmpPage(p);
+    const deletedOnNext = scriptConfigStore.getDeletedLines(p);
+    for (let i = 0; i < nextPageLines.length; i++) {
+      if (!deletedOnNext.includes(i)) return nextPageLines[i];
+    }
   }
   return null;
 }
@@ -434,6 +437,22 @@ async function loadPage(page: number): Promise<void> {
   }
 }
 
+/** Preload the pages either side of `page`, out to the nearest one with lines each
+ * way (pages can be empty, e.g. after a scene delete). */
+async function loadNeighbourPages(page: number): Promise<void> {
+  for (let p = page - 1; p >= 1; p--) {
+    await loadPage(p);
+    if (scriptConfigStore.getTmpPage(p).length > 0) break;
+  }
+  // Always the next page, and on past empty ones as far as the script goes. Bounded
+  // even if the page count could not be loaded.
+  const last = Math.max(page + 1, scriptStore.maxPage || 0);
+  for (let p = page + 1; p <= last; p++) {
+    await loadPage(p);
+    if (scriptConfigStore.getTmpPage(p).length > 0) break;
+  }
+}
+
 async function decrPage(): Promise<void> {
   if (currentPage.value <= 1) return;
   clearSelection();
@@ -443,18 +462,14 @@ async function decrPage(): Promise<void> {
     scriptConfigStore.removePage(currentPage.value);
   }
   currentPage.value--;
-  // Preload page before
-  if (currentPage.value > 1) {
-    await loadPage(currentPage.value - 1);
-  }
+  await loadNeighbourPages(currentPage.value);
 }
 
 async function incrPage(): Promise<void> {
   clearSelection();
   currentPage.value++;
   await loadPage(currentPage.value);
-  // Preload next page
-  await loadPage(currentPage.value + 1);
+  await loadNeighbourPages(currentPage.value);
 }
 
 async function goToPageInner(page: number): Promise<void> {
@@ -465,7 +480,7 @@ async function goToPageInner(page: number): Promise<void> {
   }
   await loadPage(page);
   currentPage.value = page;
-  await loadPage(page + 1);
+  await loadNeighbourPages(page);
 }
 
 async function goToPage(): Promise<void> {
@@ -893,10 +908,10 @@ async function loadBoundaryLines(): Promise<void> {
   const { page: startPage, lineIndex: startIndex } = bulkEditStart.value;
   const { page: endPage, lineIndex: endIndex } = bulkEditEnd.value;
 
-  // The neighbours may sit on an adjacent page (a soft-deleted row can push the nearest
-  // live one past the page edge), so make sure both are loaded.
-  if (startPage > 1) await loadPage(startPage - 1);
-  await loadPage(endPage + 1);
+  // The neighbours may sit on another page (a soft-deleted row can push the nearest
+  // live one past the page edge), so make sure both are loaded. The selection never
+  // leaves one page, so startPage is endPage.
+  await loadNeighbourPages(startPage);
 
   // getPreviousLine/getNextLine skip soft-deleted rows, which a raw `lines[i - 1]` would
   // wrongly offer as the boundary. The selection never leaves the current page (it is
@@ -979,6 +994,7 @@ onMounted(async () => {
     scriptStore.getStageDirectionStyles(),
     scriptConfigStore.getScriptConfigStatus(),
     scriptStore.getCuts(),
+    scriptStore.getMaxPage(),
   ]);
 
   linePartCuts.value = [...scriptStore.cuts];

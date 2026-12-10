@@ -10,6 +10,32 @@ function checkIsUntaggedStageDirection(line: ScriptLine): boolean {
   );
 }
 
+/**
+ * The nearest page with lines before (`step` -1) or after (`step` 1) page `from`, no
+ * further than page `lastPage`; null if there is none. Page numbers can have gaps:
+ * deleting a scene leaves its pages empty, and the script may start after page 1.
+ */
+export function findPageWithLines(
+  from: number,
+  step: 1 | -1,
+  lastPage: number,
+  getPage: (page: number) => ScriptLine[]
+): number | null {
+  for (let page = from + step; page >= 1 && page <= lastPage; page += step) {
+    if (getPage(page).length > 0) return page;
+  }
+  return null;
+}
+
+/** The last line on any page before `page`, or null. */
+export function lastLineBefore(
+  page: number,
+  getPage: (page: number) => ScriptLine[]
+): ScriptLine | null {
+  const previousPage = findPageWithLines(page, -1, page, getPage);
+  return previousPage == null ? null : (getPage(previousPage).at(-1) ?? null);
+}
+
 export function getPreviousLineAcrossPages(
   current: ScriptLine,
   getPage: (page: number) => ScriptLine[]
@@ -17,13 +43,7 @@ export function getPreviousLineAcrossPages(
   const page = getPage(current.page ?? 0);
   const idx = page.indexOf(current);
   if (idx > 0) return page[idx - 1];
-  let loopPageNo = (current.page ?? 0) - 1;
-  while (loopPageNo >= 1) {
-    const loopPage = getPage(loopPageNo);
-    if (loopPage.length > 0) return loopPage[loopPage.length - 1];
-    loopPageNo -= 1;
-  }
-  return null;
+  return lastLineBefore(current.page ?? 0, getPage);
 }
 
 function needsActSceneLabel(

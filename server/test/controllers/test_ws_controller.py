@@ -25,17 +25,24 @@ from tornado.httpclient import HTTPRequest
 from tornado.testing import gen_test
 from tornado.websocket import WebSocketClosedError, websocket_connect
 
+import services.script_draft_status
 from controllers.ws_controller import WebSocketController
 from digi_server.logger import get_logger
 from digi_server.settings import get_version
 from models import models
-from models.script import Script
+from models.script import (
+    Script,
+    ScriptLine,
+    ScriptLineRevisionAssociation,
+    ScriptLineType,
+)
 from models.script_draft import ScriptDraft
 from models.session import Interval, Session, ShowSession
-from models.show import Act, Show
+from models.show import Act, Scene, Show
 from models.user import User
 from rbac.role import Role
 from services.password_service import PasswordService
+from services.script_draft_status import WS_ACTION as DRAFT_STATUS_ACTION
 from test.conftest import DigiScriptTestCase
 from test.helpers.auth_fixtures import bump_token_version, craft_token, make_user
 from test.helpers.script_fixtures import create_show_script_revision
@@ -50,6 +57,19 @@ from utils.web.request_size_metrics import ws_message_bytes
 from utils.web.ws_session_lifecycle import FINALISE_ATTEMPTS
 
 
+def _skip_draft_status_pushes(ws):
+    """Make *ws*'s ``read_message`` skip ``GET_SCRIPT_DRAFT_STATUS`` messages."""
+    original = ws.read_message
+
+    async def read_message(*args, **kwargs):
+        while True:
+            raw = await original(*args, **kwargs)
+            if raw is None or json.loads(raw).get("ACTION") != DRAFT_STATUS_ACTION:
+                return raw
+
+    ws.read_message = read_message
+
+
 class _WSTestHelpers:
     """Shared WS test helpers.
 
@@ -60,14 +80,19 @@ class _WSTestHelpers:
     inheritance would silently re-run under the subclass too).
     """
 
-    async def _connect_and_auth(self, user_id=None):
+    async def _connect_and_auth(self, user_id=None, keep_draft_status=False):
         """Connect WS and authenticate.
 
         :param user_id: User ID to authenticate as. If None, no auth is done.
+        :param keep_draft_status: Deliver ``GET_SCRIPT_DRAFT_STATUS`` pushes. They
+            are skipped by default: they follow editor and draft changes, and most
+            tests here read the other messages of those flows by position.
         :returns: Tuple of (ws, internal_uuid).
         """
         ws_url = self.get_url("/api/v1/ws").replace("http://", "ws://")
         ws = await websocket_connect(ws_url)
+        if not keep_draft_status:
+            _skip_draft_status_pushes(ws)
         msg = await ws.read_message()
         uuid = json.loads(msg)["DATA"]
         await ws.read_message()  # GET_SETTINGS
@@ -1562,6 +1587,211 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         self.assertEqual(0, len(room.doc.get("pages", type=pycrdt.Map)["2"]))
 
         ws.close()
+
+
+class TestScriptDraftStatusPush(_WSTestHelpers, DigiScriptTestCase):
+    """``GET_SCRIPT_DRAFT_STATUS`` is pushed when the script draft status changes."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="admin", password="hashed", is_admin=True)
+            session.add(admin)
+            session.flush()
+            self.admin_id = admin.id
+            show, _script, revision = create_show_script_revision(session)
+            self.show_id = show.id
+            self.revision_id = revision.id
+            session.commit()
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+        self._app.digi_settings.settings["collaborative_script_editing"].set_value(True)
+
+    @gen_test
+    async def test_editor_starting_and_stopping_is_pushed(self):
+        ws, _ = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        await ws.write_message(
+            json.dumps({"OP": "REQUEST_SCRIPT_EDIT", "DATA": {"collab": True}})
+        )
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual(
+            {"state": "editing", "revision_ids": [self.revision_id]}, msg["DATA"]
+        )
+
+        await ws.write_message(json.dumps({"OP": "STOP_SCRIPT_EDIT", "DATA": {}}))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual({"state": "none", "revision_ids": []}, msg["DATA"])
+
+    @gen_test
+    async def test_discarding_a_draft_is_pushed(self):
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path="/none"))
+            session.commit()
+        await services.script_draft_status.push_if_changed(self._app)
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual(
+            {"state": "draft", "revision_ids": [self.revision_id]}, msg["DATA"]
+        )
+
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.admin_id}
+        )
+        response = await self.http_client.fetch(
+            HTTPRequest(
+                self.get_url("/api/v1/show/script/draft"),
+                method="DELETE",
+                headers={"Authorization": f"Bearer {token}"},
+            ),
+            raise_error=False,
+        )
+        self.assertEqual(200, response.code)
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual({"state": "none", "revision_ids": []}, msg["DATA"])
+
+    @gen_test
+    async def test_the_first_check_pushes_and_an_unchanged_one_does_not(self):
+        """After a restart nothing is known about what clients last saw."""
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            await services.script_draft_status.push_if_changed(self._app)
+            await services.script_draft_status.push_if_changed(self._app)
+        sender.assert_awaited_once_with(
+            "NOOP", DRAFT_STATUS_ACTION, {"state": "none", "revision_ids": []}
+        )
+
+    @gen_test
+    async def test_a_failed_send_is_retried_by_the_next_check(self):
+        sender = mock.AsyncMock(side_effect=[TypeError("closed socket"), None])
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            await services.script_draft_status.push_if_changed(self._app)
+            await services.script_draft_status.push_if_changed(self._app)
+        self.assertEqual(2, sender.await_count)
+
+    @gen_test
+    async def test_another_show_is_pushed_even_with_the_same_status(self):
+        with self._app.get_db().sessionmaker() as session:
+            other, _script, _revision = create_show_script_revision(session)
+            other_id = other.id
+            session.commit()
+        sender = mock.AsyncMock()
+        with mock.patch.object(self._app, "ws_send_to_all", sender):
+            await services.script_draft_status.push_if_changed(self._app)
+            self._app.digi_settings.settings["current_show"].set_value(other_id)
+            await services.script_draft_status.push_if_changed(self._app)
+        self.assertEqual(2, sender.await_count)
+
+    @gen_test
+    async def test_the_check_is_scheduled_even_when_the_broadcast_fails(self):
+        broken = mock.Mock()
+        broken.write_message.return_value = None  # a closed socket
+        with (
+            mock.patch.object(services.script_draft_status, "IOLoop"),
+            mock.patch("digi_server.app_server.schedule_draft_status_push") as schedule,
+        ):
+            self._app.clients.append(broken)
+            try:
+                with self.assertRaises(TypeError):
+                    await self._app.ws_send_to_all(
+                        "NOOP", "GET_SCRIPT_CONFIG_STATUS", {}
+                    )
+            finally:
+                self._app.clients.remove(broken)
+        schedule.assert_called_once_with(self._app)
+
+    @gen_test
+    async def test_cut_mode_starting_and_stopping_is_pushed(self):
+        ws, _ = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        await ws.write_message(json.dumps({"OP": "REQUEST_SCRIPT_CUTS", "DATA": {}}))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("editing", msg["DATA"]["state"])
+
+        await ws.write_message(json.dumps({"OP": "STOP_SCRIPT_EDIT", "DATA": {}}))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("none", msg["DATA"]["state"])
+
+    @gen_test
+    async def test_an_editor_disconnecting_is_pushed(self):
+        ws, _ = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        await ws.write_message(
+            json.dumps({"OP": "REQUEST_SCRIPT_EDIT", "DATA": {"collab": True}})
+        )
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("editing", msg["DATA"]["state"])
+
+        # Disconnect without the reconnect grace period holding the edit lock.
+        self._app.pending_disconnects.grace_seconds = 0
+        ws.close()
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual("none", msg["DATA"]["state"])
+
+    @gen_test
+    async def test_a_viewer_is_told_when_a_delete_closes_the_room(self):
+        with self._app.get_db().sessionmaker() as session:
+            act = Act(show_id=self.show_id, name="Act", interval_after=False)
+            session.add(act)
+            session.flush()
+            scene = Scene(show_id=self.show_id, act_id=act.id, name="Scene")
+            session.add(scene)
+            session.flush()
+            act.first_scene_id = scene.id
+            session.get(Show, self.show_id).first_act_id = act.id
+            line = ScriptLine(
+                act_id=act.id,
+                scene_id=scene.id,
+                page=1,
+                line_type=ScriptLineType.DIALOGUE,
+            )
+            session.add(line)
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=line.id
+                )
+            )
+            scene_id = scene.id
+            session.commit()
+        viewer, _ = await self._connect_and_auth(self.admin_id)
+        await self._join_room(viewer)
+
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.admin_id}
+        )
+        response = await self.http_client.fetch(
+            HTTPRequest(
+                self.get_url(f"/api/v1/show/scene?id={scene_id}"),
+                method="DELETE",
+                headers={"Authorization": f"Bearer {token}"},
+            ),
+            raise_error=False,
+        )
+        self.assertEqual(200, response.code, response.body)
+        await self._read_until(viewer, action="ROOM_CLOSED")
+        self.assertIsNone(self._app.room_manager.get_active_room())
+
+    @gen_test
+    async def test_a_checkpoint_is_pushed(self):
+        observer, _ = await self._connect_and_auth(
+            self.admin_id, keep_draft_status=True
+        )
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        room.doc.get("meta", type=pycrdt.Map)["edited"] = "yes"
+        self.assertTrue(await manager.checkpoint_if_dirty(room))
+        msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        while msg["DATA"]["state"] != "draft":
+            msg, _ = await self._read_until(observer, action=DRAFT_STATUS_ACTION)
+        self.assertEqual([self.revision_id], msg["DATA"]["revision_ids"])
 
 
 class TestLiveSessionGuards(_WSTestHelpers, DigiScriptTestCase):

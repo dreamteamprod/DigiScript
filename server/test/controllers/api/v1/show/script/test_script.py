@@ -1,3 +1,6 @@
+import uuid
+
+import pycrdt
 import tornado.escape
 from sqlalchemy import select
 
@@ -14,6 +17,7 @@ from models.script import (
 from models.show import Act, Character, CharacterGroup, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
+from test.helpers.delete_fixtures import DeleteApiMixin
 
 
 class TestScriptController(DigiScriptTestCase):
@@ -2322,3 +2326,141 @@ class TestPostNewPageAfterEmptyingAMiddlePage(_ScriptPatchTestSetup):
     # it pre-commit, where it actually would manifest if it ever did (e.g. via
     # a migration that disables FK enforcement, as this PR's other findings
     # already established is possible).
+
+
+class TestScriptPageWritesAcrossGaps(DeleteApiMixin, DigiScriptTestCase):
+    """Deleting a scene leaves pages with no lines (pages are never renumbered), and
+    the script may then start after page 1. Pages must still be writable."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+        self.act = self.add_act("Act 1")
+        self.scenes = [self.add_scene(self.act, f"Scene {n}") for n in range(1, 5)]
+        for page, scene in enumerate(self.scenes, start=1):
+            self.post_page(self.act, scene, page, 2)
+
+    def delete_pages(self, *pages):
+        for page in pages:
+            self.delete("scene", self.scenes[page - 1])
+
+    def page_lines(self, page):
+        code, body = self.api("GET", f"/api/v1/show/script?page={page}")
+        self.assertEqual(200, code, body)
+        return body["lines"]
+
+    def walked_pages(self):
+        """The page of each line, in list order; fails unless it is one list."""
+        order = self.walk_revision(self.revision_id)
+        with self._app.get_db().sessionmaker() as session:
+            return [session.get(ScriptLine, line_id).page for line_id in order]
+
+    def patch_page(self, page, lines, expected=200, **status):
+        code, body = self.api(
+            "PATCH",
+            f"/api/v1/show/script?page={page}",
+            {
+                "page": lines,
+                "status": {
+                    "added": [],
+                    "updated": [],
+                    "deleted": [],
+                    "inserted": [],
+                    **status,
+                },
+            },
+        )
+        self.assertEqual(expected, code, body)
+
+    def new_line(self, page):
+        return self.line_payload(self.act, self.scenes[-1], page)
+
+    def test_post_before_the_new_start_of_the_script(self):
+        self.delete_pages(1)
+        self.post_page(self.act, self.scenes[1], 1, 2)
+        self.assertEqual([1, 1, 2, 2, 3, 3, 4, 4], self.walked_pages())
+        self.assertEqual(2, len(self.page_lines(1)))
+        self.assertEqual(2, len(self.page_lines(2)))
+
+    def test_post_into_any_page_of_a_longer_gap(self):
+        self.delete_pages(2, 3)
+        self.post_page(self.act, self.scenes[0], 3, 2)
+        self.assertEqual([1, 1, 3, 3, 4, 4], self.walked_pages())
+        self.post_page(self.act, self.scenes[0], 2, 2)
+        self.assertEqual([1, 1, 2, 2, 3, 3, 4, 4], self.walked_pages())
+
+    def test_post_after_a_page_that_follows_a_gap(self):
+        self.delete_pages(3)
+        self.post_page(self.act, self.scenes[3], 5, 2)
+        self.assertEqual([1, 1, 2, 2, 4, 4, 5, 5], self.walked_pages())
+
+    def test_post_further_than_one_page_past_the_end_is_refused(self):
+        code, body = self.api("POST", "/api/v1/show/script?page=6", [self.new_line(6)])
+        self.assertEqual(400, code, body)
+        self.assertEqual([1, 1, 2, 2, 3, 3, 4, 4], self.walked_pages())
+
+    def test_patch_the_new_first_page(self):
+        self.delete_pages(1)
+        lines = self.page_lines(2)
+        lines[0]["line_parts"][0]["line_text"] = "Changed"
+        self.patch_page(2, lines, updated=[0])
+        self.assertEqual([2, 2, 3, 3, 4, 4], self.walked_pages())
+        self.assertEqual("Changed", self.page_lines(2)[0]["line_parts"][0]["line_text"])
+
+    def test_patch_append_to_the_new_first_page(self):
+        self.delete_pages(1)
+        lines = self.page_lines(2) + [self.new_line(2)]
+        self.patch_page(2, lines, added=[2])
+        self.assertEqual([2, 2, 2, 3, 3, 4, 4], self.walked_pages())
+        self.assertEqual(3, len(self.page_lines(2)))
+
+    def test_patch_replace_the_first_line_of_the_script(self):
+        """The new line has nothing before it once the old first line is deleted."""
+        self.delete_pages(1)
+        for status in ("inserted", "added"):
+            with self.subTest(status):
+                old = self.page_lines(2)
+                lines = [old[0], self.new_line(2), *old[1:]]
+                self.patch_page(2, lines, deleted=[0], **{status: [1]})
+                self.assertEqual([2, 2, 3, 3, 4, 4], self.walked_pages())
+                self.assertNotEqual(old[0]["id"], self.page_lines(2)[0]["id"])
+
+    def test_the_collaborative_editor_can_write_into_a_gap(self):
+        self.delete_pages(1, 3)
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        pages = room.doc.get("pages", type=pycrdt.Map)
+        for number in ("1", "3"):
+            self.assertEqual(0, len(pages[number]))
+            _add_new_line_to_page(
+                pages[number], self.act, self.scenes[-1], self.character_id
+            )
+
+        async def save():
+            with self._app.get_db().sessionmaker() as session:
+                await room.save_draft(session)
+
+        self.io_loop.run_sync(save)
+        self.assertEqual([1, 2, 2, 3, 4, 4], self.walked_pages())
+
+
+def _add_new_line_to_page(page_array, act_id, scene_id, character_id):
+    """Add an unsaved dialogue line to a Y.Doc page, as the client writer does."""
+    line = pycrdt.Map()
+    page_array.append(line)
+    line["_id"] = str(uuid.uuid4())
+    line["act_id"] = act_id
+    line["scene_id"] = scene_id
+    line["line_type"] = ScriptLineType.DIALOGUE.value
+    line["stage_direction_style_id"] = 0
+    parts = pycrdt.Array()
+    line["parts"] = parts
+    part = pycrdt.Map()
+    parts.append(part)
+    part["_id"] = str(uuid.uuid4())
+    part["part_index"] = 0
+    part["character_id"] = character_id
+    part["character_group_id"] = 0
+    part["line_text"] = pycrdt.Text("Written into the gap")

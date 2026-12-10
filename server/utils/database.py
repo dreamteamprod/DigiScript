@@ -84,6 +84,16 @@ class DigiSQLAlchemy:
         # This allows existing code like `db.sessionmaker()` to work
         self.sessionmaker = self._create_session_context
 
+    def set_session_info(self, key: str, value) -> None:
+        """Make *value* available as ``session.info[key]`` on every new session.
+
+        :param key: The info key.
+        :param value: The value.
+        """
+        info = dict(self._sessionmaker.kw.get("info") or {})
+        info[key] = value
+        self._sessionmaker.configure(info=info)
+
     def _create_session_context(self):
         """Create a session context manager.
 

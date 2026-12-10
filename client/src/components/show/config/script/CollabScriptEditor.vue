@@ -367,6 +367,7 @@ import { useUserStore } from '@/stores/user';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useWebSocket } from '@/composables/useWebSocket';
 import { useDraftPages } from '@/composables/useDraftPages';
+import { lastLineBefore } from '@/composables/useScriptNavigation';
 import { useDraftWriter } from '@/composables/useDraftWriter';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
 import { useConfirm } from '@/composables/useConfirm';
@@ -850,7 +851,7 @@ const viewerLines = computed<ScriptLine[]>(() => scriptStore.getScriptPage(curre
 
 function viewerPreviousLine(index: number): ScriptLine | null {
   if (index > 0) return viewerLines.value[index - 1] ?? null;
-  return scriptStore.getScriptPage(currentPage.value - 1).at(-1) ?? null;
+  return lastLineBefore(currentPage.value, scriptStore.getScriptPage);
 }
 
 // Phase 4 Step C (extended for presence): tell everyone else in the room which
@@ -986,7 +987,7 @@ function insertLineAt(index: number, lineType: number): void {
 }
 
 async function loadViewerPage(page: number): Promise<void> {
-  if (page > 1) await scriptStore.loadScriptPage(page - 1);
+  await scriptStore.loadPreviousPageWithLines(page);
   await scriptStore.loadScriptPage(page);
 }
 
