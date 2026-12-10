@@ -1,5 +1,9 @@
 """Unit tests for block computation utilities."""
 
+import unittest
+
+from sqlalchemy import select
+
 from models.show import Scene, Show
 from models.stage import (
     CrewAssignment,
@@ -18,10 +22,14 @@ from test.helpers.stage_fixtures import (
 )
 from utils.show.block_computation import (
     Block,
+    _load_allocations,
+    assignment_item_key,
     compute_blocks_for_prop,
     compute_blocks_for_scenery,
     delete_orphaned_assignments_for_prop,
     delete_orphaned_assignments_for_scenery,
+    find_affected_crew_assignments,
+    find_affected_items,
     find_orphaned_assignments_for_prop,
     find_orphaned_assignments_for_scenery,
     get_ordered_scenes_by_act,
@@ -29,6 +37,7 @@ from utils.show.block_computation import (
     is_valid_set_boundary,
     is_valid_strike_boundary,
 )
+from utils.show.running_order import OrderedAct
 
 
 class TestGetOrderedScenesByAct(DigiScriptTestCase):
@@ -703,3 +712,265 @@ class TestRobustWalking(DigiScriptTestCase):
             self.assertEqual(
                 {act_id: scene_ids}, {a: [s.id for s in ss] for a, ss in result.items()}
             )
+
+
+class TestFindAffectedItems(unittest.TestCase):
+    """The item-level crew rule, on plain data.
+
+    Act 1 has scenes 1-6, act 2 has scenes 7-8. The prop is allocated to 1-3 and 5-6
+    (two blocks, separated by the unallocated scene 4); the scenery to 7-8.
+    """
+
+    PROP = ("prop", 1)
+    SCENERY = ("scenery", 1)
+    ALLOCATIONS = {PROP: {1, 2, 3, 5, 6}, SCENERY: {7, 8}}
+    OLD = [OrderedAct(10, [1, 2, 3, 4, 5, 6]), OrderedAct(20, [7, 8])]
+
+    def test_table(self):
+        moved, changed = "scene_moved", "block_changed"
+        rows = [
+            ("unchanged", [(10, [1, 2, 3, 4, 5, 6]), (20, [7, 8])], {}),
+            (
+                "allocated scene moved within its block",
+                [(10, [1, 3, 2, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: moved},
+            ),
+            (
+                "allocated scene moved to the other block",
+                [(10, [1, 2, 4, 5, 6, 3]), (20, [7, 8])],
+                {self.PROP: moved},
+            ),
+            (
+                "unallocated separator moved: the blocks merge",
+                [(10, [1, 2, 3, 5, 6, 4]), (20, [7, 8])],
+                {self.PROP: changed},
+            ),
+            (
+                "allocated scene moved to another act",
+                [(10, [1, 3, 4, 5, 6]), (20, [7, 2, 8])],
+                {self.PROP: moved, self.SCENERY: changed},
+            ),
+            (
+                "scenes of the other act swapped: only that act's item",
+                [(10, [1, 2, 3, 4, 5, 6]), (20, [8, 7])],
+                {self.SCENERY: moved},
+            ),
+            (
+                "whole acts swapped: blocks are unchanged",
+                [(20, [7, 8]), (10, [1, 2, 3, 4, 5, 6])],
+                {},
+            ),
+            (
+                "new scene added inside a block: adds never affect anything",
+                [(10, [1, 2, 99, 3, 4, 5, 6]), (20, [7, 8, 98])],
+                {},
+            ),
+            (
+                "allocated scene deleted: its block changes",
+                [(10, [1, 3, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: changed},
+            ),
+            (
+                "separator deleted: the blocks merge",
+                [(10, [1, 2, 3, 5, 6]), (20, [7, 8])],
+                {self.PROP: changed},
+            ),
+        ]
+        for name, new, expected in rows:
+            with self.subTest(name):
+                found = find_affected_items(
+                    self.OLD, [OrderedAct(a, s) for a, s in new], self.ALLOCATIONS
+                )
+                self.assertEqual(expected, found)
+
+    def test_reordering_whole_acts_keeps_an_item_used_in_several_of_them(self):
+        old = [
+            OrderedAct(10, [1, 2]),
+            OrderedAct(20, [3, 4]),
+            OrderedAct(30, [5, 6]),
+        ]
+        allocations = {self.PROP: {1, 3, 5}, self.SCENERY: {1, 2, 4, 5, 6}}
+        first, second, third = old
+        for name, new in (
+            ("first two swapped", [second, first, third]),
+            ("last act to the front", [third, first, second]),
+            ("reversed", [third, second, first]),
+        ):
+            with self.subTest(name):
+                self.assertEqual({}, find_affected_items(old, new, allocations))
+
+    def test_deleting_an_unallocated_scene_outside_any_block_changes_nothing(self):
+        old = [OrderedAct(10, [1, 2, 3, 4, 5, 6, 9]), OrderedAct(20, [7, 8])]
+        new = [OrderedAct(10, [1, 2, 3, 4, 5, 6]), OrderedAct(20, [7, 8])]
+        self.assertEqual({}, find_affected_items(old, new, self.ALLOCATIONS))
+
+    def test_scenes_entering_the_order(self):
+        # scene 9 is not in the old order; the prop may or may not be allocated to it
+        rows = [
+            (
+                "allocated scene placed at the end of a block extends it",
+                {self.PROP: {1, 2, 3, 5, 6, 9}},
+                [(10, [1, 2, 3, 9, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: "block_changed"},
+            ),
+            (
+                "allocated scene placed beside a block, leaving a boundary behind",
+                {self.PROP: {1, 2, 3, 5, 6, 9}},
+                [(10, [1, 2, 9, 3, 4, 5, 6]), (20, [7, 8])],
+                {self.PROP: "block_changed"},
+            ),
+            (
+                "unallocated scene placed inside a block",
+                self.ALLOCATIONS,
+                [(10, [1, 9, 2, 3, 4, 5, 6]), (20, [7, 8])],
+                {},
+            ),
+            (
+                "act brought into the order with an allocated scene",
+                {self.PROP: {1, 2, 3, 5, 6}, self.SCENERY: {7, 8, 31}},
+                [(10, [1, 2, 3, 4, 5, 6]), (20, [7, 8]), (30, [31])],
+                {self.SCENERY: "block_changed"},
+            ),
+        ]
+        for name, allocations, new, expected in rows:
+            with self.subTest(name):
+                found = find_affected_items(
+                    self.OLD, [OrderedAct(a, s) for a, s in new], allocations
+                )
+                self.assertEqual(expected, found)
+
+    def test_an_item_with_no_allocations_is_never_affected(self):
+        new = [OrderedAct(10, [6, 5, 4, 3, 2, 1]), OrderedAct(20, [8, 7])]
+        self.assertEqual({}, find_affected_items(self.OLD, new, {self.PROP: set()}))
+
+
+class TestFindAffectedCrewAssignments(DigiScriptTestCase):
+    """An affected item loses every crew assignment it has, set and strike alike.
+
+    Scenes 1-3 and 5-6 are allocated to one prop in two blocks, separated by the
+    unallocated scene 4; the scenery is allocated to scenes 1-2 of act 2.
+    """
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            self.show_id = create_show(session)
+            self.act_id, scenes = create_act_with_scenes(
+                session, self.show_id, "Act 1", 6, link_to_show=True
+            )
+            self.s = dict(enumerate(scenes, start=1))
+            self.act2_id, (self.t1, self.t2) = create_act_with_scenes(
+                session, self.show_id, "Act 2", 2
+            )
+            _, self.prop_id = create_prop(session, self.show_id)
+            _, self.scenery_id = create_scenery(session, self.show_id)
+            self.crew_id = create_crew(session, self.show_id)
+            for n in (1, 2, 3, 5, 6):
+                session.add(PropsAllocation(props_id=self.prop_id, scene_id=self.s[n]))
+            for n, kind in ((1, "set"), (3, "strike"), (5, "set"), (6, "strike")):
+                session.add(
+                    CrewAssignment(
+                        crew_id=self.crew_id,
+                        scene_id=self.s[n],
+                        assignment_type=kind,
+                        prop_id=self.prop_id,
+                    )
+                )
+            for scene_id in (self.t1, self.t2):
+                session.add(
+                    SceneryAllocation(scenery_id=self.scenery_id, scene_id=scene_id)
+                )
+            for scene_id, kind in ((self.t1, "set"), (self.t2, "strike")):
+                session.add(
+                    CrewAssignment(
+                        crew_id=self.crew_id,
+                        scene_id=scene_id,
+                        assignment_type=kind,
+                        scenery_id=self.scenery_id,
+                    )
+                )
+            session.commit()
+        self.old = [
+            OrderedAct(self.act_id, [self.s[n] for n in range(1, 7)]),
+            OrderedAct(self.act2_id, [self.t1, self.t2]),
+        ]
+
+    def _affected(self, act1_scenes, act2_scenes=None, ignore=()):
+        """Return ``{(item type, assignment type, scene id, reason)}``."""
+        new = [
+            OrderedAct(self.act_id, [self.s[n] for n in act1_scenes]),
+            OrderedAct(self.act2_id, list(act2_scenes or [self.t1, self.t2])),
+        ]
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            found = find_affected_crew_assignments(
+                session, show, self.old, new, [self.s[n] for n in ignore]
+            )
+            return {
+                (
+                    "prop" if a.prop_id is not None else "scenery",
+                    a.assignment_type,
+                    a.scene_id,
+                    reason,
+                )
+                for a, reason in found
+            }
+
+    def prop_assignments(self, reason, skip=()):
+        return {
+            ("prop", kind, self.s[n], reason)
+            for n, kind in ((1, "set"), (3, "strike"), (5, "set"), (6, "strike"))
+            if n not in skip
+        }
+
+    def test_an_item_on_a_moved_scene_loses_all_its_assignments(self):
+        self.assertEqual(
+            self.prop_assignments("scene_moved"), self._affected([1, 2, 3, 4, 6, 5])
+        )
+
+    def test_a_merged_block_loses_all_its_assignments(self):
+        self.assertEqual(
+            self.prop_assignments("block_changed"),
+            self._affected([1, 2, 3, 5, 6, 4]),
+        )
+
+    def test_unaffected_items_keep_everything(self):
+        self.assertEqual(set(), self._affected([1, 2, 3, 4, 5, 6]))
+        # only the scenery's act changes
+        self.assertEqual(
+            {
+                ("scenery", "set", self.t1, "scene_moved"),
+                ("scenery", "strike", self.t2, "scene_moved"),
+            },
+            self._affected([1, 2, 3, 4, 5, 6], [self.t2, self.t1]),
+        )
+
+    def test_assignments_on_deleted_scenes_are_not_reported(self):
+        # set@1 goes with scene 1; the rest of the prop's assignments are removed
+        self.assertEqual(
+            self.prop_assignments("block_changed", skip=(1,)),
+            self._affected([2, 3, 4, 5, 6], ignore=[1]),
+        )
+
+    def test_other_shows_allocations_are_not_loaded(self):
+        with self._app.get_db().sessionmaker() as session:
+            other_show = create_show(session, "Other show")
+            _, other_prop = create_prop(session, other_show, name="Other")
+            session.add(PropsAllocation(props_id=other_prop, scene_id=self.s[4]))
+            _, other_scenery = create_scenery(session, other_show, name="Other flat")
+            session.add(SceneryAllocation(scenery_id=other_scenery, scene_id=self.s[4]))
+            session.commit()
+            allocations = _load_allocations(session, session.get(Show, self.show_id))
+        self.assertNotIn(("prop", other_prop), allocations)
+        self.assertNotIn(("scenery", other_scenery), allocations)
+        self.assertEqual(
+            {("prop", self.prop_id), ("scenery", self.scenery_id)}, set(allocations)
+        )
+
+    def test_assignment_item_key(self):
+        with self._app.get_db().sessionmaker() as session:
+            keys = {
+                assignment_item_key(a)
+                for a in session.scalars(select(CrewAssignment)).all()
+            }
+        self.assertEqual({("prop", self.prop_id), ("scenery", self.scenery_id)}, keys)

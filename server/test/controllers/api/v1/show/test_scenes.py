@@ -254,6 +254,90 @@ class TestAddSceneAtPosition(RunningOrderApiMixin, DigiScriptTestCase):
         self.assertEqual([second], self.walked().detached_scene_walks[loose])
 
 
+class TestSceneScriptRules(RunningOrderApiMixin, DigiScriptTestCase):
+    """Changing a scene's act is judged by the running-order rules."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+
+    def test_moving_a_scripted_scene_to_another_act_is_refused_by_patch(self):
+        self.make_scripted_pair()
+        before = self.db_chains()
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": self.s2, "act_id": self.act2, "name": "Scene 2"},
+        )
+        self.assertEqual(409, code)
+        self.assertEqual("change_of_act", body["reason"])
+        self.assertEqual(before, self.db_chains())
+
+    def test_change_of_act_is_refused_for_a_scripted_scene_not_in_the_order(self):
+        self.make_scripted_pair()
+        with self._app.get_db().sessionmaker() as session:
+            # break the chain: scene 2 is no longer reachable
+            session.get(Scene, self.s2).previous_scene_id = None
+            session.get(Scene, self.s1).previous_scene_id = None
+            session.commit()
+        self.assertIn(self.s2, self.not_in_order()["scenes"])
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": self.s2, "act_id": self.act2, "name": "Scene 2"},
+        )
+        self.assertEqual(409, code)
+        self.assertEqual("change_of_act", body["reason"])
+
+    def test_unscripted_scene_patch_to_another_act_goes_to_the_end(self):
+        self.make_scripted_pair()
+        free = self.add_scene(self.act1, "Free")
+        code, body = self.api(
+            "PATCH",
+            "/api/v1/show/scene",
+            {"scene_id": free, "act_id": self.act2, "name": "Free"},
+        )
+        self.assertEqual(200, code, body)
+        self.assertEqual(
+            [(self.act1, [self.s1, self.s2]), (self.act2, [self.s3, free])],
+            self.order_of(),
+        )
+
+
+class TestSceneResponses(RunningOrderApiMixin, DigiScriptTestCase):
+    """Every response that can change the chains carries the new order token."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_order_show()
+
+    def test_every_chain_change_returns_the_new_token(self):
+        a1 = self.add_act("A1")
+        a2 = self.add_act("A2")
+        s1 = self.add_scene(a1, "S1")
+        s2 = self.add_scene(a1, "S2")
+        changes = {
+            "PATCH with a change of act": (
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": s1, "act_id": a2, "name": "S1"},
+            ),
+            "PATCH of the name only": (
+                "PATCH",
+                "/api/v1/show/scene",
+                {"scene_id": s1, "act_id": a2, "name": "Renamed"},
+            ),
+            "DELETE": ("DELETE", f"/api/v1/show/scene?id={s2}", None),
+        }
+        for name, (method, path, request) in changes.items():
+            with self.subTest(name):
+                code, body = self.api(method, path, request)
+                self.assertEqual(200, code, body)
+                self.assertEqual(self.get_order()["token"], body["token"])
+                self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual([(a1, []), (a2, [s1])], self.order_of())
+
+
 class TestSceneOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
     """Scenes outside the order, and other shows' scenes."""
 

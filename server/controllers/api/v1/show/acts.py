@@ -13,11 +13,15 @@ from controllers.api.constants import (
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
+from controllers.api.v1.show.order import respond_refused
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
 from services.running_order_service import (
+    ChangeRefused,
+    DraftBlocked,
     add_act_to_order,
+    current_token,
     is_whole_number,
     move_scene_to_front,
     notify_order_changed,
@@ -84,7 +88,7 @@ class ActController(BaseAPIController):
                 )
                 try:
                     index, after_id = parse_position(data, "after_act_id")
-                    add_act_to_order(session, show, new_act, index, after_id)
+                    removed = add_act_to_order(session, show, new_act, index, after_id)
                 except PositionError as error:
                     session.rollback()
                     self.set_status(400)
@@ -95,9 +99,16 @@ class ActController(BaseAPIController):
                 session.commit()
 
                 self.set_status(200)
-                await self.finish({"id": new_id, "message": "Successfully added act"})
+                await self.finish(
+                    {
+                        "id": new_id,
+                        "message": "Successfully added act",
+                        "token": current_token(session, show),
+                        "removed_crew_assignments": removed,
+                    }
+                )
 
-                await notify_order_changed(self.application)
+                await notify_order_changed(self.application, removed)
             else:
                 self.set_status(404)
                 await self.finish({"message": ERROR_SHOW_NOT_FOUND})
@@ -149,6 +160,9 @@ class ActController(BaseAPIController):
                     await self.finish({"message": "Successfully updated act"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                    await self.application.ws_send_to_all(
+                        "NOOP", "GET_RUNNING_ORDER", {}
+                    )
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_ACT_NOT_FOUND})
@@ -186,15 +200,26 @@ class ActController(BaseAPIController):
                     # Rewrite the order without this act and its scenes (the next act
                     # becomes first if this one was), in the same transaction as the
                     # delete.
-                    remove_from_order(session, show, act_ids=[act_id])
+                    try:
+                        removed = remove_from_order(session, show, act_ids=[act_id])
+                    except (ChangeRefused, DraftBlocked) as error:
+                        session.rollback()
+                        await respond_refused(self, error)
+                        return
 
                     session.delete(session.get(Act, act_id))
                     session.commit()
 
                     self.set_status(200)
-                    await self.finish({"message": "Successfully deleted act"})
+                    await self.finish(
+                        {
+                            "message": "Successfully deleted act",
+                            "token": current_token(session, show),
+                            "removed_crew_assignments": removed,
+                        }
+                    )
 
-                    await notify_order_changed(self.application)
+                    await notify_order_changed(self.application, removed)
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_ACT_NOT_FOUND})
@@ -262,18 +287,28 @@ class FirstSceneController(BaseAPIController):
                 # Making a scene the first of its act is a reorder: move it to the
                 # front of the act through the engine rather than writing the pointer.
                 try:
-                    move_scene_to_front(session, show, act.id, scene_id)
+                    removed = move_scene_to_front(session, show, act.id, scene_id)
                 except PositionError as error:
                     session.rollback()
                     self.set_status(400)
                     await self.finish({"message": str(error)})
                     return
+                except (ChangeRefused, DraftBlocked) as error:
+                    session.rollback()
+                    await respond_refused(self, error)
+                    return
                 session.commit()
 
                 self.set_status(200)
-                await self.finish({"message": "Successfully set first scene"})
+                await self.finish(
+                    {
+                        "message": "Successfully set first scene",
+                        "token": current_token(session, show),
+                        "removed_crew_assignments": removed,
+                    }
+                )
 
-                await notify_order_changed(self.application)
+                await notify_order_changed(self.application, removed)
 
             else:
                 self.set_status(404)

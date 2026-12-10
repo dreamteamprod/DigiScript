@@ -11,19 +11,23 @@ For each block:
 """
 
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence, Set
+from typing import Dict, Iterable, List, Mapping, Sequence, Set, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.show import Scene, Show
 from models.stage import (
+    Crew,
     CrewAssignment,
     Props,
+    PropsAllocation,
     Scenery,
+    SceneryAllocation,
 )
 from utils.show.running_order import (
     OrderedAct,
+    moved_scenes,
     scenes_by_id,
     snapshot_from_show,
     walk_order,
@@ -154,6 +158,148 @@ def _compute_blocks(show: Show, allocated_scene_ids: Set[int]) -> List[Block]:
 
     order = walk_order(snapshot_from_show(show))
     return compute_blocks_from_order(order.acts, allocated_scene_ids)
+
+
+REASON_SCENE_MOVED = "scene_moved"
+REASON_BLOCK_CHANGED = "block_changed"
+
+ItemKey = Tuple[str, int]
+
+
+def assignment_item_key(assignment: CrewAssignment) -> ItemKey:
+    """Return ``("prop", id)`` or ``("scenery", id)`` for a crew assignment's item."""
+    if assignment.prop_id is not None:
+        return ("prop", assignment.prop_id)
+    return ("scenery", assignment.scenery_id)
+
+
+def _block_shapes(
+    order: Sequence[OrderedAct], allocated: Set[int]
+) -> Set[Tuple[int, ...]]:
+    """
+    Return an item's blocks as the scenes in each, ignoring the order of the blocks.
+
+    Blocks never span acts, so reordering whole acts only changes the order the
+    blocks come in. No two blocks share a scene, so a set loses nothing.
+    """
+    return {tuple(b.scene_ids) for b in compute_blocks_from_order(order, allocated)}
+
+
+def find_affected_items(
+    old_order: Sequence[OrderedAct],
+    new_order: Sequence[OrderedAct],
+    allocations: Mapping[ItemKey, Set[int]],
+) -> Dict[ItemKey, str]:
+    """
+    Decide which props and scenery items a change of running order affects.
+
+    An item is affected, and so loses *all* of its crew assignments, when either:
+
+    * ``scene_moved``: it is allocated to a scene that moved (see
+      :func:`utils.show.running_order.moved_scenes`; a change of act counts), or
+    * ``block_changed``: its blocks are not the same before and after the change (a
+      block starts, ends or contains different scenes: a separator moved, a deleted
+      scene left a block, blocks merged or split). An assignment that stops being on a
+      block boundary always means its blocks changed, so it is covered here.
+
+    An item that is not allocated to any moved scene, and has the same blocks before
+    and after, keeps everything; the order the blocks come in does not matter, so
+    reordering whole acts affects nothing. A scene that
+    enters the order (it was not in *old_order*) is left out of an item's new blocks
+    unless the item is allocated to it: so adding a new scene, which has no
+    allocations, never affects an item, while placing a scene the item *is* allocated
+    to changes its blocks (and so affects it, even if the scene's act is brought into
+    the order as a whole). Scenes missing from *new_order* (being deleted) simply leave
+    their blocks.
+
+    This is the single rule for every change of order (moves, deletes, changes of act);
+    it is pure so other callers can reuse it.
+
+    :param old_order: The running order before the change
+    :param new_order: The proposed running order
+    :param allocations: ``(item type, item id)`` to the scenes the item is allocated to
+    :returns: Each affected item, with the reason it was affected
+    """
+    old_scenes = {s for act in old_order for s in act.scenes}
+    moved = moved_scenes(list(old_order), list(new_order))
+    affected: Dict[ItemKey, str] = {}
+    for item, allocated in allocations.items():
+        if allocated & moved:
+            affected[item] = REASON_SCENE_MOVED
+            continue
+        # newcomers the item is not allocated to are transparent
+        kept_new = [
+            OrderedAct(
+                act.id, [s for s in act.scenes if s in old_scenes or s in allocated]
+            )
+            for act in new_order
+        ]
+        if _block_shapes(old_order, allocated) != _block_shapes(kept_new, allocated):
+            affected[item] = REASON_BLOCK_CHANGED
+    return affected
+
+
+def _load_allocations(session: Session, show: Show) -> Dict[ItemKey, Set[int]]:
+    """Return the scenes each of the show's props and scenery items is allocated to."""
+    allocations: Dict[ItemKey, Set[int]] = {}
+    for props_id, scene_id in session.execute(
+        select(PropsAllocation.props_id, PropsAllocation.scene_id)
+        .join(Props, Props.id == PropsAllocation.props_id)
+        .where(Props.show_id == show.id)
+    ):
+        allocations.setdefault(("prop", props_id), set()).add(scene_id)
+    for scenery_id, scene_id in session.execute(
+        select(SceneryAllocation.scenery_id, SceneryAllocation.scene_id)
+        .join(Scenery, Scenery.id == SceneryAllocation.scenery_id)
+        .where(Scenery.show_id == show.id)
+    ):
+        allocations.setdefault(("scenery", scenery_id), set()).add(scene_id)
+    return allocations
+
+
+def find_affected_crew_assignments(
+    session: Session,
+    show: Show,
+    old_order: Sequence[OrderedAct],
+    new_order: Sequence[OrderedAct],
+    ignore_scene_ids: Iterable[int] = (),
+) -> List[Tuple[CrewAssignment, str]]:
+    """
+    Find the crew assignments a change of running order invalidates.
+
+    Every assignment of every item :func:`find_affected_items` reports is returned,
+    on any scene, set and strike alike, with the item's reason.
+
+    Assignments on scenes in *ignore_scene_ids* (scenes being deleted, which take their
+    own assignments with them) are never reported.
+
+    :param session: Database session
+    :param show: The show
+    :param old_order: The running order before the change
+    :param new_order: The proposed running order
+    :param ignore_scene_ids: Scene IDs being deleted
+    :returns: ``(assignment, reason)`` pairs (assignments are not deleted here)
+    """
+    gone = set(ignore_scene_ids)
+    assignments = session.scalars(
+        select(CrewAssignment)
+        .join(Crew, Crew.id == CrewAssignment.crew_id)
+        .where(Crew.show_id == show.id)
+    ).all()
+    if not assignments:
+        return []
+
+    affected = find_affected_items(
+        old_order, new_order, _load_allocations(session, show)
+    )
+    result: List[Tuple[CrewAssignment, str]] = []
+    for assignment in assignments:
+        if assignment.scene_id in gone:
+            continue
+        reason = affected.get(assignment_item_key(assignment))
+        if reason:
+            result.append((assignment, reason))
+    return result
 
 
 def is_valid_set_boundary(

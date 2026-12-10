@@ -83,6 +83,15 @@ class TestMicrophoneSuggestRunningOrder(RunningOrderApiMixin, DigiScriptTestCase
         scenes = {int(s) for alloc in body["allocations"].values() for s in alloc}
         self.assertEqual({self.s1, self.s2, self.s3}, scenes)
 
+    def test_follows_the_current_order_after_a_reorder(self):
+        free = self.add_scene(self.act1, "Free")
+        self.put_order([(self.act1, [self.s1, free, self.s2]), (self.act2, [self.s3])])
+        code, body = self.suggest()
+        self.assertEqual(200, code, body)
+        scenes = {int(s) for alloc in body["allocations"].values() for s in alloc}
+        # the suggestion covers every scene of the new order, including the new one
+        self.assertEqual({self.s1, free, self.s2, self.s3}, scenes)
+
     def test_loops_in_the_stored_chains_do_not_hang(self):
         with self._app.get_db().sessionmaker() as session:
             # genuine loops in the stored pointers: s1 <-> s2 and act1 <-> act2

@@ -272,6 +272,35 @@ class TestActRunningOrder(RunningOrderApiMixin, DigiScriptTestCase):
                 self.assertEqual(400, code)
                 self.assertEqual(before, self.db_chains())
 
+    def test_response_carries_the_new_token_and_id(self):
+        code, body = self.api(
+            "POST", "/api/v1/show/act", {"name": "n", "interval_after": False}
+        )
+        self.assertEqual(200, code)
+        self.assertEqual(self.get_order()["token"], body["token"])
+        self.assertEqual([], body["removed_crew_assignments"])
+
+    def test_every_chain_change_returns_the_new_token(self):
+        a1 = self.add_act("A1")
+        a2 = self.add_act("A2")
+        s1 = self.add_scene(a1, "S1")
+        s2 = self.add_scene(a1, "S2")
+        changes = {
+            "first_scene": (
+                "POST",
+                "/api/v1/show/act/first_scene",
+                {"act_id": a1, "scene_id": s2},
+            ),
+            "DELETE act": ("DELETE", f"/api/v1/show/act?id={a2}", None),
+        }
+        for name, (method, path, request) in changes.items():
+            with self.subTest(name):
+                code, body = self.api(method, path, request)
+                self.assertEqual(200, code, body)
+                self.assertEqual(self.get_order()["token"], body["token"])
+                self.assertEqual([], body["removed_crew_assignments"])
+        self.assertEqual([(a1, [s2, s1])], self.order_of())
+
 
 class TestActOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
     """Deleting items outside the order, notifications, and other shows' acts."""
