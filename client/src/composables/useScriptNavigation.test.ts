@@ -1,7 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import type { ScriptLine } from '@/types/api/script';
 import { LINE_TYPES } from '@/constants/lineTypes';
-import { useScriptNavigation, getPreviousLineAcrossPages } from './useScriptNavigation';
+import {
+  useScriptNavigation,
+  getPreviousLineAcrossPages,
+  findPageWithLines,
+  lastLineBefore,
+} from './useScriptNavigation';
 
 function makeLine(overrides: Partial<ScriptLine> & { id: number; page: number }): ScriptLine {
   return {
@@ -153,5 +158,30 @@ describe('needsHeadings', () => {
     const getPage = (page: number) => pages[page] ?? [];
 
     expect(needsHeadings(lineC, spacing, [], getPage)).toEqual([true]);
+  });
+});
+
+describe('pages with no lines', () => {
+  const line = (id: number, page: number) => ({ id, page }) as unknown as ScriptLine;
+  // Pages 1, 2 and 4 are empty, as after deleting the scenes on them.
+  const pages: Record<number, ScriptLine[]> = { 3: [line(1, 3), line(2, 3)], 5: [line(3, 5)] };
+  const getPage = (page: number) => pages[page] ?? [];
+
+  it('finds the nearest page with lines in either direction', () => {
+    expect(findPageWithLines(0, 1, 5, getPage)).toBe(3);
+    expect(findPageWithLines(3, 1, 5, getPage)).toBe(5);
+    expect(findPageWithLines(5, -1, 5, getPage)).toBe(3);
+  });
+
+  it('returns null past either end of the script', () => {
+    expect(findPageWithLines(3, -1, 5, getPage)).toBeNull();
+    expect(findPageWithLines(5, 1, 5, getPage)).toBeNull();
+    expect(findPageWithLines(3, 1, 4, getPage)).toBeNull();
+  });
+
+  it('takes the previous line from across the gap', () => {
+    expect(lastLineBefore(5, getPage)?.id).toBe(2);
+    expect(lastLineBefore(3, getPage)).toBeNull();
+    expect(getPreviousLineAcrossPages(pages[5][0], getPage)?.id).toBe(2);
   });
 });

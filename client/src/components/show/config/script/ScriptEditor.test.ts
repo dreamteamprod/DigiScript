@@ -172,6 +172,23 @@ describe('ScriptEditor', () => {
     });
   });
 
+  describe('pages with no lines', () => {
+    it('takes the previous and next lines from across the empty pages', async () => {
+      useScriptStore().maxPage = 7;
+      seedSavedPage(1, [makeLine(1, { page: 1 })]);
+      seedSavedPage(4, [makeLine(2, { page: 4 })]);
+      seedSavedPage(7, [makeLine(3, { page: 7 })]);
+      localStorage.setItem('scriptEditPage', '4');
+      const editor = (await mountEditor()).vm as unknown as {
+        getPreviousLine: (index: number) => ScriptLine | null;
+        getNextLine: (index: number) => ScriptLine | null;
+      };
+
+      expect(editor.getPreviousLine(0)?.id).toBe(1);
+      expect(editor.getNextLine(0)?.id).toBe(3);
+    });
+  });
+
   describe('finishAndAddLine', () => {
     it('closes the current line and opens a new dialogue line below it', async () => {
       seedSavedPage(1, [makeLine(1), makeLine(2)]);

@@ -227,6 +227,18 @@ export const useScriptStore = defineStore('script', {
       }
     },
 
+    /**
+     * Load the pages before `page`, nearest first, up to one that has lines. What
+     * comes before a page's first line is not always on `page - 1`: deleting a scene
+     * leaves pages empty.
+     */
+    async loadPreviousPageWithLines(page: number): Promise<void> {
+      for (let previous = page - 1; previous >= 1; previous -= 1) {
+        if (!(await this.loadScriptPage(previous))) return;
+        if ((this.script[String(previous)]?.length ?? 0) > 0) return;
+      }
+    },
+
     async scriptPageChanged(data: { page: number }): Promise<void> {
       // Lines moved, so the page/index of every cued line may have changed too.
       // Only once cues have been loaded, so views that never show cues don't pay for it.
@@ -264,14 +276,19 @@ export const useScriptStore = defineStore('script', {
       return response.ok;
     },
 
+    /** Resolves `false` (never rejects) when the page count could not be loaded. */
     async getMaxPage(): Promise<boolean> {
-      const response = await fetch(makeURL('/api/v1/show/script/max_page'));
-      if (response.ok) {
-        const data = await response.json();
-        this.maxPage = data.max_page;
-        return true;
+      try {
+        const response = await fetch(makeURL('/api/v1/show/script/max_page'));
+        if (response.ok) {
+          const data = await response.json();
+          this.maxPage = data.max_page;
+          return true;
+        }
+        log.error('Unable to fetch max page');
+      } catch (error) {
+        log.error('Unable to fetch max page', error);
       }
-      log.error('Unable to fetch max page');
       return false;
     },
 
