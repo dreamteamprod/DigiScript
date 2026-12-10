@@ -9,6 +9,7 @@ from models.show import Act, Scene, Show, ShowScriptType
 from test.conftest import DigiScriptTestCase
 from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
+from utils.show.running_order import PositionError
 
 
 class TestActController(DigiScriptTestCase):
@@ -334,6 +335,11 @@ class TestActOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
         other_show, other_act, other_scene = self.make_other_show()
         before = (self.db_chains(), self.db_chains(other_show))
         requests = [
+            (
+                "PATCH",
+                "/api/v1/show/act",
+                {"id": other_act, "name": "Taken", "interval_after": True},
+            ),
             ("DELETE", f"/api/v1/show/act?id={other_act}", None),
             (
                 "POST",
@@ -346,6 +352,46 @@ class TestActOrderEdges(RunningOrderApiMixin, DigiScriptTestCase):
                 code, _ = self.api(method, path, body)
                 self.assertEqual(404, code)
                 self.assertEqual(before, (self.db_chains(), self.db_chains(other_show)))
+
+    def test_ids_that_are_not_whole_numbers_are_refused(self):
+        act = self.add_act("Act")
+        scene = self.add_scene(act)
+        before = self.db_chains()
+        edit = {"name": "n", "interval_after": False}
+        for bad in (str(act), True, 1.5):
+            requests = [
+                ("PATCH", "/api/v1/show/act", {**edit, "id": bad}),
+                (
+                    "POST",
+                    "/api/v1/show/act/first_scene",
+                    {"act_id": bad, "scene_id": scene},
+                ),
+                (
+                    "POST",
+                    "/api/v1/show/act/first_scene",
+                    {"act_id": act, "scene_id": bad},
+                ),
+            ]
+            for method, url, body in requests:
+                with self.subTest(method, url=url, body=body):
+                    code, response = self.api(method, url, body)
+                    self.assertEqual(400, code, response)
+                    self.assertEqual(before, self.db_chains())
+
+    def test_a_position_refused_after_the_row_is_flushed_saves_nothing(self):
+        self.add_act("Act")
+        before = self.db_chains()
+        # The first call is the check made before writing, the second one places the
+        # new row, which has been flushed by then.
+        with mock.patch(
+            "services.running_order_service.insert_act",
+            side_effect=[None, PositionError("diverged")],
+        ):
+            code, _ = self.api(
+                "POST", "/api/v1/show/act", {"name": "n", "interval_after": False}
+            )
+        self.assertEqual(400, code)
+        self.assertEqual(before, self.db_chains())
 
 
 class ActDeleteTestCase(DeleteApiMixin, DigiScriptTestCase):

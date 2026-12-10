@@ -464,6 +464,13 @@ class TestSuggestOrder(unittest.TestCase):
             [(a.id, a.status, a.page) for a in result.acts],
         )
 
+    def test_an_acts_page_is_where_the_script_first_reaches_it(self):
+        snap = linked([(1, [S1, S2]), (2, [S3])])
+        result = suggest_order(snap, script((1, [S1, S2, S3]), current=1))
+        first, second = result.acts
+        self.assertEqual([1, 2], [s.page for s in first.scenes])
+        self.assertEqual((1, 3), (first.page, second.page))
+
     def test_suggestion_has_no_disagreements(self):
         snap = linked([(1, [S3, S2]), (2, [S1, X])])
         ctx = script((1, [S1, S2, S3]), current=1)
@@ -671,8 +678,38 @@ class TestRebuildSnapshot(unittest.TestCase):
         self.assertEqual(
             {"duplicates": {"acts": [], "scenes": [10]}}, raised.exception.details
         )
-        with self.assertRaises(OrderStructureError):
+        with self.assertRaises(OrderStructureError) as raised:
             rebuild_snapshot(snap, unknown)
+        self.assertEqual(
+            {"unknown": {"acts": [5], "scenes": []}}, raised.exception.details
+        )
+
+    def test_appends_only_a_scene_that_ends_up_in_that_act_and_is_not_there(self):
+        # act 1 is in the order; acts 2 and 3 are not. Scene 20 is act 2's chain,
+        # scene 30 belongs to act 2 but is not linked into it.
+        snap = raw(
+            1,
+            {1: (None, 10), 2: (None, 20), 3: (None, None)},
+            {10: (1, None), 20: (2, None), 30: (2, None)},
+        )
+        listed = ordered([(1, [10])])
+        refused = {
+            "already in the act's chain": {"append_to_detached": {2: [20]}},
+            "belongs to another act": {"append_to_detached": {3: [30]}},
+            "reassigned elsewhere": {
+                "append_to_detached": {2: [30]},
+                "reassign_acts": {30: 3},
+            },
+        }
+        for name, kwargs in refused.items():
+            with self.subTest(name), self.assertRaises(OrderStructureError):
+                rebuild_snapshot(snap, listed, **kwargs)
+        appended = rebuild_snapshot(snap, listed, append_to_detached={2: [30]})
+        self.assertEqual(20, appended.scenes[30].previous_scene_id)
+        moved = rebuild_snapshot(
+            snap, listed, append_to_detached={3: [30]}, reassign_acts={30: 3}
+        )
+        self.assertEqual(30, moved.acts[3].first_scene_id)
 
     def test_refuses_side_inputs_that_are_not_outside_the_order(self):
         # act 1 with scene 10 is in the order; act 2 with scene 20 is out of it

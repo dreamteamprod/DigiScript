@@ -39,6 +39,7 @@ from services.running_order_service import (
     check_script_draft,
     current_token,
     get_order_payload,
+    is_whole_number,
     load_script_context,
     load_snapshot,
     notify_order_changed,
@@ -156,9 +157,9 @@ def parse_ordered_acts(data: Any) -> List[OrderedAct]:
     for entry in data:
         if (
             not isinstance(entry, dict)
-            or not _is_id(entry.get("id"))
+            or not is_whole_number(entry.get("id"))
             or not isinstance(entry.get("scenes"), list)
-            or not all(_is_id(s) for s in entry["scenes"])
+            or not all(is_whole_number(s) for s in entry["scenes"])
         ):
             raise OrderStructureError(
                 "Each act must be an object with a whole number id and a list of "
@@ -166,10 +167,6 @@ def parse_ordered_acts(data: Any) -> List[OrderedAct]:
             )
         result.append(OrderedAct(entry["id"], list(entry["scenes"])))
     return result
-
-
-def _is_id(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 @ApiRoute("show/order", ApiVersion.V1)
@@ -258,6 +255,7 @@ class RunningOrderController(BaseAPIController):
                     session, show, snapshot, ordered, context=context
                 )
             except (ChangeRefused, DraftBlocked) as error:
+                session.rollback()
                 await respond_refused(self, error)
                 return
             session.commit()
@@ -310,7 +308,7 @@ def _parse_add_body(data: Any) -> Optional[Tuple[Optional[int], Optional[int]]]:
     act_id, scene_id = data.get("act_id"), data.get("scene_id")
     if (act_id is None) == (scene_id is None):
         return None
-    if not _is_id(act_id if act_id is not None else scene_id):
+    if not is_whole_number(act_id if act_id is not None else scene_id):
         return None
     return act_id, scene_id
 
@@ -392,6 +390,7 @@ class AddToRunningOrderController(BaseAPIController):
                     session, show, snapshot, ordered, context=context
                 )
             except (ChangeRefused, DraftBlocked) as error:
+                session.rollback()
                 await respond_refused(self, error)
                 return
             session.commit()

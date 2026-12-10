@@ -18,6 +18,7 @@ from test.helpers.delete_fixtures import DeleteApiMixin
 from test.helpers.order_fixtures import RunningOrderApiMixin
 from test.helpers.stage_fixtures import create_scenery
 from utils.script.line_to_ydoc import build_ydoc, fetch_script_line_data
+from utils.show.running_order import PositionError
 
 
 class TestSceneController(DigiScriptTestCase):
@@ -220,6 +221,35 @@ class TestAddSceneAtPosition(RunningOrderApiMixin, DigiScriptTestCase):
         )
         self.assertEqual(400, code)
         self.assertEqual([(a1, [s1]), (a2, [t1])], self.order_of())
+
+    def test_ids_that_are_not_whole_numbers_are_refused(self):
+        a1 = self.add_act()
+        s1 = self.add_scene(a1)
+        before = self.db_chains()
+        for bad in (str(a1), True, 1.5):
+            requests = [
+                ("POST", {"act_id": bad, "name": "n"}),
+                ("PATCH", {"scene_id": bad, "act_id": a1, "name": "n"}),
+                ("PATCH", {"scene_id": s1, "act_id": bad, "name": "n"}),
+            ]
+            for method, body in requests:
+                with self.subTest(method, body=body):
+                    code, response = self.api(method, "/api/v1/show/scene", body)
+                    self.assertEqual(400, code, response)
+                    self.assertEqual(before, self.db_chains())
+
+    def test_a_position_refused_after_the_row_is_flushed_saves_nothing(self):
+        a1 = self.add_act()
+        before = self.db_chains()
+        with mock.patch(
+            "services.running_order_service.insert_scene",
+            side_effect=[None, PositionError("diverged")],
+        ):
+            code, _ = self.api(
+                "POST", "/api/v1/show/scene", {"act_id": a1, "name": "n"}
+            )
+        self.assertEqual(400, code)
+        self.assertEqual(before, self.db_chains())
 
     def test_scene_for_an_unknown_act_is_refused(self):
         code, _ = self.api("POST", "/api/v1/show/scene", {"act_id": 999, "name": "n"})

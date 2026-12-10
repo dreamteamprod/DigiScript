@@ -44,11 +44,13 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import (
     Any,
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     Literal,
     Mapping,
@@ -156,7 +158,12 @@ class OrderStructureError(ValueError):
 
 
 class PositionError(ValueError):
-    """An insert position (index / after id) is invalid."""
+    """
+    A requested position or move is not possible.
+
+    Raised for an invalid insert position (index / after id), and for a move whose
+    act or scene is not where the move needs it (for example, not in the order).
+    """
 
 
 # =============================================================================
@@ -683,22 +690,46 @@ def _check_listed(
     listed_acts = [a.id for a in ordered]
     listed_scenes = [s for a in ordered for s in a.scenes]
     duplicates = {
-        "acts": sorted({a for a in listed_acts if listed_acts.count(a) > 1}),
-        "scenes": sorted({s for s in listed_scenes if listed_scenes.count(s) > 1}),
+        "acts": sorted(a for a, n in Counter(listed_acts).items() if n > 1),
+        "scenes": sorted(s for s, n in Counter(listed_scenes).items() if n > 1),
     }
     if any(duplicates.values()):
         raise OrderStructureError(
             "The order lists an act or scene more than once",
             {"duplicates": duplicates},
         )
-    bad = [a for a in listed_acts if a not in snapshot.acts or a in gone_acts] + [
-        s for s in listed_scenes if s not in snapshot.scenes or s in gone_scenes
-    ]
-    if bad:
+    unknown = {
+        "acts": sorted(set(listed_acts) - (set(snapshot.acts) - gone_acts)),
+        "scenes": sorted(set(listed_scenes) - (set(snapshot.scenes) - gone_scenes)),
+    }
+    if any(unknown.values()):
         raise OrderStructureError(
-            "The order refers to acts or scenes that do not exist",
-            {"unknown": {"ids": sorted(set(bad))}},
+            "The order refers to acts or scenes that do not exist", {"unknown": unknown}
         )
+
+
+def _misplaced_appends(
+    snapshot: ChainSnapshot,
+    append_to_detached: Mapping[int, List[int]],
+    reassign_acts: Mapping[int, int],
+) -> Set[int]:
+    """
+    Return the scenes that cannot be appended where ``append_to_detached`` says.
+
+    A scene must end up in that act (after any reassignment) and must not already be
+    in the act's chain.
+    """
+    chains = walk_order(snapshot).detached_scene_walks
+    return {
+        scene_id
+        for act_id, scene_ids in append_to_detached.items()
+        for scene_id in scene_ids
+        if scene_id in snapshot.scenes
+        and (
+            reassign_acts.get(scene_id, snapshot.scenes[scene_id].act_id) != act_id
+            or scene_id in chains.get(act_id, ())
+        )
+    }
 
 
 def _check_side_inputs(
@@ -714,8 +745,9 @@ def _check_side_inputs(
     Refuse side inputs that do not describe items outside the order.
 
     ``append_to_detached`` must name surviving acts that are not listed, and surviving
-    scenes that are not listed; ``reassign_acts`` must move surviving, unlisted scenes
-    to surviving acts.
+    scenes that are not listed, belong to that act and are not already in its chain;
+    ``reassign_acts`` must move surviving, unlisted scenes to surviving acts (which
+    may be listed).
     """
     live_acts = set(snapshot.acts) - gone_acts
     live_scenes = set(snapshot.scenes) - gone_scenes
@@ -730,6 +762,7 @@ def _check_side_inputs(
     bad_scenes.update(
         s for s in reassign_acts if s not in live_scenes or s in listed_scenes
     )
+    bad_scenes.update(_misplaced_appends(snapshot, append_to_detached, reassign_acts))
     if bad_acts or bad_scenes:
         raise OrderStructureError(
             "Items placed outside the order must exist and not be in the order",
@@ -748,7 +781,8 @@ def _relinked_scene(
     Return the link of a scene that is left outside the order.
 
     Its previous scene is kept only if that scene is also outside the order, survives,
-    and ends up in the same act, so no fork or cross-act link can be made.
+    and ends up in the same act, so no cross-act link or link into the order can be
+    made. A fork that already exists between scenes outside the order is left as it is.
     """
     previous = snapshot.scenes[scene_id].previous_scene_id
     previous_link = snapshot.scenes.get(previous) if previous is not None else None
@@ -802,8 +836,10 @@ def rebuild_snapshot(
         (scene id to new act id); they stay out of the order
     :returns: the new chains
     :raises OrderStructureError: if *ordered* refers to unknown or removed items or
-        lists an item twice, or if a side input names an item that is unknown,
-        removed or listed in *ordered*
+        lists an item twice; if a side input names an unknown or removed item, or a
+        scene that is listed in *ordered*; or if ``append_to_detached`` names a listed
+        act, or a scene that would not be in that act or is already in its chain
+        (a ``reassign_acts`` target may be a listed act)
     """
     append_to_detached = append_to_detached or {}
     reassign_acts = reassign_acts or {}
@@ -1020,9 +1056,10 @@ def plan_scene_act_change(
     Work out the order for moving a scene to another act.
 
     If the scene and its new act are both in the order, the scene goes to the end of
-    the new act. Otherwise the scene is out of the order, or its new act is: it
-    changes act without joining the order (and, if the new act is out of the order,
-    joins the end of that act's own chain).
+    the new act. Otherwise it changes act and ends up outside the order: a scene that
+    was already outside stays there, and a scene that was in the order leaves it
+    because its new act is not in the order. If the new act is outside the order, the
+    scene joins the end of that act's own chain.
 
     :param current: the walk of the persisted chains
     :param scene_id: the scene that changes act
@@ -1202,6 +1239,16 @@ def _sort_by_script(
     return out
 
 
+def _requirements(
+    context: ScriptContext, scene_ids: Iterable[int]
+) -> Iterator[Requirement]:
+    """Yield what the script requires of each pair of the scenes."""
+    for a, b in combinations(sorted(scene_ids), 2):
+        requirement = context.requirement(a, b)
+        if requirement is not None:
+            yield requirement
+
+
 def _scene_order_for_act(
     snapshot: ChainSnapshot,
     context: ScriptContext,
@@ -1209,20 +1256,18 @@ def _scene_order_for_act(
     walked: List[int],
 ) -> List[int]:
     """
-    Order one act's scenes: the walk, then the rest (see :func:`_complete`), then the
-    scenes in the script sorted into their required order.
+    Order one act's scenes.
+
+    The walked scenes come first, then the act's other scenes (see :func:`_complete`).
+    The scenes that are in the script are then sorted into their required order, and
+    each other scene stays after whatever preceded it (see :func:`_sort_by_script`).
     """
     own = [s for s, link in snapshot.scenes.items() if link.act_id == act_id]
     previous = {s: snapshot.scenes[s].previous_scene_id for s in own}
     base = _complete(walked, own, previous)
-    scripted = sorted(s for s in own if s in context.scenes_in_script)
-    edges: Set[Tuple[int, int]] = set()
-    for i, a in enumerate(scripted):
-        for b in scripted[i + 1 :]:
-            req = context.requirement(a, b)
-            if req:
-                edges.add((req.earlier, req.later))
-    return _sort_by_script(base, set(scripted), edges)
+    scripted = {s for s in own if s in context.scenes_in_script}
+    edges = {(r.earlier, r.later) for r in _requirements(context, scripted)}
+    return _sort_by_script(base, scripted, edges)
 
 
 def _act_edges(
@@ -1234,13 +1279,11 @@ def _act_edges(
         for s in context.scenes_in_script
         if s in snapshot.scenes and snapshot.scenes[s].act_id in snapshot.acts
     }
-    scripted = sorted(scene_act)
-    edges: Set[Tuple[int, int]] = set()
-    for i, a in enumerate(scripted):
-        for b in scripted[i + 1 :]:
-            req = context.requirement(a, b)
-            if req is not None and scene_act[req.earlier] != scene_act[req.later]:
-                edges.add((scene_act[req.earlier], scene_act[req.later]))
+    edges = {
+        (scene_act[r.earlier], scene_act[r.later])
+        for r in _requirements(context, scene_act)
+        if scene_act[r.earlier] != scene_act[r.later]
+    }
     return set(scene_act.values()), edges
 
 
@@ -1250,7 +1293,7 @@ def _moved_items(walked: List[int], final: List[int]) -> Set[int]:
 
     Like :func:`moved_scenes`: an item keeps its place if it belongs to every longest
     subsequence of walked items still in their walked order; jumping one item over
-    others moves only that item.
+    two or more others moves only that item (swapping two neighbours moves both).
     """
     rank = {item: i for i, item in enumerate(walked)}
     kept = [item for item in final if item in rank]
@@ -1382,25 +1425,22 @@ def _describe_all(
     return [describe_conflict(d, context, scene_acts) for d in disagreements]
 
 
-@dataclass(frozen=True)
 class NoCleanOrder:
     """
     No complete order avoids every disagreement with the script.
 
-    :param conflicts: the pairs the best attempt still lists the wrong way round
-    :param context: the script knowledge, to describe them
-    :param attempt: the best attempt, which places every conflicting scene
+    :param conflicts: the pairs the best attempt still lists the wrong way round,
+        described by :func:`describe_conflict`
     """
 
-    conflicts: Tuple[Disagreement, ...]
-    context: ScriptContext
-    attempt: Tuple[OrderedAct, ...]
+    def __init__(self, conflicts: List[Dict[str, Any]]):
+        self.conflicts = conflicts
 
     def to_payload(self) -> Dict[str, Any]:
         return {
             "suggestion": None,
             "reason": REASON_NO_CLEAN_ORDER,
-            "conflicts": _describe_all(self.conflicts, self.context, self.attempt),
+            "conflicts": self.conflicts,
         }
 
 
@@ -1423,7 +1463,7 @@ def suggest_clean_order(
     bad = context.disagreements(flatten(ordered))
     if not bad:
         return suggestion
-    return NoCleanOrder(tuple(bad), context, tuple(ordered))
+    return NoCleanOrder(_describe_all(bad, context, ordered))
 
 
 class NoCleanPosition(Exception):

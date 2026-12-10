@@ -7,6 +7,7 @@ from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
     ERROR_ACT_NOT_FOUND,
     ERROR_ID_MISSING,
+    ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
     ERROR_SCENE_ID_MISSING,
     ERROR_SCENE_NOT_FOUND,
@@ -26,6 +27,7 @@ from services.running_order_service import (
     DraftBlocked,
     add_act_to_order,
     current_token,
+    is_whole_number,
     move_scene_to_front,
     notify_order_changed,
     parse_position,
@@ -92,6 +94,7 @@ class ActController(BaseAPIController):
                     index, after_id = parse_position(data, "after_act_id")
                     removed = add_act_to_order(session, show, new_act, index, after_id)
                 except PositionError as error:
+                    session.rollback()
                     self.set_status(400)
                     await self.finish({"message": str(error)})
                     return
@@ -131,9 +134,13 @@ class ActController(BaseAPIController):
                     self.set_status(400)
                     await self.finish({"message": ERROR_ID_MISSING})
                     return
+                if not is_whole_number(act_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
 
                 entry: Act = session.get(Act, act_id)
-                if entry:
+                if entry and entry.show_id == show.id:
                     name = data.get("name", None)
                     if not name:
                         self.set_status(400)
@@ -194,6 +201,10 @@ class FirstSceneController(BaseAPIController):
                     self.set_status(400)
                     await self.finish({"message": ERROR_ACT_ID_MISSING})
                     return
+                if not is_whole_number(act_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
 
                 if "scene_id" not in data:
                     self.set_status(400)
@@ -204,6 +215,10 @@ class FirstSceneController(BaseAPIController):
                 if not scene_id:
                     self.set_status(400)
                     await self.finish({"message": ERROR_SCENE_ID_MISSING})
+                    return
+                if not is_whole_number(scene_id):
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
                     return
 
                 scene: Scene = session.get(Scene, scene_id)
@@ -228,10 +243,12 @@ class FirstSceneController(BaseAPIController):
                 try:
                     removed = move_scene_to_front(session, show, act.id, scene_id)
                 except PositionError as error:
+                    session.rollback()
                     self.set_status(400)
                     await self.finish({"message": str(error)})
                     return
                 except (ChangeRefused, DraftBlocked) as error:
+                    session.rollback()
                     await respond_refused(self, error)
                     return
                 session.commit()
