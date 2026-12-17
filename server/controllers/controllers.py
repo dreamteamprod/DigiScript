@@ -1,6 +1,5 @@
 import os
 
-from tornado.escape import url_unescape
 from tornado.ioloop import IOLoop
 from tornado.web import HTTPError
 from tornado_prometheus import MetricsHandler
@@ -70,8 +69,9 @@ class StaticController(BaseController):
     def get(self):
         self.set_header("Content-Type", "")
 
-        uri = url_unescape(self.request.uri).strip(os.path.sep)
-        full_path = get_resource_path(os.path.join("static", uri))
+        # Only routed for this one file. Deriving the name from the request URI
+        # gave a drive-rooted path on Windows.
+        full_path = get_resource_path(os.path.join("static", "favicon.ico"))
 
         if not os.path.isfile(full_path):
             get_logger().warning(f"Static file not found: {full_path}")

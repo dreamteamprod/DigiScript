@@ -14,6 +14,9 @@ export const SERVER_PROCESS_MARKER = binary ?? 'main.py';
 
 export function spawnServer(configPath: string, stdio: StdioOptions): ChildProcess {
   const args = [`--port=${SERVER_PORT}`, `--settings_path=${configPath}`, '--debug=false'];
+  // An executable also writes to the user's profile, so give it a throwaway one
+  const home = path.dirname(configPath);
+  const profile = binary ? { HOME: home, USERPROFILE: home, APPDATA: home } : {};
   return spawn(binary ?? 'python3', binary ? args : ['main.py', ...args], {
     // server/ is a sibling of client/ — process.cwd() is client/ when
     // invoked via "pnpm run test:e2e" or with working-directory: ./client in CI
@@ -22,7 +25,7 @@ export function spawnServer(configPath: string, stdio: StdioOptions): ChildProce
     stdio,
     // Every E2E run otherwise starts a real TelemetryService that would phone home to the
     // live collector — CI and local runs alike, since this isn't set anywhere by default.
-    env: { ...process.env, DIGISCRIPT_TELEMETRY: '0' },
+    env: { ...process.env, ...profile, DIGISCRIPT_TELEMETRY: '0' },
   });
 }
 
