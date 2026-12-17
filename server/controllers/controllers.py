@@ -71,18 +71,7 @@ class StaticController(BaseController):
         self.set_header("Content-Type", "")
 
         uri = url_unescape(self.request.uri).strip(os.path.sep)
-
-        if is_frozen():
-            # In PyInstaller mode, use resource path
-            full_path = get_resource_path(uri)
-        else:
-            # In source mode, use relative path
-            full_path = os.path.join(
-                os.path.abspath(os.path.dirname(__file__)),
-                "..",
-                "static",
-                uri,
-            )
+        full_path = get_resource_path(os.path.join("static", uri))
 
         if not os.path.isfile(full_path):
             get_logger().warning(f"Static file not found: {full_path}")
