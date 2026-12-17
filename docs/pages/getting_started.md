@@ -37,8 +37,8 @@ At this point, we've set up and loaded a new show, and we can now move on to
 ### Where the standalone executable keeps its data
 
 If you run DigiScript using the downloadable executable, your database, settings, compiled scripts
-and unsaved script drafts are kept in your user profile, so they survive restarts and upgrades. Logs
-are kept in a `logs` folder alongside `conf`.
+and unsaved script drafts are kept in your user profile, so they survive restarts and upgrades. Your
+data is in the `conf` subfolder of the location below, and logs are in the `logs` subfolder.
 
 | Platform | Location |
 |----------|----------|

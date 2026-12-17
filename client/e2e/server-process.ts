@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess, type StdioOptions } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
-import { SERVER_PORT } from './env.js';
+import { RUN_DIR, SERVER_PORT } from './env.js';
 
 // Set E2E_SERVER_BINARY to run the suite against a built executable instead of
 // the server source.
@@ -34,12 +35,36 @@ export function spawnServer(configPath: string, stdio: StdioOptions): ChildProce
  * a child process, so the whole (detached) process group has to go.
  */
 export function killServer(pid: number): void {
+  if (process.platform === 'win32') {
+    // No process groups, so ask for the whole tree. A fixed path, not $PATH.
+    const system32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+    spawnSync(path.join(system32, 'taskkill.exe'), ['/T', '/F', '/PID', String(pid)]);
+    return;
+  }
   for (const target of [-pid, pid]) {
     try {
       process.kill(target, 'SIGKILL');
       return;
     } catch {
-      // no such process group (e.g. Windows), or already gone
+      // no such process group, or already gone
+    }
+  }
+}
+
+/**
+ * Copy the server's logs somewhere which outlives RUN_DIR, so that CI can upload
+ * them: a fault inside an executable often only shows there.
+ */
+export function preserveServerLogs(): void {
+  if (!fs.existsSync(RUN_DIR)) return;
+  const target = path.resolve(process.cwd(), 'test-results', 'server-logs');
+  fs.mkdirSync(target, { recursive: true });
+  for (const entry of fs.readdirSync(RUN_DIR, { recursive: true, encoding: 'utf-8' })) {
+    if (entry.endsWith('.log')) {
+      fs.copyFileSync(
+        path.join(RUN_DIR, entry),
+        path.join(target, entry.split(path.sep).join('_'))
+      );
     }
   }
 }

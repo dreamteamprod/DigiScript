@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import traceback
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -47,6 +48,7 @@ SHOW_NAME = "Smoke Test Show"
 
 OLD_DATABASE = Path(__file__).resolve().parent / "fixtures" / "v0.10.1.sqlite-dump"
 OLD_SCRIPT_LINES = ["To be or not to be", "That is the question"]
+STALE_PATH_SETTINGS = ("client_log_path", "compiled_script_path", "draft_script_path")
 
 
 class SmokeTestFailure(Exception):
@@ -251,6 +253,38 @@ def log_in(server):
     return token
 
 
+def source_migration_head():
+    """:returns: The revision the source migrations end at."""
+    revisions, superseded = set(), set()
+    for path in (SERVER_DIR / "alembic_config" / "versions").glob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        revisions.update(re.findall(r'^revision\b[^=]*=\s*"(\w+)"', source, re.M))
+        for line in re.findall(r"^down_revision\b[^=]*=(.*)$", source, re.M):
+            superseded.update(re.findall(r'"(\w+)"', line))
+    heads = revisions - superseded
+    check(len(heads) == 1, f"Expected one migration head, found {heads}")
+    return [(heads.pop(),)]
+
+
+def check_database_schema(database):
+    """Every model has a table, and the schema is at the source's latest revision."""
+    revision = schema_revision(database)
+    expected = source_migration_head()
+    check(revision == expected, f"Database is at {revision}, expected {expected}")
+
+    models = set()
+    for path in (SERVER_DIR / "models").rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        models.update(re.findall(r'^\s+__tablename__ = "(\w+)"', source, re.M))
+    connection = sqlite3.connect(database)
+    try:
+        query = "SELECT name FROM sqlite_master WHERE type = 'table'"
+        tables = {name for (name,) in connection.execute(query)}
+    finally:
+        connection.close()
+    check(models and models <= tables, f"Tables missing: {models - tables}")
+
+
 def schema_revision(database):
     connection = sqlite3.connect(database)
     try:
@@ -289,11 +323,10 @@ def test_fresh_install(executable, home, output_path):
         check_data_paths(home)
         check_data_survived(server)
 
-    # What a newly created database is stamped with, so upgrades should end here too
-    return schema_revision(next(home.rglob("digiscript.sqlite")))
+    check_database_schema(next(home.rglob("digiscript.sqlite")))
 
 
-def test_database_upgrade(executable, workdir, output_path, head):
+def test_database_upgrade(executable, workdir, output_path):
     """Make the executable run its bundled migrations against an old install's data."""
     print("Start against a v0.10.1 database")
     home = workdir / "upgrade-home"
@@ -305,8 +338,12 @@ def test_database_upgrade(executable, workdir, output_path, head):
     finally:
         connection.close()
     settings = workdir / "upgrade.json"
+    # Old executables saved paths into their temporary extraction directory
+    stale_paths = {key: f"/tmp/_MEI000000/conf/{key}" for key in STALE_PATH_SETTINGS}
     settings.write_text(
-        json.dumps({"db_path": f"sqlite:///{database}", "current_show": 1})
+        json.dumps(
+            {"db_path": f"sqlite:///{database}", "current_show": 1, **stale_paths}
+        )
     )
 
     with running_server(
@@ -316,7 +353,15 @@ def test_database_upgrade(executable, workdir, output_path, head):
         page = server.json("/api/v1/show/script?page=1", token=log_in(server))
         lines = [line["line_parts"][0]["line_text"] for line in page["lines"]]
         check(lines == OLD_SCRIPT_LINES, f"Script was not preserved: {lines}")
-    check(schema_revision(database) == head, "Database was not fully upgraded")
+    check_database_schema(database)
+
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    sandbox = os.path.realpath(home) + os.sep
+    for key in STALE_PATH_SETTINGS:
+        check(
+            os.path.realpath(saved[key]).startswith(sandbox),
+            f"Stale setting {key} was not reset: {saved[key]}",
+        )
 
 
 def print_diagnostics(workdir, output_path):
@@ -341,10 +386,11 @@ def main():
         home = workdir / "home"
         home.mkdir()
         try:
-            head = test_fresh_install(executable, home, output_path)
-            test_database_upgrade(executable, workdir, output_path, head)
+            test_fresh_install(executable, home, output_path)
+            test_database_upgrade(executable, workdir, output_path)
         except Exception as error:
-            print(f"\nSMOKE TEST FAILED: {error}")
+            print(f"\nSMOKE TEST FAILED: {error!r}")
+            traceback.print_exc(file=sys.stdout)
             print_diagnostics(workdir, output_path)
             return 1
 

@@ -184,7 +184,8 @@ class Settings:
     def __init__(self, application: DigiScriptServer, settings_path=None):
         self._application = application
         self.lock = Lock()
-        # A bundle's own directory is deleted on exit, so keep data in the user's
+        # A onefile bundle's extraction directory is deleted on exit, so keep data
+        # in the user's profile instead
         if is_frozen():
             self._base_path = get_conf_dir()
             self._log_base_path = get_log_dir()
@@ -559,8 +560,8 @@ class Settings:
                     elif is_stale_bundle_path(value):
                         # Left unloaded, so it is reset to its default below
                         get_logger().warning(
-                            f"Setting {key} points into an old application bundle, "
-                            f"resetting it to the default"
+                            f"Setting {key} points into an old application bundle "
+                            f"({value}), resetting it to the default"
                         )
                     else:
                         self.settings[key].set_value(value, spawn_callbacks)

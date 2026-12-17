@@ -4,7 +4,12 @@ import net from 'node:net';
 import path from 'node:path';
 
 import { SERVER_PORT, HEALTH_URL, RUN_DIR, STATE_FILE, SERVER_LOG_FILE, RunState } from './env.js';
-import { killServer, spawnServer, SERVER_PROCESS_MARKER } from './server-process.js';
+import {
+  killServer,
+  preserveServerLogs,
+  spawnServer,
+  SERVER_PROCESS_MARKER,
+} from './server-process.js';
 
 export default async function globalSetup(): Promise<void> {
   fs.mkdirSync(RUN_DIR, { recursive: true });
@@ -45,6 +50,8 @@ export default async function globalSetup(): Promise<void> {
   try {
     await waitForServer();
   } catch (err) {
+    // Teardown does not run when setup fails
+    preserveServerLogs();
     const log = fs.existsSync(SERVER_LOG_FILE) ? fs.readFileSync(SERVER_LOG_FILE, 'utf-8') : '';
     throw new Error(`${(err as Error).message}\n--- server log (${SERVER_LOG_FILE}) ---\n${log}`, {
       cause: err,

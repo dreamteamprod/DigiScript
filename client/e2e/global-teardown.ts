@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 
 import { STATE_FILE, RUN_DIR, RunState } from './env.js';
-import { killServer } from './server-process.js';
+import { killServer, preserveServerLogs } from './server-process.js';
 
 export default function globalTeardown(): void {
   if (fs.existsSync(STATE_FILE)) {
@@ -21,6 +21,8 @@ export default function globalTeardown(): void {
       }
     }
   }
+
+  preserveServerLogs();
 
   // Removes state.json, the run's temp dirs, and server.stdout.log together.
   fs.rmSync(RUN_DIR, { recursive: true, force: true });

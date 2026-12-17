@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from '@playwright/test';
 import { waitForServer } from './global-setup.js';
-import { STATE_FILE, RunState } from './env.js';
+import { STATE_FILE, SERVER_LOG_FILE, RunState } from './env.js';
 import { killServer, spawnServer } from './server-process.js';
 
 function readState(): RunState {
@@ -54,7 +54,8 @@ export async function restoreSpecStartAndRestartServer(): Promise<void> {
   fs.copyFileSync(dbSpecStart, db);
   fs.copyFileSync(configSpecStart, config);
 
-  const server = spawnServer(config, 'ignore');
+  const serverLog = fs.openSync(SERVER_LOG_FILE, 'a');
+  const server = spawnServer(config, ['ignore', serverLog, serverLog]);
   fs.writeFileSync(STATE_FILE, JSON.stringify({ ...state, pid: server.pid! }));
   server.unref();
 

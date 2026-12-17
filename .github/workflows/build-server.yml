@@ -5,6 +5,8 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main, dev]
+  # Lets the executable E2E job be run on a branch ahead of a release PR
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -125,7 +127,7 @@ jobs:
     name: E2E Tests (Linux executable)
     needs: build-server-executables
     # Slower than the per-platform smoke test, so only run where a release is at stake
-    if: github.base_ref == 'main' || startsWith(github.ref, 'refs/tags/v')
+    if: github.base_ref == 'main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -168,6 +170,14 @@ jobs:
         with:
           name: playwright-report-executable
           path: client/playwright-report/
+          retention-days: 7
+
+      - name: Upload server logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: server-logs-executable
+          path: client/test-results/server-logs/
           retention-days: 7
 
   upload-server-to-release:

@@ -1,10 +1,15 @@
+import logging
 import os
 import sys
 import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
-from utils.pyinstaller_utils import is_stale_bundle_path
+from utils.pyinstaller_utils import (
+    configure_for_pyinstaller,
+    is_stale_bundle_path,
+    remove_startup_log_handler,
+)
 
 
 class TestIsStaleBundlePath(TestCase):
@@ -37,3 +42,25 @@ class TestIsStaleBundlePath(TestCase):
     def test_nothing_is_stale_when_running_from_source(self):
         with patch.object(sys, "frozen", False):
             self.assertFalse(is_stale_bundle_path("/tmp/_MEIab12cd/conf"))
+
+
+class TestStartupLogHandler(TestCase):
+    def test_handler_is_attached_for_start_up_then_removed(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root_logger = logging.getLogger()
+        self.addCleanup(root_logger.setLevel, root_logger.level)
+        self.addCleanup(remove_startup_log_handler)
+        before = list(root_logger.handlers)
+
+        home = {"HOME": temp_dir.name, "APPDATA": temp_dir.name}
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(sys, "_MEIPASS", temp_dir.name, create=True),
+            patch.dict(os.environ, home),
+        ):
+            configure_for_pyinstaller()
+
+        self.assertEqual(len(before) + 1, len(root_logger.handlers))
+        remove_startup_log_handler()
+        self.assertEqual(before, root_logger.handlers)

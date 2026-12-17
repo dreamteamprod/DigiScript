@@ -12,6 +12,9 @@ import sys
 
 APP_NAME = "DigiScript"
 
+# Log handler covering start-up, until the server attaches its own
+_startup_handler = None
+
 # A PyInstaller extraction directory appearing anywhere within a path
 _BUNDLE_DIR_PATTERN = re.compile(r"[\\/]_MEI[A-Za-z0-9]{4,}[\\/]")
 
@@ -82,14 +85,33 @@ def configure_for_pyinstaller() -> bool:
 
     :returns: ``True`` if running in a PyInstaller bundle.
     """
+    global _startup_handler  # noqa: PLW0603
     if not is_frozen():
         return False
 
-    # Catches anything logged before the server configures its own handlers
-    logging.basicConfig(
-        filename=os.path.join(get_log_dir(), "digiscript.log"),
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    # A bundle may have no usable console, so record start-up (and any crash
+    # during it) in the log file
+    _startup_handler = logging.FileHandler(
+        os.path.join(get_log_dir(), "digiscript.log"), encoding="utf-8"
     )
+    _startup_handler.setFormatter(
+        logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    )
+    root_logger = logging.getLogger()
+    root_logger.addHandler(_startup_handler)
+    root_logger.setLevel(logging.INFO)
     logging.info(f"Running as PyInstaller bundle from {getattr(sys, '_MEIPASS')}")
     return True
+
+
+def remove_startup_log_handler() -> None:
+    """Detach the start-up log handler, once the server has its own.
+
+    Left in place it would write every record to the log a second time, and hold
+    the file open against rotation.
+    """
+    global _startup_handler  # noqa: PLW0603
+    if _startup_handler is not None:
+        logging.getLogger().removeHandler(_startup_handler)
+        _startup_handler.close()
+        _startup_handler = None
