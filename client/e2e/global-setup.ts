@@ -1,9 +1,10 @@
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
 import { SERVER_PORT, HEALTH_URL, RUN_DIR, STATE_FILE, SERVER_LOG_FILE, RunState } from './env.js';
+import { killServer, spawnServer, SERVER_PROCESS_MARKER } from './server-process.js';
 
 export default async function globalSetup(): Promise<void> {
   fs.mkdirSync(RUN_DIR, { recursive: true });
@@ -30,23 +31,8 @@ export default async function globalSetup(): Promise<void> {
     })
   );
 
-  // server/ is a sibling of client/ — process.cwd() is client/ when
-  // invoked via "pnpm run test:e2e" or with working-directory: ./client in CI
-  const serverDir = path.resolve(process.cwd(), '..', 'server');
-
   const serverLog = fs.openSync(SERVER_LOG_FILE, 'a');
-  const server = spawn(
-    'python3',
-    ['main.py', `--port=${SERVER_PORT}`, `--settings_path=${configPath}`, '--debug=false'],
-    {
-      cwd: serverDir,
-      detached: true,
-      stdio: ['ignore', serverLog, serverLog],
-      // Every E2E run otherwise starts a real TelemetryService that would phone home to the
-      // live collector — CI and local runs alike, since this isn't set anywhere by default.
-      env: { ...process.env, DIGISCRIPT_TELEMETRY: '0' },
-    }
-  );
+  const server = spawnServer(configPath, ['ignore', serverLog, serverLog]);
 
   if (server.pid === undefined) {
     throw new Error('Failed to start DigiScript test server');
@@ -69,7 +55,8 @@ export default async function globalSetup(): Promise<void> {
 
 /**
  * PIDs of live processes whose command line unmistakably identifies them as
- * a DigiScript test server for *this* port (`main.py ... --port=<port>`).
+ * a DigiScript test server for *this* port (`main.py ... --port=<port>`, or the
+ * executable under test in place of `main.py`).
  * Matching on process identity, rather than trusting `state.json`'s recorded
  * PID, also catches a server left behind by a crashed run whose state file
  * was already removed — e.g. a race between db-snapshot.ts's retry-restart
@@ -94,7 +81,7 @@ function findOwnServerPids(): number[] {
   const needle = `--port=${SERVER_PORT}`;
   return out
     .split('\n')
-    .filter((line) => line.includes('main.py') && line.includes(needle))
+    .filter((line) => line.includes(SERVER_PROCESS_MARKER) && line.includes(needle))
     .map((line) => Number.parseInt(line.trim().split(/\s+/)[0], 10))
     .filter((pid) => !Number.isNaN(pid));
 }
@@ -107,11 +94,7 @@ function findOwnServerPids(): number[] {
 async function reapOwnStaleServer(): Promise<void> {
   const pids = findOwnServerPids();
   for (const pid of pids) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // already gone
-    }
+    killServer(pid);
   }
   if (pids.length > 0) {
     await new Promise((r) => setTimeout(r, 500));

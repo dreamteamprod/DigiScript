@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { test } from '@playwright/test';
 import { waitForServer } from './global-setup.js';
-import { SERVER_PORT, STATE_FILE, RunState } from './env.js';
+import { STATE_FILE, RunState } from './env.js';
+import { killServer, spawnServer } from './server-process.js';
 
 function readState(): RunState {
   return JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
@@ -18,7 +18,6 @@ function getPaths() {
     dbSpecStart: `${db}.specstart`,
     config,
     configSpecStart: `${config}.specstart`,
-    serverDir: path.resolve(process.cwd(), '..', 'server'),
   };
 }
 
@@ -39,14 +38,10 @@ export function snapshotSpecStart(): void {
  * so every test in the spec can re-run cleanly without hitting its own prior side effects.
  */
 export async function restoreSpecStartAndRestartServer(): Promise<void> {
-  const { db, dbSpecStart, config, configSpecStart, serverDir } = getPaths();
+  const { db, dbSpecStart, config, configSpecStart } = getPaths();
   const state = readState();
 
-  try {
-    process.kill(state.pid, 'SIGKILL');
-  } catch {
-    // process already gone
-  }
+  killServer(state.pid);
   await new Promise((r) => setTimeout(r, 500));
 
   // Remove any stale journal file (server uses DELETE journal mode, not WAL)
@@ -59,17 +54,7 @@ export async function restoreSpecStartAndRestartServer(): Promise<void> {
   fs.copyFileSync(dbSpecStart, db);
   fs.copyFileSync(configSpecStart, config);
 
-  const server = spawn(
-    'python3',
-    ['main.py', `--port=${SERVER_PORT}`, `--settings_path=${config}`, '--debug=false'],
-    {
-      cwd: serverDir,
-      detached: true,
-      stdio: 'ignore',
-      // Same reasoning as global-setup.ts: never let a retry-restarted test server phone home.
-      env: { ...process.env, DIGISCRIPT_TELEMETRY: '0' },
-    }
-  );
+  const server = spawnServer(config, 'ignore');
   fs.writeFileSync(STATE_FILE, JSON.stringify({ ...state, pid: server.pid! }));
   server.unref();
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 
 import { STATE_FILE, RUN_DIR, RunState } from './env.js';
+import { killServer } from './server-process.js';
 
 export default function globalTeardown(): void {
   if (fs.existsSync(STATE_FILE)) {
@@ -12,11 +13,7 @@ export default function globalTeardown(): void {
     }
 
     if (state) {
-      try {
-        process.kill(state.pid, 'SIGKILL');
-      } catch {
-        // process may have already exited
-      }
+      killServer(state.pid);
       try {
         fs.rmSync(state.tempDir, { recursive: true, force: true });
       } catch {
