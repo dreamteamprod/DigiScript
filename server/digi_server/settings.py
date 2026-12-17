@@ -200,7 +200,9 @@ class Settings:
             os.makedirs(self._base_path, exist_ok=True)
 
         if settings_path:
-            self.settings_path = settings_path
+            # Alembic resolves relative paths against its own directory, and a
+            # bare filename has no directory to create
+            self.settings_path = os.path.abspath(settings_path)
         else:
             self.settings_path = os.path.join(self._base_path, "digiscript.json")
             get_logger().info(f"No settings path provided, using {self.settings_path}")

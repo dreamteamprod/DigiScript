@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import sys
@@ -110,3 +111,17 @@ class TestBundledInstallPaths(DigiScriptTestCase):
         self._assert_paths_in_home(self._load_settings())
         with open(self.bundle_settings, encoding="UTF-8") as file_pointer:
             self.assertNotIn("_MEI", json.load(file_pointer)["draft_script_path"])
+
+
+class TestRelativeSettingsPath(DigiScriptTestCase):
+    def test_bare_filename_is_made_absolute(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+
+        with contextlib.chdir(temp_dir.name):
+            settings = Settings(MagicMock(), "my.json")
+            self.addCleanup(settings._file_watcher.stop)
+            expected = os.path.join(os.getcwd(), "my.json")
+
+        self.assertEqual(expected, settings.settings_path)
+        self.assertTrue(os.path.isfile(expected))
