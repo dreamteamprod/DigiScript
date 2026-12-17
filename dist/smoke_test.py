@@ -5,8 +5,7 @@ Usage: python dist/smoke_test.py <path to executable>
 
 Source-only tests cannot see bundling faults (missing modules or data files, paths
 inside the temporary extraction directory), so this starts the real executable.
-The script itself only uses the standard library; the database upgrade check also
-needs ``server/requirements.txt`` installed, which any build machine already has.
+Standard library only, so that it runs unchanged on every build platform.
 """
 
 import argparse
@@ -46,19 +45,8 @@ PATH_SETTINGS = (
 CREDENTIALS = {"username": "smoke", "password": "Smoke-Test-Passw0rd!"}
 SHOW_NAME = "Smoke Test Show"
 
-# The oldest revision the migrations can currently be downgraded to
-UPGRADE_FROM_REVISION = "29471f7cf7d2"
-
-DOWNGRADE_SCRIPT = """
-import sys
-from alembic import command
-from alembic.config import Config
-
-config = Config("alembic.ini")
-config.set_main_option("configure_logging", "False")
-config.set_main_option("digiscript.config", sys.argv[1])
-command.downgrade(config, sys.argv[2])
-"""
+OLD_DATABASE = Path(__file__).resolve().parent / "fixtures" / "v0.10.1.sql"
+OLD_SCRIPT_LINES = ["To be or not to be", "That is the question"]
 
 
 class SmokeTestFailure(Exception):
@@ -301,30 +289,34 @@ def test_fresh_install(executable, home, output_path):
         check_data_paths(home)
         check_data_survived(server)
 
+    # What a newly created database is stamped with, so upgrades should end here too
+    return schema_revision(next(home.rglob("digiscript.sqlite")))
 
-def test_database_upgrade(executable, home, output_path):
-    """Make the executable run its bundled migrations against existing data."""
-    print("Start against a database needing upgrade")
-    settings = next(home.rglob("digiscript.json"))
-    database = settings.with_name("digiscript.sqlite")
-    head = schema_revision(database)
 
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            DOWNGRADE_SCRIPT,
-            str(settings),
-            UPGRADE_FROM_REVISION,
-        ],
-        cwd=SERVER_DIR,
-        check=True,
+def test_database_upgrade(executable, workdir, output_path, head):
+    """Make the executable run its bundled migrations against an old install's data."""
+    print("Start against a v0.10.1 database")
+    home = workdir / "upgrade-home"
+    home.mkdir()
+    database = workdir / "old.sqlite"
+    connection = sqlite3.connect(database)
+    try:
+        connection.executescript(OLD_DATABASE.read_text(encoding="utf-8"))
+    finally:
+        connection.close()
+    settings = workdir / "upgrade.json"
+    settings.write_text(
+        json.dumps({"db_path": f"sqlite:///{database}", "current_show": 1})
     )
-    check(schema_revision(database) != head, "Database was not downgraded")
 
-    with running_server(executable, home, output_path) as server:
+    with running_server(
+        executable, home, output_path, f"--settings_path={settings}"
+    ) as server:
         check_data_survived(server)
-    check(schema_revision(database) == head, "Database was not upgraded")
+        page = server.json("/api/v1/show/script?page=1", token=log_in(server))
+        lines = [line["line_parts"][0]["line_text"] for line in page["lines"]]
+        check(lines == OLD_SCRIPT_LINES, f"Script was not preserved: {lines}")
+    check(schema_revision(database) == head, "Database was not fully upgraded")
 
 
 def print_diagnostics(workdir, output_path):
@@ -349,8 +341,8 @@ def main():
         home = workdir / "home"
         home.mkdir()
         try:
-            test_fresh_install(executable, home, output_path)
-            test_database_upgrade(executable, home, output_path)
+            head = test_fresh_install(executable, home, output_path)
+            test_database_upgrade(executable, workdir, output_path, head)
         except Exception as error:
             print(f"\nSMOKE TEST FAILED: {error}")
             print_diagnostics(workdir, output_path)
