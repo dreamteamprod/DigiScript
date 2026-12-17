@@ -150,24 +150,31 @@ class UserOverridesRegistry:
         return settings_type in cls._registry
 
     @classmethod
-    def cleanup_overrides(cls, session, settings_type):
-        """Delete all user overrides for a given settings type.
+    def cleanup_overrides(cls, session, settings_type, object_id):
+        """Delete all user overrides belonging to a single object.
 
         This method is called from model pre_delete hooks to cascade
         delete user overrides when the source object is deleted.
 
-        Args:
-            session: Database session
-            settings_type: The settings type (tablename) to clean up
+        :param session: Database session.
+        :param settings_type: The settings type (tablename) of the deleted object.
+        :param object_id: Primary key of the deleted object.
+        :returns: IDs of the users who had an override removed.
         """
         from models.user import UserOverrides  # noqa: PLC0415
 
+        affected_user_ids = set()
         if not cls.is_registered(settings_type):
-            return
+            return affected_user_ids
 
         overrides = session.scalars(
             select(UserOverrides).where(UserOverrides.settings_type == settings_type)
         ).all()
 
         for override in overrides:
-            session.delete(override)
+            # Compared as strings, as the stored JSON id may be a number or a string
+            if str(override.settings_dict.get("id")) == str(object_id):
+                affected_user_ids.add(override.user_id)
+                session.delete(override)
+
+        return affected_user_ids
