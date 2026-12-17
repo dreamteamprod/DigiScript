@@ -2935,3 +2935,9 @@ class TestCueEventVersioning(DigiScriptTestCase):
         )
         self.assertNotEqual(200, response.code)
         self.assertEqual(0, self._get()["version"])
+
+
+class TestCueStatsWithoutShow(DigiScriptTestCase):
+    def test_no_show_loaded_is_a_client_error(self):
+        response = self.fetch("/api/v1/show/cues/stats")
+        self.assertEqual(400, response.code)

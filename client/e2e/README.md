@@ -27,6 +27,21 @@ pnpm run test:e2e:all
 pnpm run test:e2e:report
 ```
 
+## Running against a built executable
+
+Set `E2E_SERVER_BINARY` to run the suite against a PyInstaller executable instead of the server
+source (the frontend served is the one built into the executable):
+
+```bash
+python3 dist/build_digiscript.py --onefile --force-rebuild --name DigiScript-local   # from the repo root
+cd client
+E2E_SERVER_BINARY=../dist/output/macos/DigiScript-local pnpm run test:e2e
+```
+
+For a much quicker check of an executable, run `python3 dist/smoke_test.py <executable>` from the
+repo root. CI runs the smoke test on every platform it builds, and this suite against the Linux
+executable for pull requests into `main` and for release tags.
+
 ## How it works
 
 Before the suite runs, `e2e/global-setup.ts` launches the Python backend with a temporary SQLite
@@ -41,7 +56,7 @@ The backend port is **not** a fixed 8888. `e2e/env.ts` derives a stable port fro
 gets its own port automatically and runs never collide — set `E2E_PORT=<port>` to pin a specific
 one instead (e.g. to reproduce CI's port locally). Setup only ever kills a server it can positively
 identify as its _own_ leftover, by matching a live process's command line against
-`main.py ... --port=<port>` — not by trusting a PID pointer file alone, which a crashed run could
+`main.py ... --port=<port>` (or the executable under test) — not by trusting a PID pointer file alone, which a crashed run could
 leave stale or missing; if the resolved port is held by something else, the
 suite fails fast with a message telling you to set `E2E_PORT`, rather than killing a process it
 doesn't own.

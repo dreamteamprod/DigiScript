@@ -1,12 +1,12 @@
 import os
 
-from tornado.escape import url_unescape
 from tornado.ioloop import IOLoop
 from tornado.web import HTTPError
 from tornado_prometheus import MetricsHandler
 
 from digi_server.logger import get_logger
-from utils.module_discovery import get_resource_path, import_modules, is_frozen
+from utils.module_discovery import import_modules
+from utils.pyinstaller_utils import get_resource_path, is_frozen
 from utils.web.base_controller import BaseAPIController, BaseController
 from utils.web.route import ApiRoute, ApiVersion, Route
 from utils.web.web_decorators import api_authenticated, require_admin
@@ -69,19 +69,9 @@ class StaticController(BaseController):
     def get(self):
         self.set_header("Content-Type", "")
 
-        uri = url_unescape(self.request.uri).strip(os.path.sep)
-
-        if is_frozen():
-            # In PyInstaller mode, use resource path
-            full_path = get_resource_path(uri)
-        else:
-            # In source mode, use relative path
-            full_path = os.path.join(
-                os.path.abspath(os.path.dirname(__file__)),
-                "..",
-                "static",
-                uri,
-            )
+        # Only routed for this one file. Deriving the name from the request URI
+        # gave a drive-rooted path on Windows.
+        full_path = get_resource_path(os.path.join("static", "favicon.ico"))
 
         if not os.path.isfile(full_path):
             get_logger().warning(f"Static file not found: {full_path}")

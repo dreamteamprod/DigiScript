@@ -4,18 +4,7 @@ import sys
 
 from digi_server.logger import get_logger
 from utils.pkg_utils import find_end_modules
-
-
-# Check if running in PyInstaller bundle
-try:
-    from utils.pyinstaller_utils import get_resource_path, is_frozen
-except ImportError:
-
-    def is_frozen():
-        return False
-
-    def get_resource_path(path):
-        return path
+from utils.pyinstaller_utils import is_frozen
 
 
 def discover_modules(package_name, module_name=None):

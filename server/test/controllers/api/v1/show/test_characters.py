@@ -438,3 +438,9 @@ class TestCharacterMergeController(DigiScriptTestCase):
                 )
             ).all()
         self.assertEqual(0, len(remaining))
+
+
+class TestCharacterStatsWithoutShow(DigiScriptTestCase):
+    def test_no_show_loaded_is_a_client_error(self):
+        response = self.fetch("/api/v1/show/character/stats")
+        self.assertEqual(400, response.code)

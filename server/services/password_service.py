@@ -1,5 +1,6 @@
 """Password service for hashing, verification, and generation"""
 
+import os
 import secrets
 
 import bcrypt
@@ -118,7 +119,12 @@ class PasswordService:
         :return: Dash-separated password like "correct-horse-battery-staple"
         :rtype: str
         """
-        wordlist = xp.generate_wordlist(wordfile=xp.locate_wordfile())
+        # xkcdpass silently falls back to system dictionaries, even when given a
+        # path, so check for its list ourselves (a bundle can leave it out)
+        wordfile = os.path.join(os.path.dirname(xp.__file__), "static", "eff-long")
+        if not os.path.isfile(wordfile):
+            raise FileNotFoundError(f"EFF word list not found: {wordfile}")
+        wordlist = xp.generate_wordlist(wordfile=wordfile)
         # Exclude words containing hyphens to keep the dash-delimiter unambiguous
         wordlist = [w for w in wordlist if "-" not in w]
         password = xp.generate_xkcdpassword(
