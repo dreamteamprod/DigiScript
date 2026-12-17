@@ -6,7 +6,8 @@ from tornado.web import HTTPError
 from tornado_prometheus import MetricsHandler
 
 from digi_server.logger import get_logger
-from utils.module_discovery import get_resource_path, import_modules, is_frozen
+from utils.module_discovery import import_modules
+from utils.pyinstaller_utils import get_resource_path, is_frozen
 from utils.web.base_controller import BaseAPIController, BaseController
 from utils.web.route import ApiRoute, ApiVersion, Route
 from utils.web.web_decorators import api_authenticated, require_admin

@@ -10,6 +10,12 @@ from tornado.locks import Lock
 
 from digi_server.logger import get_level_names_by_order, get_logger
 from utils.file_watcher import IOLoopFileWatcher
+from utils.pyinstaller_utils import (
+    get_conf_dir,
+    get_log_dir,
+    is_frozen,
+    is_stale_bundle_path,
+)
 
 
 if TYPE_CHECKING:
@@ -178,7 +184,13 @@ class Settings:
     def __init__(self, application: DigiScriptServer, settings_path=None):
         self._application = application
         self.lock = Lock()
-        self._base_path = os.path.join(os.path.dirname(__file__), "..", "conf")
+        # A bundle's own directory is deleted on exit, so keep data in the user's
+        if is_frozen():
+            self._base_path = get_conf_dir()
+            self._log_base_path = get_log_dir()
+        else:
+            self._base_path = os.path.join(os.path.dirname(__file__), "..", "conf")
+            self._log_base_path = self._base_path
 
         if not os.path.exists(self._base_path):
             get_logger().info(f"Creating base path {self._base_path}")
@@ -209,7 +221,7 @@ class Settings:
         self._file_watcher.watch()
 
     def init_settings(self):
-        db_default = f"sqlite:///{os.path.join(os.path.dirname(__file__), '../conf/digiscript.sqlite')}"
+        db_default = f"sqlite:///{os.path.join(self._base_path, 'digiscript.sqlite')}"
         self.define(
             "has_admin_user",
             bool,
@@ -266,7 +278,7 @@ class Settings:
         self.define(
             "log_path",
             str,
-            os.path.join(self._base_path, "digiscript.log"),
+            os.path.join(self._log_base_path, "digiscript.log"),
             True,
             self._application.regen_logging,
             display_name="Application Log Path",
@@ -316,7 +328,7 @@ class Settings:
         self.define(
             "db_log_path",
             str,
-            os.path.join(self._base_path, "digiscript_db.log"),
+            os.path.join(self._log_base_path, "digiscript_db.log"),
             True,
             self._application.regen_logging,
             display_name="Database Log Path",
@@ -382,7 +394,7 @@ class Settings:
         self.define(
             "client_log_path",
             str,
-            os.path.join(self._base_path, "digiscript_client.log"),
+            os.path.join(self._log_base_path, "digiscript_client.log"),
             True,
             self._application.regen_logging,
             display_name="Client Log Path",
@@ -544,6 +556,12 @@ class Settings:
                             f"defined, ignoring!"
                         )
                         needs_saving = True
+                    elif is_stale_bundle_path(value):
+                        # Left unloaded, so it is reset to its default below
+                        get_logger().warning(
+                            f"Setting {key} points into an old application bundle, "
+                            f"resetting it to the default"
+                        )
                     else:
                         self.settings[key].set_value(value, spawn_callbacks)
 

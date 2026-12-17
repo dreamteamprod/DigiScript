@@ -90,6 +90,7 @@ all_modules = controller_modules + digi_server_modules + model_modules + rbac_mo
 static_path = os.path.join(SERVER_DIR, 'static')
 alembic_ini = os.path.join(SERVER_DIR, 'alembic.ini')
 alembic_dir = os.path.join(SERVER_DIR, 'alembic_config')
+pyproject = os.path.join(SERVER_DIR, 'pyproject.toml')
 
 # Collect all data files
 datas = []
@@ -109,6 +110,9 @@ if os.path.exists(alembic_dir):
     datas.append((alembic_dir, 'alembic'))
     print(f"Added alembic directory: {alembic_dir}")
 
+# The server reads its version from this at runtime
+datas.append((pyproject, '.'))
+
 # Include all necessary modules
 hidden_imports = [
     'alembic',
@@ -127,6 +131,8 @@ hidden_imports = [
     'models',
     'pkgutil',
     'importlib',
+    # Imported by migration scripts, which are bundled as data and so not analysed
+    'alembic_config.repair_linked_list_utils',
 ] + all_modules
 
 a = Analysis(

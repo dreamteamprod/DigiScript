@@ -102,27 +102,6 @@ def install_python_requirements():
         return False
 
 
-def setup_pyinstaller_utils():
-    """Copy PyInstaller utilities to the server utils directory"""
-    print(f"{emoji('folder')} Setting up PyInstaller utilities...")
-
-    utils_dir = os.path.join(SERVER_DIR, "utils")
-    if not os.path.exists(utils_dir):
-        print(f"{emoji('error')} Error: Utils directory {utils_dir} does not exist.")
-        return False
-
-    source_file = os.path.join(SCRIPT_DIR, "pyinstaller_utils.py")
-    target_file = os.path.join(utils_dir, "pyinstaller_utils.py")
-
-    try:
-        shutil.copy2(source_file, target_file)
-        print(f"{emoji('success')} Copied PyInstaller utilities to {target_file}")
-        return True
-    except Exception as e:
-        print(f"{emoji('error')} Error copying PyInstaller utilities: {e}")
-        return False
-
-
 def run_pyinstaller(one_file=False, output_name=None):
     """Build the executable with PyInstaller"""
     if one_file:
@@ -256,26 +235,6 @@ def create_platform_specific_package(package_format):
         return False
 
 
-def remove_copied_files():
-    """Remove copied PyInstaller utilities from the server utils directory"""
-    print(f"{emoji('folder')} Removing PyInstaller utilities...")
-
-    utils_dir = os.path.join(SERVER_DIR, "utils")
-    if not os.path.exists(utils_dir):
-        print(f"{emoji('error')} Error: Utils directory {utils_dir} does not exist.")
-        return False
-
-    target_file = os.path.join(utils_dir, "pyinstaller_utils.py")
-
-    try:
-        os.remove(target_file)
-        print(f"{emoji('success')} Removed PyInstaller utilities from {target_file}")
-        return True
-    except Exception as e:
-        print(f"{emoji('error')} Error removing PyInstaller utilities: {e}")
-        return False
-
-
 def remove_tmp_build_files():
     success = True
 
@@ -338,7 +297,6 @@ def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     success = True
-    remove_files = False
 
     # Build process
     if not args.skip_frontend:
@@ -348,18 +306,10 @@ def main():
         success = install_python_requirements()
 
     if success:
-        success = setup_pyinstaller_utils()
-        remove_files = success
-
-    if success:
         success = run_pyinstaller(args.onefile, args.name)
 
     if success and args.package:
         success = create_platform_specific_package(args.package)
-
-    # Always remove copied files if they were copied in the first place
-    if remove_files:
-        remove_copied_files()
 
     if not remove_tmp_build_files():
         print(f"\n{emoji('warning')} Build completed successfully but could not remove build files!")
