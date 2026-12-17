@@ -256,3 +256,9 @@ class TestCastStatsController(DigiScriptTestCase):
 
         self.assertEqual(1, counts[str(self.act_id)][str(self.scene_id)])
         self.assertEqual(2, counts[str(act2_id)][str(scene2_id)])
+
+
+class TestCastStatsWithoutShow(DigiScriptTestCase):
+    def test_no_show_loaded_is_a_client_error(self):
+        response = self.fetch("/api/v1/show/cast/stats")
+        self.assertEqual(400, response.code)

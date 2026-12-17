@@ -33,3 +33,15 @@ Now that we have a show created, we need to load this show as the current one (s
 
 At this point, we've set up and loaded a new show, and we can now move on to 
 [Show Configuration](../pages/show_config.md).
+
+### Where the standalone executable keeps its data
+
+If you run DigiScript using the downloadable executable, your database, settings, compiled scripts
+and unsaved script drafts are kept in your user profile, so they survive restarts and upgrades. Your
+data is in the `conf` subfolder of the location below, and logs are in the `logs` subfolder.
+
+| Platform | Location |
+|----------|----------|
+| Windows | `%APPDATA%\DigiScript` |
+| macOS | `~/Library/Application Support/DigiScript` |
+| Linux | `~/.config/DigiScript` |

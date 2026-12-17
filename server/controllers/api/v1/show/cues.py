@@ -751,6 +751,7 @@ class CueController(BaseAPIController):
 
 @ApiRoute("show/cues/stats", ApiVersion.V1)
 class CueStatsController(BaseAPIController):
+    @requires_show
     async def get(self):
         current_show = self.get_current_show()
         show_id = current_show["id"]

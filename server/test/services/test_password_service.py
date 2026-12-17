@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import bcrypt
 from tornado.testing import AsyncTestCase, gen_test
 
@@ -115,6 +117,14 @@ class TestPasswordService(AsyncTestCase):
         for word in words:
             self.assertGreater(len(word), 0)
             self.assertTrue(word.isalpha())
+
+    def test_generate_temporary_password_requires_the_eff_word_list(self):
+        """A missing list must fail, not fall back to a system dictionary"""
+        with (
+            patch("os.path.isfile", return_value=False),
+            self.assertRaises(FileNotFoundError),
+        ):
+            PasswordService.generate_temporary_password()
 
     def test_generate_temporary_password_custom_word_count(self):
         """Test that generate_temporary_password respects word_count parameter"""

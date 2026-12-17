@@ -42,7 +42,11 @@ from services.user_service import UserService
 from utils.database import DigiSQLAlchemy
 from utils.event_log import Event, EventLog
 from utils.exceptions import DatabaseTypeException, DatabaseUpgradeRequired
-from utils.module_discovery import get_resource_path, is_frozen
+from utils.pyinstaller_utils import (
+    get_resource_path,
+    is_frozen,
+    remove_startup_log_handler,
+)
 from utils.script_room_manager import RoomManager
 from utils.version_checker import VersionChecker
 from utils.web import app_metrics
@@ -534,6 +538,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
                 log_backups=backups,
                 handler=self.app_log_handler,
             )
+            remove_startup_log_handler()
         configure_log_level(log_level)
 
         # Client logging

@@ -184,6 +184,7 @@ class CastController(BaseAPIController):
 
 @ApiRoute("show/cast/stats", ApiVersion.V1)
 class CastStatsController(BaseAPIController):
+    @requires_show
     async def get(self):
         current_show = self.get_current_show()
         show_id = current_show["id"]
