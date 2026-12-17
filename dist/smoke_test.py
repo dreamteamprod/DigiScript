@@ -45,7 +45,7 @@ PATH_SETTINGS = (
 CREDENTIALS = {"username": "smoke", "password": "Smoke-Test-Passw0rd!"}
 SHOW_NAME = "Smoke Test Show"
 
-OLD_DATABASE = Path(__file__).resolve().parent / "fixtures" / "v0.10.1.sql"
+OLD_DATABASE = Path(__file__).resolve().parent / "fixtures" / "v0.10.1.sqlite-dump"
 OLD_SCRIPT_LINES = ["To be or not to be", "That is the question"]
 
 
