@@ -14,6 +14,8 @@ export default function globalTeardown(): void {
 
     if (state) {
       killServer(state.pid);
+      // Before the temp dir goes, as it holds most of the logs
+      preserveServerLogs();
       try {
         fs.rmSync(state.tempDir, { recursive: true, force: true });
       } catch {
@@ -21,8 +23,6 @@ export default function globalTeardown(): void {
       }
     }
   }
-
-  preserveServerLogs();
 
   // Removes state.json, the run's temp dirs, and server.stdout.log together.
   fs.rmSync(RUN_DIR, { recursive: true, force: true });

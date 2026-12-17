@@ -299,6 +299,15 @@ def check_data_survived(server):
     check(SHOW_NAME in names, f"Show was lost: {names}")
 
 
+def check_password_reset(server, token):
+    """Temporary passwords come from a word list shipped as a data file."""
+    user = {**CREDENTIALS, "username": "reset-me", "is_admin": False}
+    server.json("/api/v1/auth/create", user, token=token)
+    users = server.json("/api/v1/auth/users", token=token)["users"]
+    user_id = next(u["id"] for u in users if u["username"] == user["username"])
+    server.json("/api/v1/auth/reset-password", {"user_id": user_id}, token=token)
+
+
 def test_fresh_install(executable, home, output_path):
     print("First start with default settings")
     with running_server(executable, home, output_path) as server:
@@ -317,6 +326,7 @@ def test_fresh_install(executable, home, output_path):
             "script_mode": 1,
         }
         server.json("/api/v1/show", show, token=token)
+        check_password_reset(server, token)
 
     print("Restart against the same data")
     with running_server(executable, home, output_path) as server:

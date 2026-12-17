@@ -110,6 +110,9 @@ if os.path.exists(alembic_dir):
     datas.append((alembic_dir, 'alembic'))
     print(f"Added alembic directory: {alembic_dir}")
 
+# Word list used to generate temporary passwords
+datas += collect_data_files('xkcdpass')
+
 # The server reads its version from this at runtime
 datas.append((pyproject, '.'))
 

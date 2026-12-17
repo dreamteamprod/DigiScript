@@ -37,7 +37,7 @@ export function spawnServer(configPath: string, stdio: StdioOptions): ChildProce
 export function killServer(pid: number): void {
   if (process.platform === 'win32') {
     // No process groups, so ask for the whole tree. A fixed path, not $PATH.
-    const system32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+    const system32 = path.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32');
     spawnSync(path.join(system32, 'taskkill.exe'), ['/T', '/F', '/PID', String(pid)]);
     return;
   }
@@ -57,14 +57,17 @@ export function killServer(pid: number): void {
  */
 export function preserveServerLogs(): void {
   if (!fs.existsSync(RUN_DIR)) return;
-  const target = path.resolve(process.cwd(), 'test-results', 'server-logs');
-  fs.mkdirSync(target, { recursive: true });
-  for (const entry of fs.readdirSync(RUN_DIR, { recursive: true, encoding: 'utf-8' })) {
-    if (entry.endsWith('.log')) {
-      fs.copyFileSync(
-        path.join(RUN_DIR, entry),
-        path.join(target, entry.split(path.sep).join('_'))
-      );
+  // Best-effort: a failed copy must not skip cleanup, or hide a set-up error
+  try {
+    const target = path.resolve(process.cwd(), 'test-results', 'server-logs');
+    fs.mkdirSync(target, { recursive: true });
+    for (const entry of fs.readdirSync(RUN_DIR, { recursive: true, encoding: 'utf-8' })) {
+      if (entry.endsWith('.log')) {
+        const name = entry.split(path.sep).join('_');
+        fs.copyFileSync(path.join(RUN_DIR, entry), path.join(target, name));
+      }
     }
+  } catch (err) {
+    console.warn(`Could not preserve the server logs: ${(err as Error).message}`);
   }
 }
