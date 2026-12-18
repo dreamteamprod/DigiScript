@@ -265,7 +265,6 @@ test('deletes the stage direction override', async () => {
 test('switches to Cue Colour Preferences tab', async () => {
   await page.click('.nav-link:has-text("Cue Colour Preferences")');
   await expect(page.locator('.tab-pane.active')).toContainText(/cue/i);
-  await docShot(page, 'user_settings/cue_colour_preferences_tab');
 });
 
 test('creates a cue colour override, which is then listed', async () => {
@@ -286,6 +285,7 @@ test('creates a cue colour override, which is then listed', async () => {
   );
   // Nothing is left to override, so another one can't be added
   await expect(newButton).toBeDisabled();
+  await docShot(page, 'user_settings/cue_colour_preferences_tab');
 });
 
 test('the cue colour override is applied to the cue type', async () => {
