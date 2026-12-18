@@ -492,6 +492,75 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
             self._send("DELETE", query="?id=abc"), "ID must be an integer"
         )
 
+    def _add_style(self, show_id=None):
+        """Add a stage direction style, to the current show unless one is given."""
+        with self._app.get_db().sessionmaker() as session:
+            script = session.scalars(
+                select(Script).where(Script.show_id == (show_id or self.show_id))
+            ).first()
+            style = StageDirectionStyle(script_id=script.id, description="Other")
+            session.add(style)
+            session.commit()
+            return style.id
+
+    def _add_override(self, user_id, style_id):
+        with self._app.get_db().sessionmaker() as session:
+            override = UserOverrides(
+                user_id=user_id,
+                settings_type="stage_direction_styles",
+                settings=tornado.escape.json_encode({"id": style_id}),
+            )
+            session.add(override)
+            session.commit()
+            return override.id
+
+    def _delete_style(self, style_id):
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+        response = self.fetch(
+            f"/api/v1/show/script/stage_direction_styles?id={style_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(200, response.code)
+
+    def _override_ids(self):
+        with self._app.get_db().sessionmaker() as session:
+            return set(session.scalars(select(UserOverrides.id)).all())
+
+    def test_delete_style_keeps_overrides_for_other_styles(self):
+        """Only the deleted style's overrides are removed, for every user."""
+        with self._app.get_db().sessionmaker() as session:
+            other_user = User(username="otheruser", password="hashed")
+            session.add(other_user)
+            session.commit()
+            other_user_id = other_user.id
+        other_style_id = self._add_style()
+        self._add_override(other_user_id, self.style_id)
+        kept_same_user = self._add_override(self.user_id, other_style_id)
+        kept_other_user = self._add_override(other_user_id, other_style_id)
+
+        self._delete_style(self.style_id)
+
+        remaining = self._override_ids()
+        self.assertEqual({kept_same_user, kept_other_user}, remaining)
+
+    def test_delete_style_keeps_overrides_for_another_show(self):
+        """Overrides belonging to another show's styles are untouched."""
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Other Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.flush()
+            session.add(Script(show_id=show.id))
+            session.commit()
+            other_show_id = show.id
+        kept = self._add_override(self.user_id, self._add_style(other_show_id))
+
+        self._delete_style(self.style_id)
+
+        self.assertEqual({kept}, self._override_ids())
+
 
 class TestCueColourOverridesController(DigiScriptTestCase):
     """Test suite for /api/v1/user/settings/cue_colour_overrides endpoints."""
@@ -859,3 +928,107 @@ class TestCueColourOverridesController(DigiScriptTestCase):
         self._assert_bad_request(
             self._send("DELETE", query="?id=abc"), "ID must be an integer"
         )
+
+    def _add_cue_type(self, show_id=None):
+        """Add a cue type, to the current show unless one is given."""
+        with self._app.get_db().sessionmaker() as session:
+            cue_type = CueType(
+                show_id=show_id or self.show_id, prefix="SND", description="Sound"
+            )
+            session.add(cue_type)
+            session.commit()
+            return cue_type.id
+
+    def _add_override(self, user_id, cue_type_id):
+        with self._app.get_db().sessionmaker() as session:
+            override = UserOverrides(
+                user_id=user_id,
+                settings_type="cuetypes",
+                settings=tornado.escape.json_encode({"id": cue_type_id}),
+            )
+            session.add(override)
+            session.commit()
+            return override.id
+
+    def _delete_cue_type(self, cue_type_id):
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+        response = self.fetch(
+            f"/api/v1/show/cues/types?id={cue_type_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(200, response.code)
+
+    def _override_ids(self):
+        with self._app.get_db().sessionmaker() as session:
+            return set(session.scalars(select(UserOverrides.id)).all())
+
+    def test_delete_cue_type_keeps_overrides_for_other_cue_types(self):
+        """Only the deleted cue type's overrides are removed, for every user."""
+        with self._app.get_db().sessionmaker() as session:
+            other_user = User(username="otheruser", password="hashed")
+            session.add(other_user)
+            session.commit()
+            other_user_id = other_user.id
+        other_cue_type_id = self._add_cue_type()
+        self._add_override(other_user_id, self.cue_type_id)
+        kept_same_user = self._add_override(self.user_id, other_cue_type_id)
+        kept_other_user = self._add_override(other_user_id, other_cue_type_id)
+
+        self._delete_cue_type(self.cue_type_id)
+
+        remaining = self._override_ids()
+        self.assertEqual({kept_same_user, kept_other_user}, remaining)
+
+    def test_delete_cue_type_keeps_overrides_for_another_show(self):
+        """Overrides belonging to another show's cue types are untouched."""
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Other Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.commit()
+            other_show_id = show.id
+        kept = self._add_override(self.user_id, self._add_cue_type(other_show_id))
+
+        self._delete_cue_type(self.cue_type_id)
+
+        self.assertEqual({kept}, self._override_ids())
+
+    def test_delete_cue_type_keeps_style_override_with_same_id(self):
+        """Cue type and style ids are numbered separately, so they can collide."""
+        with self._app.get_db().sessionmaker() as session:
+            override = UserOverrides(
+                user_id=self.user_id,
+                settings_type="stage_direction_styles",
+                settings=tornado.escape.json_encode({"id": self.cue_type_id}),
+            )
+            session.add(override)
+            session.commit()
+            style_override_id = override.id
+
+        self._delete_cue_type(self.cue_type_id)
+
+        self.assertEqual({style_override_id}, self._override_ids())
+
+    def test_delete_show_removes_only_that_shows_overrides(self):
+        """Deleting a show removes the overrides for all of its objects."""
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Other Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.commit()
+            other_show_id = show.id
+        for _ in range(2):
+            self._add_override(self.user_id, self._add_cue_type(other_show_id))
+
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+        response = self.fetch(
+            f"/api/v1/show?id={other_show_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        self.assertEqual(200, response.code)
+        self.assertEqual({self.override_id}, self._override_ids())
