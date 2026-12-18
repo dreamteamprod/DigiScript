@@ -1,5 +1,6 @@
 from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, select
 
+from digi_server.logger import get_logger
 from models.models import db
 
 
@@ -172,7 +173,15 @@ class UserOverridesRegistry:
         ).all()
 
         for override in overrides:
-            if override.settings_dict.get("id") == object_id:
+            try:
+                stored_id = override.settings_dict.get("id")
+            except (ValueError, AttributeError):
+                # One unreadable row must not block deleting the source object
+                get_logger().exception(
+                    f"Skipping user override {override.id} with malformed settings"
+                )
+                continue
+            if stored_id == object_id:
                 affected_user_ids.add(override.user_id)
                 session.delete(override)
 
