@@ -42,11 +42,9 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
+    # Majors are included: most actions are referenced by major tag, so ignoring
+    # them would mean those are never updated.
     groups:
       github-actions:
         patterns: ["*"]
-        update-types: ["minor", "patch"]
     target-branch: dev
