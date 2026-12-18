@@ -39,7 +39,7 @@ updates:
         update-types: ["version-update:semver-major"]
     target-branch: dev
   - package-ecosystem: "github-actions"
-    directory: "/.github"
+    directory: "/"
     schedule:
       interval: "daily"
     ignore:
