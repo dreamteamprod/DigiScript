@@ -155,7 +155,8 @@ class UserOverridesRegistry:
         """Delete all user overrides belonging to a single object.
 
         This method is called from model pre_delete hooks to cascade
-        delete user overrides when the source object is deleted.
+        delete user overrides when the source object is deleted. Rows whose
+        settings cannot be read are logged and left in place.
 
         :param session: Database session.
         :param settings_type: The settings type (tablename) of the deleted object.
@@ -178,7 +179,9 @@ class UserOverridesRegistry:
             except (ValueError, AttributeError):
                 # One unreadable row must not block deleting the source object
                 get_logger().exception(
-                    f"Skipping user override {override.id} with malformed settings"
+                    f"Skipping user override {override.id} (user {override.user_id}, "
+                    f"type {settings_type}) with malformed settings while deleting "
+                    f"object {object_id}"
                 )
                 continue
             if stored_id == object_id:

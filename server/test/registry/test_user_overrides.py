@@ -27,9 +27,20 @@ class TestCleanupOverrides(DigiScriptTestCase):
 
     def test_unregistered_type_returns_empty_set(self):
         with self._app.get_db().sessionmaker() as session:
+            user = User(username="nope", password="hashed")
+            session.add(user)
+            session.flush()
+            override = UserOverrides(
+                user_id=user.id, settings_type="nope", settings='{"id": 1}'
+            )
+            session.add(override)
+            session.flush()
+
             affected = UserOverridesRegistry.cleanup_overrides(session, "nope", 1)
+            session.flush()
 
             self.assertEqual(set(), affected)
+            self.assertIsNotNone(session.get(UserOverrides, override.id))
 
     def test_malformed_rows_are_skipped(self):
         with self._app.get_db().sessionmaker() as session:
