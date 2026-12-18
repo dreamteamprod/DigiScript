@@ -268,6 +268,48 @@ test('switches to Cue Colour Preferences tab', async () => {
   await docShot(page, 'user_settings/cue_colour_preferences_tab');
 });
 
+test('creates a cue colour override, which is then listed', async () => {
+  // Spec 08 leaves LX as the only cue type of the main show
+  const newButton = page.locator('#cue-colour-table thead button:has-text("New Override")');
+  await newButton.click();
+  await waitForModal(page, 'Add New Cue Colour Override');
+  await page.locator('.modal.show select').selectOption({ index: 1 });
+  await confirmModal(page);
+  await expect(page.locator('#new-colour-input')).toBeVisible({ timeout: 5_000 });
+  await page.fill('#new-colour-input', '#00ff00');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await expect(page.locator('#cue-colour-table tbody .cue-button-example')).toHaveCSS(
+    'background-color',
+    'rgb(0, 255, 0)'
+  );
+  // Nothing is left to override, so another one can't be added
+  await expect(newButton).toBeDisabled();
+});
+
+test('the cue colour override is applied to the cue type', async () => {
+  await page.goto(`${UI_BASE}/show-config/cues`);
+  await waitForAppReady(page);
+  await page.getByRole('tab', { name: 'Cue Types' }).click();
+  await expect(page.locator('#cue-types-table .chip')).toHaveCSS(
+    'background-color',
+    'rgb(0, 255, 0)',
+    { timeout: 10_000 }
+  );
+});
+
+test('deletes the cue colour override', async () => {
+  await page.goto(`${UI_BASE}/me`);
+  await waitForAppReady(page);
+  await page.click('.nav-link:has-text("Cue Colour Preferences")');
+  await page.locator('#cue-colour-table tbody button:has-text("Delete")').click();
+  await waitForModal(page, 'Delete Override');
+  await page.click('.modal.show .modal-footer button:has-text("Delete")');
+  await waitForModalClosed(page);
+  await expect(page.locator('#cue-colour-table tbody .cue-button-example')).toHaveCount(0);
+});
+
 // ── Change Password ───────────────────────────────────────────────────────
 
 test('switches to Change Password tab', async () => {

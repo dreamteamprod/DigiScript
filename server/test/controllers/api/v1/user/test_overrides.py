@@ -646,6 +646,26 @@ class TestCueColourOverridesController(DigiScriptTestCase):
             self.assertEqual(new_cue_type_id, settings["id"])
             self.assertEqual("#FFFF00", settings["colour"])
 
+    def test_post_cue_colour_override_duplicate(self):
+        """Test POST for an already overridden cue type returns 409."""
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+
+        response = self.fetch(
+            "/api/v1/user/settings/cue_colour_overrides",
+            method="POST",
+            headers={"Authorization": f"Bearer {token}"},
+            body=tornado.escape.json_encode(
+                {"cueTypeId": self.cue_type_id, "colour": "#FFFF00"}
+            ),
+        )
+
+        self.assertEqual(409, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            overrides = UserOverrides.get_by_type(self.user_id, CueType, session)
+            self.assertEqual([self.override_id], [o.id for o in overrides])
+
     def test_post_cue_colour_override_missing_cue_type_id(self):
         """Test POST with missing cueTypeId returns 400."""
         token = self._app.jwt_service.create_access_token(

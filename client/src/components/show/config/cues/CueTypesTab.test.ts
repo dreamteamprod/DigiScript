@@ -92,7 +92,7 @@ describe('CueTypesTab', () => {
     });
 
     it('draws the sample chip in the colour this person sees, honouring their own override', () => {
-      useUserStore().cueColourOverrides = [{ cue_type_id: 1, colour: '#123456' }] as never;
+      useUserStore().cueColourOverrides = [{ id: 7, settings: { id: 1, colour: '#123456' } }];
 
       expect(cells(mountTab(), 0)[0].find('.chip').attributes('style')).toContain(
         'background: rgb(18, 52, 86)'

@@ -1292,7 +1292,7 @@ describe('ScriptLineCueEditor cue colours and stage direction styles', () => {
       '1': [cueOn(5, 1, '14'), cueOn(6, 1, '15', { group_id: 9, sort_order: 0 }), cueOn(7, 2, '3')],
     };
     store.cueGroups = [{ id: 9, cue_type_id: 1, label_override: null }];
-    useUserStore().cueColourOverrides = [{ cue_type_id: 1, colour: '#123456' }] as never;
+    useUserStore().cueColourOverrides = [{ id: 7, settings: { id: 1, colour: '#123456' } }];
     const w = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'));
 
     expect(w.find('[data-cue-id="5"]').attributes('style')).toContain(

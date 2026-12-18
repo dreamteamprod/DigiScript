@@ -251,6 +251,16 @@ class CueColourOverridesController(BaseAPIController):
                 await self.finish({"message": "Cue type not found"})
                 return
 
+            existing = UserOverrides.get_by_type(
+                self.current_user["id"], CueType, session
+            )
+            if any(o.settings_dict["id"] == cue_type_to_override.id for o in existing):
+                self.set_status(409)
+                await self.finish(
+                    {"message": "An override already exists for this cue type"}
+                )
+                return
+
             user_override = UserOverrides.create_for_user(
                 user_id=self.current_user["id"],
                 settings_type="cuetypes",

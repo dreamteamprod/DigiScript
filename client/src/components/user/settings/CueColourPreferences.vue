@@ -177,6 +177,7 @@ import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { usePagination } from '@/composables/usePagination';
 import type { CueType } from '@/types/api/cues';
+import type { CueColourOverride } from '@/types/api/user';
 
 const userStore = useUserStore();
 const systemStore = useSystemStore();
@@ -214,14 +215,14 @@ const vEdit$ = useVuelidate(vEditRules, editFormState);
 
 const tableData = computed(() =>
   userStore.cueColourOverrides.filter((item) =>
-    cueTypes.value.map((t) => t.id).includes(item.cue_type_id ?? -1)
+    cueTypes.value.map((t) => t.id).includes(item.settings.id)
   )
 );
 
 const overrideChoices = computed(() => [
   { value: null, text: 'Please select a cue type', disabled: true },
   ...cueTypes.value
-    .filter((t) => !userStore.cueColourOverrides.map((o) => o.cue_type_id).includes(t.id))
+    .filter((t) => !userStore.cueColourOverrides.map((o) => o.settings.id).includes(t.id))
     .map((t) => ({ value: t.id, text: `${t.prefix} - ${t.description}` })),
 ]);
 
@@ -308,14 +309,7 @@ async function onSubmitEditOverride(): Promise<void> {
   }
 }
 
-function openEditForm(data: {
-  item: {
-    id: number;
-    cue_type_id: number | null;
-    colour: string | null;
-    settings: { id: number; colour: string };
-  };
-}): void {
+function openEditForm(data: { item: CueColourOverride }): void {
   const { settings, id } = data.item;
   editFormState.value = { id, cueTypeId: settings.id, colour: settings.colour };
   editModal.value?.show();

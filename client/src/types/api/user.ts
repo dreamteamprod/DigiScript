@@ -11,8 +11,11 @@ export interface User {
 
 export interface CueColourOverride {
   id: number;
-  cue_type_id: number | null;
-  colour: string | null;
+  /** `settings.id` is the cue type being overridden; the outer `id` is the override itself. */
+  settings: {
+    id: number;
+    colour: string;
+  };
 }
 
 export interface UserSettings {
