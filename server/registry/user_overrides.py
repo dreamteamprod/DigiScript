@@ -172,8 +172,7 @@ class UserOverridesRegistry:
         ).all()
 
         for override in overrides:
-            # Compared as strings, as the stored JSON id may be a number or a string
-            if str(override.settings_dict.get("id")) == str(object_id):
+            if override.settings_dict.get("id") == object_id:
                 affected_user_ids.add(override.user_id)
                 session.delete(override)
 

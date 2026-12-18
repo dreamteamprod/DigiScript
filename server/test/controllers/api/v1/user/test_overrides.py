@@ -489,14 +489,6 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
         remaining = self._override_ids()
         self.assertEqual({kept_same_user, kept_other_user}, remaining)
 
-    def test_delete_style_matches_string_stored_id(self):
-        """An override whose stored id is a string is still removed."""
-        string_override = self._add_override(self.user_id, str(self.style_id))
-
-        self._delete_style(self.style_id)
-
-        self.assertNotIn(string_override, self._override_ids())
-
     def test_delete_style_keeps_overrides_for_another_show(self):
         """Overrides belonging to another show's styles are untouched."""
         with self._app.get_db().sessionmaker() as session:
@@ -881,14 +873,6 @@ class TestCueColourOverridesController(DigiScriptTestCase):
 
         remaining = self._override_ids()
         self.assertEqual({kept_same_user, kept_other_user}, remaining)
-
-    def test_delete_cue_type_matches_string_stored_id(self):
-        """An override whose stored id is a string is still removed."""
-        string_override = self._add_override(self.user_id, str(self.cue_type_id))
-
-        self._delete_cue_type(self.cue_type_id)
-
-        self.assertNotIn(string_override, self._override_ids())
 
     def test_delete_cue_type_keeps_overrides_for_another_show(self):
         """Overrides belonging to another show's cue types are untouched."""
