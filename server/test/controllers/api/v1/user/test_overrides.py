@@ -33,18 +33,23 @@ class OverrideRequestMixin:
 
     def test_invalid_override_id(self):
         """Test PATCH and DELETE return 400 for a value which is not a valid row ID."""
-        for bad_id in ("abc", str(self.override_id), [1], True, 10**30, -1):
+        for bad_id in ("abc", str(self.override_id), [1], True, 2**63, 10**30, -1):
             with self.subTest(bad_id=bad_id):
                 self._assert_bad_request(
                     self._send("PATCH", {"id": bad_id}),
                     "ID must be a positive 64-bit integer",
                 )
-        for bad_id in ("abc", str(10**30), "-1"):
+        for bad_id in ("abc", str(2**63), str(10**30), "-1"):
             with self.subTest(bad_id=bad_id):
                 self._assert_bad_request(
                     self._send("DELETE", query=f"?id={bad_id}"),
                     "ID must be a positive 64-bit integer",
                 )
+
+    def test_delete_largest_row_id(self):
+        """Test the largest row ID SQLite can store is looked up, not rejected."""
+        response = self._send("DELETE", query=f"?id={2**63 - 1}")
+        self.assertEqual(404, response.code)
 
 
 class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTestCase):

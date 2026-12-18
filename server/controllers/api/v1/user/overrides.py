@@ -69,7 +69,8 @@ async def handle_override_patch(
                 entry.update_settings(merge_settings)
             except OverrideValidationError as error:
                 get_logger().warning(
-                    f"Rejected update to user override {settings_id}: {error}"
+                    f"Rejected update to user override {settings_id} for user "
+                    f"{controller.current_user['id']}: {str(error)[:500]!r}"
                 )
                 controller.set_status(400)
                 await controller.finish({"message": str(error)})
