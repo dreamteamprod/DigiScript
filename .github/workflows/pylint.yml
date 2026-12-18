@@ -2,6 +2,9 @@ name: Python Linting and Formatting
 
 on: [push]
 
+permissions:
+  contents: read
+
 jobs:
   ruff:
     name: Ruff (Linting & Formatting)
