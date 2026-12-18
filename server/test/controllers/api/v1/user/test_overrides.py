@@ -435,6 +435,63 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
             override = session.get(UserOverrides, self.override_id)
             self.assertIsNone(override)
 
+    def _send(self, method, body=None, query=""):
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+        return self.fetch(
+            f"/api/v1/user/settings/stage_direction_overrides{query}",
+            method=method,
+            body=tornado.escape.json_encode(body) if body is not None else None,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    def _assert_bad_request(self, response, message):
+        self.assertEqual(400, response.code)
+        self.assertIn(message, tornado.escape.json_decode(response.body)["message"])
+
+    def test_post_stage_direction_override_wrong_field_types(self):
+        """Test POST returns 400 naming the field which has the wrong type."""
+        valid = {
+            "styleId": self.style_id,
+            "textFormat": "upper",
+            "textColour": "#FF0000",
+            "backgroundColour": "#000000",
+        }
+        for field, value, message in (
+            ("styleId", str(self.style_id), "Style ID must be an integer"),
+            ("styleId", [self.style_id], "Style ID must be an integer"),
+            ("bold", "yes", "Field bold must be a boolean"),
+            ("textColour", 5, "Field text_colour must be a string"),
+        ):
+            with self.subTest(field=field, value=value):
+                response = self._send("POST", {**valid, field: value})
+                self._assert_bad_request(response, message)
+
+    def test_patch_stage_direction_override_wrong_field_type(self):
+        """Test PATCH returns 400 and leaves the stored override unchanged."""
+        with self._app.get_db().sessionmaker() as session:
+            before = session.get(UserOverrides, self.override_id).settings
+
+        response = self._send("PATCH", {"id": self.override_id, "bold": "yes"})
+
+        self._assert_bad_request(response, "Field bold must be a")
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                before, session.get(UserOverrides, self.override_id).settings
+            )
+
+    def test_stage_direction_override_invalid_override_id(self):
+        """Test PATCH and DELETE return 400 for an ID which is not an integer."""
+        for bad_id in ("abc", str(self.override_id), [1], True):
+            with self.subTest(bad_id=bad_id):
+                self._assert_bad_request(
+                    self._send("PATCH", {"id": bad_id}), "ID must be an integer"
+                )
+        self._assert_bad_request(
+            self._send("DELETE", query="?id=abc"), "ID must be an integer"
+        )
+
 
 class TestCueColourOverridesController(DigiScriptTestCase):
     """Test suite for /api/v1/user/settings/cue_colour_overrides endpoints."""
@@ -751,3 +808,54 @@ class TestCueColourOverridesController(DigiScriptTestCase):
         with self._app.get_db().sessionmaker() as session:
             override = session.get(UserOverrides, self.override_id)
             self.assertIsNone(override)
+
+    def _send(self, method, body=None, query=""):
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+        return self.fetch(
+            f"/api/v1/user/settings/cue_colour_overrides{query}",
+            method=method,
+            body=tornado.escape.json_encode(body) if body is not None else None,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    def _assert_bad_request(self, response, message):
+        self.assertEqual(400, response.code)
+        self.assertIn(message, tornado.escape.json_decode(response.body)["message"])
+
+    def test_post_cue_colour_override_wrong_field_types(self):
+        """Test POST returns 400 naming the field which has the wrong type."""
+        valid = {"cueTypeId": self.cue_type_id, "colour": "#00FF00"}
+        for field, value, message in (
+            ("cueTypeId", str(self.cue_type_id), "Cue type ID must be an integer"),
+            ("cueTypeId", [self.cue_type_id], "Cue type ID must be an integer"),
+            ("colour", 5, "Field colour must be a string"),
+        ):
+            with self.subTest(field=field, value=value):
+                response = self._send("POST", {**valid, field: value})
+                self._assert_bad_request(response, message)
+
+    def test_patch_cue_colour_override_wrong_field_type(self):
+        """Test PATCH returns 400 and leaves the stored override unchanged."""
+        with self._app.get_db().sessionmaker() as session:
+            before = session.get(UserOverrides, self.override_id).settings
+
+        response = self._send("PATCH", {"id": self.override_id, "colour": 5})
+
+        self._assert_bad_request(response, "Field colour must be a")
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                before, session.get(UserOverrides, self.override_id).settings
+            )
+
+    def test_cue_colour_override_invalid_override_id(self):
+        """Test PATCH and DELETE return 400 for an ID which is not an integer."""
+        for bad_id in ("abc", str(self.override_id), [1], True):
+            with self.subTest(bad_id=bad_id):
+                self._assert_bad_request(
+                    self._send("PATCH", {"id": bad_id}), "ID must be an integer"
+                )
+        self._assert_bad_request(
+            self._send("DELETE", query="?id=abc"), "ID must be an integer"
+        )
