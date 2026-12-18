@@ -1,5 +1,6 @@
 from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, select
 
+from digi_server.logger import get_logger
 from models.models import db
 
 
@@ -150,24 +151,41 @@ class UserOverridesRegistry:
         return settings_type in cls._registry
 
     @classmethod
-    def cleanup_overrides(cls, session, settings_type):
-        """Delete all user overrides for a given settings type.
+    def cleanup_overrides(cls, session, settings_type, object_id):
+        """Delete all user overrides belonging to a single object.
 
         This method is called from model pre_delete hooks to cascade
-        delete user overrides when the source object is deleted.
+        delete user overrides when the source object is deleted. Rows whose
+        settings cannot be read are logged and left in place.
 
-        Args:
-            session: Database session
-            settings_type: The settings type (tablename) to clean up
+        :param session: Database session.
+        :param settings_type: The settings type (tablename) of the deleted object.
+        :param object_id: Primary key of the deleted object.
+        :returns: IDs of the users who had an override removed.
         """
         from models.user import UserOverrides  # noqa: PLC0415
 
+        affected_user_ids = set()
         if not cls.is_registered(settings_type):
-            return
+            return affected_user_ids
 
         overrides = session.scalars(
             select(UserOverrides).where(UserOverrides.settings_type == settings_type)
         ).all()
 
         for override in overrides:
-            session.delete(override)
+            try:
+                stored_id = override.settings_dict.get("id")
+            except (ValueError, AttributeError):
+                # One unreadable row must not block deleting the source object
+                get_logger().exception(
+                    f"Skipping user override {override.id} (user {override.user_id}, "
+                    f"type {settings_type}) with malformed settings while deleting "
+                    f"object {object_id}"
+                )
+                continue
+            if stored_id == object_id:
+                affected_user_ids.add(override.user_id)
+                session.delete(override)
+
+        return affected_user_ids
