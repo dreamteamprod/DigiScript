@@ -435,14 +435,14 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
             override = session.get(UserOverrides, self.override_id)
             self.assertIsNone(override)
 
-    def _send(self, method, body=None, query=""):
+    def _send(self, method, body=None, query="", raw_body=None):
         token = self._app.jwt_service.create_access_token(
             data={"user_id": self.user_id}
         )
         return self.fetch(
             f"/api/v1/user/settings/stage_direction_overrides{query}",
             method=method,
-            body=tornado.escape.json_encode(body) if body is not None else None,
+            body=tornado.escape.json_encode(body) if body is not None else raw_body,
             headers={"Authorization": f"Bearer {token}"},
         )
 
@@ -459,14 +459,29 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
             "backgroundColour": "#000000",
         }
         for field, value, message in (
-            ("styleId", str(self.style_id), "Style ID must be an integer"),
-            ("styleId", [self.style_id], "Style ID must be an integer"),
+            (
+                "styleId",
+                str(self.style_id),
+                "Style ID must be a positive 64-bit integer",
+            ),
+            ("styleId", [self.style_id], "Style ID must be a positive 64-bit integer"),
+            ("styleId", True, "Style ID must be a positive 64-bit integer"),
+            ("styleId", 10**30, "Style ID must be a positive 64-bit integer"),
+            ("styleId", -1, "Style ID must be a positive 64-bit integer"),
             ("bold", "yes", "Field bold must be a boolean"),
             ("textColour", 5, "Field text_colour must be a string"),
         ):
             with self.subTest(field=field, value=value):
                 response = self._send("POST", {**valid, field: value})
                 self._assert_bad_request(response, message)
+
+    def test_stage_direction_override_body_not_a_json_object(self):
+        """Test POST and PATCH return 400 for a body which is not a JSON object."""
+        for method in ("POST", "PATCH"):
+            for body in ("[1]", "{not json", ""):
+                with self.subTest(method=method, body=body):
+                    response = self._send(method, raw_body=body)
+                    self.assertEqual(400, response.code)
 
     def test_patch_stage_direction_override_wrong_field_type(self):
         """Test PATCH returns 400 and leaves the stored override unchanged."""
@@ -482,15 +497,19 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
             )
 
     def test_stage_direction_override_invalid_override_id(self):
-        """Test PATCH and DELETE return 400 for an ID which is not an integer."""
-        for bad_id in ("abc", str(self.override_id), [1], True):
+        """Test PATCH and DELETE return 400 for a value which is not a valid row ID."""
+        for bad_id in ("abc", str(self.override_id), [1], True, 10**30, -1):
             with self.subTest(bad_id=bad_id):
                 self._assert_bad_request(
-                    self._send("PATCH", {"id": bad_id}), "ID must be an integer"
+                    self._send("PATCH", {"id": bad_id}),
+                    "ID must be a positive 64-bit integer",
                 )
-        self._assert_bad_request(
-            self._send("DELETE", query="?id=abc"), "ID must be an integer"
-        )
+        for bad_id in ("abc", str(10**30), "-1"):
+            with self.subTest(bad_id=bad_id):
+                self._assert_bad_request(
+                    self._send("DELETE", query=f"?id={bad_id}"),
+                    "ID must be a positive 64-bit integer",
+                )
 
     def _add_style(self, show_id=None):
         """Add a stage direction style, to the current show unless one is given."""
@@ -878,14 +897,14 @@ class TestCueColourOverridesController(DigiScriptTestCase):
             override = session.get(UserOverrides, self.override_id)
             self.assertIsNone(override)
 
-    def _send(self, method, body=None, query=""):
+    def _send(self, method, body=None, query="", raw_body=None):
         token = self._app.jwt_service.create_access_token(
             data={"user_id": self.user_id}
         )
         return self.fetch(
             f"/api/v1/user/settings/cue_colour_overrides{query}",
             method=method,
-            body=tornado.escape.json_encode(body) if body is not None else None,
+            body=tornado.escape.json_encode(body) if body is not None else raw_body,
             headers={"Authorization": f"Bearer {token}"},
         )
 
@@ -897,13 +916,32 @@ class TestCueColourOverridesController(DigiScriptTestCase):
         """Test POST returns 400 naming the field which has the wrong type."""
         valid = {"cueTypeId": self.cue_type_id, "colour": "#00FF00"}
         for field, value, message in (
-            ("cueTypeId", str(self.cue_type_id), "Cue type ID must be an integer"),
-            ("cueTypeId", [self.cue_type_id], "Cue type ID must be an integer"),
+            (
+                "cueTypeId",
+                str(self.cue_type_id),
+                "Cue type ID must be a positive 64-bit integer",
+            ),
+            (
+                "cueTypeId",
+                [self.cue_type_id],
+                "Cue type ID must be a positive 64-bit integer",
+            ),
+            ("cueTypeId", True, "Cue type ID must be a positive 64-bit integer"),
+            ("cueTypeId", 10**30, "Cue type ID must be a positive 64-bit integer"),
+            ("cueTypeId", -1, "Cue type ID must be a positive 64-bit integer"),
             ("colour", 5, "Field colour must be a string"),
         ):
             with self.subTest(field=field, value=value):
                 response = self._send("POST", {**valid, field: value})
                 self._assert_bad_request(response, message)
+
+    def test_cue_colour_override_body_not_a_json_object(self):
+        """Test POST and PATCH return 400 for a body which is not a JSON object."""
+        for method in ("POST", "PATCH"):
+            for body in ("[1]", "{not json", ""):
+                with self.subTest(method=method, body=body):
+                    response = self._send(method, raw_body=body)
+                    self.assertEqual(400, response.code)
 
     def test_patch_cue_colour_override_wrong_field_type(self):
         """Test PATCH returns 400 and leaves the stored override unchanged."""
@@ -919,15 +957,19 @@ class TestCueColourOverridesController(DigiScriptTestCase):
             )
 
     def test_cue_colour_override_invalid_override_id(self):
-        """Test PATCH and DELETE return 400 for an ID which is not an integer."""
-        for bad_id in ("abc", str(self.override_id), [1], True):
+        """Test PATCH and DELETE return 400 for a value which is not a valid row ID."""
+        for bad_id in ("abc", str(self.override_id), [1], True, 10**30, -1):
             with self.subTest(bad_id=bad_id):
                 self._assert_bad_request(
-                    self._send("PATCH", {"id": bad_id}), "ID must be an integer"
+                    self._send("PATCH", {"id": bad_id}),
+                    "ID must be a positive 64-bit integer",
                 )
-        self._assert_bad_request(
-            self._send("DELETE", query="?id=abc"), "ID must be an integer"
-        )
+        for bad_id in ("abc", str(10**30), "-1"):
+            with self.subTest(bad_id=bad_id):
+                self._assert_bad_request(
+                    self._send("DELETE", query=f"?id={bad_id}"),
+                    "ID must be a positive 64-bit integer",
+                )
 
     def _add_cue_type(self, show_id=None):
         """Add a cue type, to the current show unless one is given."""
