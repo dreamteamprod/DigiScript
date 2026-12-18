@@ -10,8 +10,47 @@ from models.user import User, UserOverrides
 from test.conftest import DigiScriptTestCase
 
 
-class TestStageDirectionOverridesController(DigiScriptTestCase):
+class OverrideRequestMixin:
+    """Request helpers and tests shared by both override endpoints.
+
+    Subclasses set ``url`` and create ``user_id`` and ``override_id``.
+    """
+
+    def _send(self, method, body=None, query="", raw_body=None):
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+        return self.fetch(
+            f"{self.url}{query}",
+            method=method,
+            body=tornado.escape.json_encode(body) if body is not None else raw_body,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    def _assert_bad_request(self, response, message):
+        self.assertEqual(400, response.code)
+        self.assertIn(message, tornado.escape.json_decode(response.body)["message"])
+
+    def test_invalid_override_id(self):
+        """Test PATCH and DELETE return 400 for a value which is not a valid row ID."""
+        for bad_id in ("abc", str(self.override_id), [1], True, 10**30, -1):
+            with self.subTest(bad_id=bad_id):
+                self._assert_bad_request(
+                    self._send("PATCH", {"id": bad_id}),
+                    "ID must be a positive 64-bit integer",
+                )
+        for bad_id in ("abc", str(10**30), "-1"):
+            with self.subTest(bad_id=bad_id):
+                self._assert_bad_request(
+                    self._send("DELETE", query=f"?id={bad_id}"),
+                    "ID must be a positive 64-bit integer",
+                )
+
+
+class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTestCase):
     """Test suite for /api/v1/user/settings/stage_direction_overrides endpoints."""
+
+    url = "/api/v1/user/settings/stage_direction_overrides"
 
     def setUp(self):
         super().setUp()
@@ -435,21 +474,6 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
             override = session.get(UserOverrides, self.override_id)
             self.assertIsNone(override)
 
-    def _send(self, method, body=None, query="", raw_body=None):
-        token = self._app.jwt_service.create_access_token(
-            data={"user_id": self.user_id}
-        )
-        return self.fetch(
-            f"/api/v1/user/settings/stage_direction_overrides{query}",
-            method=method,
-            body=tornado.escape.json_encode(body) if body is not None else raw_body,
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-    def _assert_bad_request(self, response, message):
-        self.assertEqual(400, response.code)
-        self.assertIn(message, tornado.escape.json_decode(response.body)["message"])
-
     def test_post_stage_direction_override_wrong_field_types(self):
         """Test POST returns 400 naming the field which has the wrong type."""
         valid = {
@@ -495,21 +519,6 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
             self.assertEqual(
                 before, session.get(UserOverrides, self.override_id).settings
             )
-
-    def test_stage_direction_override_invalid_override_id(self):
-        """Test PATCH and DELETE return 400 for a value which is not a valid row ID."""
-        for bad_id in ("abc", str(self.override_id), [1], True, 10**30, -1):
-            with self.subTest(bad_id=bad_id):
-                self._assert_bad_request(
-                    self._send("PATCH", {"id": bad_id}),
-                    "ID must be a positive 64-bit integer",
-                )
-        for bad_id in ("abc", str(10**30), "-1"):
-            with self.subTest(bad_id=bad_id):
-                self._assert_bad_request(
-                    self._send("DELETE", query=f"?id={bad_id}"),
-                    "ID must be a positive 64-bit integer",
-                )
 
     def _add_style(self, show_id=None):
         """Add a stage direction style, to the current show unless one is given."""
@@ -581,8 +590,10 @@ class TestStageDirectionOverridesController(DigiScriptTestCase):
         self.assertEqual({kept}, self._override_ids())
 
 
-class TestCueColourOverridesController(DigiScriptTestCase):
+class TestCueColourOverridesController(OverrideRequestMixin, DigiScriptTestCase):
     """Test suite for /api/v1/user/settings/cue_colour_overrides endpoints."""
+
+    url = "/api/v1/user/settings/cue_colour_overrides"
 
     def setUp(self):
         super().setUp()
@@ -897,21 +908,6 @@ class TestCueColourOverridesController(DigiScriptTestCase):
             override = session.get(UserOverrides, self.override_id)
             self.assertIsNone(override)
 
-    def _send(self, method, body=None, query="", raw_body=None):
-        token = self._app.jwt_service.create_access_token(
-            data={"user_id": self.user_id}
-        )
-        return self.fetch(
-            f"/api/v1/user/settings/cue_colour_overrides{query}",
-            method=method,
-            body=tornado.escape.json_encode(body) if body is not None else raw_body,
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-    def _assert_bad_request(self, response, message):
-        self.assertEqual(400, response.code)
-        self.assertIn(message, tornado.escape.json_decode(response.body)["message"])
-
     def test_post_cue_colour_override_wrong_field_types(self):
         """Test POST returns 400 naming the field which has the wrong type."""
         valid = {"cueTypeId": self.cue_type_id, "colour": "#00FF00"}
@@ -955,21 +951,6 @@ class TestCueColourOverridesController(DigiScriptTestCase):
             self.assertEqual(
                 before, session.get(UserOverrides, self.override_id).settings
             )
-
-    def test_cue_colour_override_invalid_override_id(self):
-        """Test PATCH and DELETE return 400 for a value which is not a valid row ID."""
-        for bad_id in ("abc", str(self.override_id), [1], True, 10**30, -1):
-            with self.subTest(bad_id=bad_id):
-                self._assert_bad_request(
-                    self._send("PATCH", {"id": bad_id}),
-                    "ID must be a positive 64-bit integer",
-                )
-        for bad_id in ("abc", str(10**30), "-1"):
-            with self.subTest(bad_id=bad_id):
-                self._assert_bad_request(
-                    self._send("DELETE", query=f"?id={bad_id}"),
-                    "ID must be a positive 64-bit integer",
-                )
 
     def _add_cue_type(self, show_id=None):
         """Add a cue type, to the current show unless one is given."""
