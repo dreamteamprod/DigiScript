@@ -6,8 +6,12 @@ import { toast } from '@/js/toast';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useSystemStore } from '@/stores/system';
 import router from '@/router';
-import type { User, UserSettings, CueColourOverride } from '@/types/api/user';
-import type { StageDirectionStyle } from '@/types/api/script';
+import type {
+  User,
+  UserSettings,
+  CueColourOverride,
+  StageDirectionStyleOverride,
+} from '@/types/api/user';
 
 const TOKEN_KEY = 'digiscript_auth_token';
 
@@ -23,7 +27,7 @@ export const useUserStore = defineStore('user', {
     users: [] as User[],
     tokenRefreshInterval: null as ReturnType<typeof setInterval> | null,
     userSettings: {} as UserSettings | Record<string, unknown>,
-    stageDirectionStyleOverrides: [] as StageDirectionStyle[],
+    stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
   }),
   getters: {

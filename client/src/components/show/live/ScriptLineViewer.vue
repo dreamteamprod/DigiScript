@@ -287,6 +287,7 @@ import { useScriptStore } from '@/stores/script';
 import { isWholeLineCut } from '@/js/scriptUtils';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine, ScriptCut, StageDirectionStyle } from '@/types/api/script';
+import type { StageDirectionStyleOverride } from '@/types/api/user';
 import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
 import type { CueType } from '@/types/api/cues';
 import type { UserSettings } from '@/types/api/user';
@@ -304,7 +305,7 @@ const props = defineProps<{
   cues: Cue[];
   cuts: ScriptCut[];
   stageDirectionStyles: StageDirectionStyle[];
-  stageDirectionStyleOverrides: StageDirectionStyle[];
+  stageDirectionStyleOverrides: StageDirectionStyleOverride[];
   isScriptLeader: boolean;
   cueAddMode: boolean;
   spacingBefore?: number;
