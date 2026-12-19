@@ -4,6 +4,10 @@ from digi_server.logger import get_logger
 from models.models import db
 
 
+class OverrideValidationError(ValueError):
+    """Raised when override settings do not match the registered schema."""
+
+
 class UserOverridesRegistry:
     _registry = {}
 

@@ -1,23 +1,35 @@
 from typing import List
 
-from tornado import escape
-
 from controllers.api.constants import (
     ERROR_BACKGROUND_COLOUR_MISSING,
     ERROR_COLOUR_MISSING,
     ERROR_ID_MISSING,
+    ERROR_ID_NOT_ROW_ID,
     ERROR_TEXT_COLOUR_MISSING,
     ERROR_TEXT_FORMAT_INVALID,
 )
+from digi_server.logger import get_logger
 from models.cue import CueType
 from models.script import StageDirectionStyle
 from models.user import UserOverrides
+from registry.user_overrides import OverrideValidationError
 from utils.web.base_controller import BaseAPIController
+from utils.web.json_body import get_json_object
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import api_authenticated
 
 
 VALID_TEXT_FORMATS = ("default", "upper", "lower")
+
+
+def _is_row_id(value) -> bool:
+    """
+    Check that a value can be used to look up a database row.
+
+    :param value: The value to check
+    :returns: True if the value is a positive integer which SQLite can store.
+    """
+    return type(value) is int and 0 < value < 2**63
 
 
 async def handle_override_patch(
@@ -31,11 +43,16 @@ async def handle_override_patch(
     :param success_message: Success message to return
     :param not_found_message: Not found error message
     """
-    data = escape.json_decode(controller.request.body)
+    data = get_json_object(controller)
     settings_id = data.get("id", None)
     if not settings_id:
         controller.set_status(400)
         await controller.finish({"message": ERROR_ID_MISSING})
+        return
+
+    if not _is_row_id(settings_id):
+        controller.set_status(400)
+        await controller.finish({"message": ERROR_ID_NOT_ROW_ID})
         return
 
     with controller.make_session() as session:
@@ -48,7 +65,16 @@ async def handle_override_patch(
 
             merge_settings = data.copy()
             del merge_settings["id"]
-            entry.update_settings(merge_settings)
+            try:
+                entry.update_settings(merge_settings)
+            except OverrideValidationError as error:
+                get_logger().warning(
+                    f"Rejected update to user override {settings_id} for user "
+                    f"{controller.current_user['id']}: {str(error)[:500]!r}"
+                )
+                controller.set_status(400)
+                await controller.finish({"message": str(error)})
+                return
             session.commit()
 
             controller.set_status(200)
@@ -82,8 +108,17 @@ async def handle_override_delete(
         await controller.finish({"message": ERROR_ID_MISSING})
         return
 
+    try:
+        settings_id = int(settings_id)
+    except ValueError:
+        settings_id = None
+    if not _is_row_id(settings_id):
+        controller.set_status(400)
+        await controller.finish({"message": ERROR_ID_NOT_ROW_ID})
+        return
+
     with controller.make_session() as session:
-        entry: UserOverrides = session.get(UserOverrides, int(settings_id))
+        entry: UserOverrides = session.get(UserOverrides, settings_id)
         if entry:
             if entry.user_id != controller.current_user["id"]:
                 controller.set_status(403)
@@ -127,11 +162,15 @@ class StageDirectionOverridesController(BaseAPIController):
 
     @api_authenticated
     async def post(self):
-        data = escape.json_decode(self.request.body)
-        style_id: str = data.get("styleId", None)
+        data = get_json_object(self)
+        style_id: int = data.get("styleId", None)
         if not style_id:
             self.set_status(400)
             await self.finish({"message": "Style ID missing"})
+            return
+        if not _is_row_id(style_id):
+            self.set_status(400)
+            await self.finish({"message": "Style ID must be a positive 64-bit integer"})
             return
 
         text_format: str = data.get("textFormat", None)
@@ -160,20 +199,29 @@ class StageDirectionOverridesController(BaseAPIController):
                 await self.finish({"message": "Stage direction style not found"})
                 return
 
-            user_style = UserOverrides.create_for_user(
-                user_id=self.current_user["id"],
-                settings_type="stage_direction_styles",
-                settings_data={
-                    "id": style_id,
-                    "bold": data.get("bold", False),
-                    "italic": data.get("italic", False),
-                    "underline": data.get("underline", False),
-                    "text_format": text_format,
-                    "text_colour": text_colour,
-                    "enable_background_colour": enable_background_colour,
-                    "background_colour": background_colour,
-                },
-            )
+            try:
+                user_style = UserOverrides.create_for_user(
+                    user_id=self.current_user["id"],
+                    settings_type="stage_direction_styles",
+                    settings_data={
+                        "id": style_id,
+                        "bold": data.get("bold", False),
+                        "italic": data.get("italic", False),
+                        "underline": data.get("underline", False),
+                        "text_format": text_format,
+                        "text_colour": text_colour,
+                        "enable_background_colour": enable_background_colour,
+                        "background_colour": background_colour,
+                    },
+                )
+            except OverrideValidationError as error:
+                get_logger().warning(
+                    f"Rejected override of stage direction style {style_id} for user "
+                    f"{self.current_user['id']}: {error}"
+                )
+                self.set_status(400)
+                await self.finish({"message": str(error)})
+                return
             session.add(user_style)
             session.commit()
 
@@ -231,11 +279,17 @@ class CueColourOverridesController(BaseAPIController):
 
     @api_authenticated
     async def post(self):
-        data = escape.json_decode(self.request.body)
-        cue_type_id: str = data.get("cueTypeId", None)
+        data = get_json_object(self)
+        cue_type_id: int = data.get("cueTypeId", None)
         if not cue_type_id:
             self.set_status(400)
             await self.finish({"message": "Cue type ID missing"})
+            return
+        if not _is_row_id(cue_type_id):
+            self.set_status(400)
+            await self.finish(
+                {"message": "Cue type ID must be a positive 64-bit integer"}
+            )
             return
 
         colour: str = data.get("colour", None)
@@ -251,14 +305,23 @@ class CueColourOverridesController(BaseAPIController):
                 await self.finish({"message": "Cue type not found"})
                 return
 
-            user_override = UserOverrides.create_for_user(
-                user_id=self.current_user["id"],
-                settings_type="cuetypes",
-                settings_data={
-                    "id": cue_type_id,
-                    "colour": colour,
-                },
-            )
+            try:
+                user_override = UserOverrides.create_for_user(
+                    user_id=self.current_user["id"],
+                    settings_type="cuetypes",
+                    settings_data={
+                        "id": cue_type_id,
+                        "colour": colour,
+                    },
+                )
+            except OverrideValidationError as error:
+                get_logger().warning(
+                    f"Rejected override of cue type {cue_type_id} for user "
+                    f"{self.current_user['id']}: {error}"
+                )
+                self.set_status(400)
+                await self.finish({"message": str(error)})
+                return
             session.add(user_override)
             session.commit()
 

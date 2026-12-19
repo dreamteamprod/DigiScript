@@ -60,6 +60,7 @@ ERROR_CREW_ASSIGNMENT_NOT_FOUND = "404 crew assignment not found"
 
 # Generic
 ERROR_ID_MISSING = "ID missing"
+ERROR_ID_NOT_ROW_ID = "ID must be a positive 64-bit integer"
 ERROR_NAME_MISSING = "Name missing"
 ERROR_INVALID_ID = "Invalid ID"
 
