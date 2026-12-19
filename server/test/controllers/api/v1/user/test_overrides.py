@@ -1,5 +1,7 @@
 """Tests for /api/v1/user/settings/stage_direction_overrides endpoints."""
 
+import json
+
 import tornado.escape
 from sqlalchemy import select
 
@@ -525,6 +527,74 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
                 before, session.get(UserOverrides, self.override_id).settings
             )
 
+    def _stored_settings(self):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(UserOverrides, self.override_id).settings_dict
+
+    def _store_settings(self, **changes):
+        """Write values straight to the database, bypassing API validation."""
+        with self._app.get_db().sessionmaker() as session:
+            override = session.get(UserOverrides, self.override_id)
+            override.settings = json.dumps(override.settings_dict | changes)
+            session.commit()
+
+    def test_patch_stage_direction_override_invalid_values(self):
+        """Test PATCH applies the same value checks as POST."""
+        before = self._stored_settings()
+        for changes, message in (
+            ({"text_format": "shouting"}, "Text format missing or invalid"),
+            ({"text_colour": ""}, "Text colour missing"),
+            (
+                {"enable_background_colour": True, "background_colour": ""},
+                "Background colour missing",
+            ),
+        ):
+            with self.subTest(changes=changes):
+                response = self._send("PATCH", {"id": self.override_id, **changes})
+
+                self._assert_bad_request(response, message)
+                self.assertEqual(before, self._stored_settings())
+
+    def test_patch_stage_direction_override_enable_without_stored_colour(self):
+        """Test enabling a background is rejected if no colour is stored or sent."""
+        self._store_settings(enable_background_colour=False, background_colour="")
+
+        response = self._send(
+            "PATCH", {"id": self.override_id, "enable_background_colour": True}
+        )
+
+        self._assert_bad_request(response, "Background colour missing")
+
+    def test_patch_stage_direction_override_disabled_background_may_be_empty(self):
+        """Test a disabled background does not need a colour."""
+        response = self._send(
+            "PATCH",
+            {
+                "id": self.override_id,
+                "enable_background_colour": False,
+                "background_colour": "",
+            },
+        )
+
+        self.assertEqual(200, response.code)
+        self.assertEqual("", self._stored_settings()["background_colour"])
+
+    def test_patch_stage_direction_override_keeps_stored_invalid_values(self):
+        """Test values stored before validation existed do not block other edits."""
+        self._store_settings(
+            text_format="shouting",
+            text_colour="",
+            enable_background_colour=True,
+            background_colour="",
+        )
+        # The client sends every field back, not only the ones which were edited
+        form = self._stored_settings() | {"id": self.override_id, "bold": False}
+
+        response = self._send("PATCH", form)
+
+        self.assertEqual(200, response.code)
+        self.assertFalse(self._stored_settings()["bold"])
+
     def _add_style(self, show_id=None):
         """Add a stage direction style, to the current show unless one is given."""
         with self._app.get_db().sessionmaker() as session:
@@ -1019,6 +1089,35 @@ class TestCueColourOverridesController(OverrideRequestMixin, DigiScriptTestCase)
             self.assertEqual(
                 before, session.get(UserOverrides, self.override_id).settings
             )
+
+    def test_patch_cue_colour_override_empty_colour(self):
+        """Test PATCH applies the same colour check as POST, on either endpoint."""
+        with self._app.get_db().sessionmaker() as session:
+            before = session.get(UserOverrides, self.override_id).settings
+
+        cue_url = self.url
+        self.addCleanup(setattr, self, "url", cue_url)
+        for url in (cue_url, TestStageDirectionOverridesController.url):
+            with self.subTest(url=url):
+                self.url = url
+                response = self._send("PATCH", {"id": self.override_id, "colour": ""})
+
+                self._assert_bad_request(response, "Colour missing")
+                with self._app.get_db().sessionmaker() as session:
+                    self.assertEqual(
+                        before, session.get(UserOverrides, self.override_id).settings
+                    )
+
+    def test_patch_cue_colour_override_keeps_stored_empty_colour(self):
+        """Test resending an already stored empty colour is not rejected."""
+        with self._app.get_db().sessionmaker() as session:
+            override = session.get(UserOverrides, self.override_id)
+            override.settings = json.dumps(override.settings_dict | {"colour": ""})
+            session.commit()
+
+        response = self._send("PATCH", {"id": self.override_id, "colour": ""})
+
+        self.assertEqual(200, response.code)
 
     def _add_cue_type(self, show_id=None):
         """Add a cue type, to the current show unless one is given."""
