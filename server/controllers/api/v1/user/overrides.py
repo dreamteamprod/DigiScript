@@ -91,8 +91,25 @@ async def handle_override_patch(
             await controller.finish({"message": not_found_message})
 
 
+def _delete_duplicate_overrides(entry, model, session):
+    """
+    Delete the user's other overrides for the object that an override applies to.
+
+    :param entry: The override whose duplicates should be deleted
+    :param model: Model class that the override is expected to apply to
+    :param session: Database session
+    """
+    if entry.settings_type != model.__tablename__:
+        return
+
+    target_id = entry.settings_dict.get("id")
+    for other in UserOverrides.get_by_type(entry.user_id, model, session):
+        if other is not entry and other.settings_dict.get("id") == target_id:
+            session.delete(other)
+
+
 async def handle_override_delete(
-    controller, ws_action, success_message, not_found_message
+    controller, ws_action, success_message, not_found_message, duplicates_of=None
 ):
     """
     Handle DELETE request for user override controllers.
@@ -101,6 +118,8 @@ async def handle_override_delete(
     :param ws_action: WebSocket action to send on success
     :param success_message: Success message to return
     :param not_found_message: Not found error message
+    :param duplicates_of: Model class whose overrides may be duplicated. If given,
+        the user's other overrides for the same object are deleted too
     """
     settings_id = controller.get_argument("id", None)
     if not settings_id:
@@ -124,6 +143,9 @@ async def handle_override_delete(
                 controller.set_status(403)
                 await controller.finish()
                 return
+
+            if duplicates_of:
+                _delete_duplicate_overrides(entry, duplicates_of, session)
 
             session.delete(entry)
             session.commit()
@@ -322,6 +344,18 @@ class CueColourOverridesController(BaseAPIController):
                 self.set_status(400)
                 await self.finish({"message": str(error)})
                 return
+            existing = UserOverrides.get_by_type(
+                self.current_user["id"], CueType, session
+            )
+            if any(
+                o.settings_dict.get("id") == cue_type_to_override.id for o in existing
+            ):
+                self.set_status(409)
+                await self.finish(
+                    {"message": "An override already exists for this cue type"}
+                )
+                return
+
             session.add(user_override)
             session.commit()
 
@@ -356,4 +390,6 @@ class CueColourOverridesController(BaseAPIController):
             "GET_CUE_COLOUR_OVERRIDES",
             "Successfully deleted cue colour override",
             "Cue colour override not found",
+            # The client lists only the newest, so an older one would otherwise take its place
+            duplicates_of=CueType,
         )

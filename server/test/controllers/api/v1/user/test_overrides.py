@@ -664,6 +664,9 @@ class TestCueColourOverridesController(OverrideRequestMixin, DigiScriptTestCase)
         self.assertEqual(1, len(response_body["overrides"]))
         self.assertEqual(self.override_id, response_body["overrides"][0]["id"])
         self.assertEqual("#0000FF", response_body["overrides"][0]["settings"]["colour"])
+        self.assertEqual(
+            self.cue_type_id, response_body["overrides"][0]["settings"]["id"]
+        )
 
     def test_get_cue_colour_overrides_no_overrides(self):
         """Test GET when user has no overrides."""
@@ -737,6 +740,26 @@ class TestCueColourOverridesController(OverrideRequestMixin, DigiScriptTestCase)
             settings = override.settings_dict
             self.assertEqual(new_cue_type_id, settings["id"])
             self.assertEqual("#FFFF00", settings["colour"])
+
+    def test_post_cue_colour_override_duplicate(self):
+        """Test POST for an already overridden cue type returns 409."""
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+
+        response = self.fetch(
+            "/api/v1/user/settings/cue_colour_overrides",
+            method="POST",
+            headers={"Authorization": f"Bearer {token}"},
+            body=tornado.escape.json_encode(
+                {"cueTypeId": self.cue_type_id, "colour": "#FFFF00"}
+            ),
+        )
+
+        self.assertEqual(409, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            overrides = UserOverrides.get_by_type(self.user_id, CueType, session)
+            self.assertEqual([self.override_id], [o.id for o in overrides])
 
     def test_post_cue_colour_override_missing_cue_type_id(self):
         """Test POST with missing cueTypeId returns 400."""
@@ -872,6 +895,46 @@ class TestCueColourOverridesController(OverrideRequestMixin, DigiScriptTestCase)
         with self._app.get_db().sessionmaker() as session:
             override = session.get(UserOverrides, self.override_id)
             self.assertIsNone(override)
+
+    def test_delete_cue_colour_override_removes_duplicates(self):
+        """Test DELETE also removes the user's other overrides for that cue type."""
+        with self._app.get_db().sessionmaker() as session:
+            other_user = User(username="otheruser", password="hashed", is_admin=False)
+            session.add(other_user)
+            session.flush()
+            rows = [
+                UserOverrides(
+                    user_id=user_id,
+                    settings_type="cuetypes",
+                    settings=tornado.escape.json_encode(
+                        {"id": cue_type_id, "colour": "#00FF00"}
+                    ),
+                )
+                for user_id, cue_type_id in (
+                    (self.user_id, self.cue_type_id),
+                    (self.user_id, self.cue_type_id + 1),
+                    (other_user.id, self.cue_type_id),
+                )
+            ]
+            session.add_all(rows)
+            session.commit()
+            duplicate_id, *kept_ids = [row.id for row in rows]
+
+        token = self._app.jwt_service.create_access_token(
+            data={"user_id": self.user_id}
+        )
+        response = self.fetch(
+            f"/api/v1/user/settings/cue_colour_overrides?id={duplicate_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        self.assertEqual(200, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(UserOverrides, self.override_id))
+            self.assertIsNone(session.get(UserOverrides, duplicate_id))
+            for kept_id in kept_ids:
+                self.assertIsNotNone(session.get(UserOverrides, kept_id))
 
     def test_delete_cue_colour_override_not_owned(self):
         """Test DELETE for override owned by another user returns 403."""
