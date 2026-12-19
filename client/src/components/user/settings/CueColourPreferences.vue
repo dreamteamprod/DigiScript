@@ -298,12 +298,14 @@ async function onSubmitEditOverride(): Promise<void> {
 
   isSubmittingEdit.value = true;
   try {
-    await userStore.updateCueColourOverride({
+    const saved = await userStore.updateCueColourOverride({
       id: editFormState.value.id,
       colour: editFormState.value.colour,
     });
-    editModal.value?.hide();
-    resetEditFormState();
+    if (saved) {
+      editModal.value?.hide();
+      resetEditFormState();
+    }
   } catch (e) {
     log.error('Error updating cue colour override:', e);
   } finally {
