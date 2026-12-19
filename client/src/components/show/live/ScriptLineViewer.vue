@@ -104,7 +104,10 @@
                   :key="`line_${lineIndex}_part_${index}`"
                   :style="dialogueStyle"
                 >
-                  <p class="viewable-line" :class="{ 'cut-line-part': cuts.includes(part.id) }">
+                  <p
+                    class="viewable-line"
+                    :class="{ 'cut-line-part': part.id != null && cuts.includes(part.id) }"
+                  >
                     {{ part.line_text }}
                   </p>
                 </BCol>
@@ -239,7 +242,10 @@
                   :key="`line_${lineIndex}_part_${index}`"
                   :style="dialogueStyle"
                 >
-                  <p class="viewable-line" :class="{ 'cut-line-part': cuts.includes(part.id) }">
+                  <p
+                    class="viewable-line"
+                    :class="{ 'cut-line-part': part.id != null && cuts.includes(part.id) }"
+                  >
                     {{ part.line_text }}
                   </p>
                 </BCol>
@@ -286,9 +292,14 @@ import { useUserStore } from '@/stores/user';
 import { useScriptStore } from '@/stores/script';
 import { isWholeLineCut } from '@/js/scriptUtils';
 import { LINE_TYPES } from '@/constants/lineTypes';
-import type { ScriptLine, ScriptCut, StageDirectionStyle } from '@/types/api/script';
+import type {
+  ScriptLine,
+  ScriptCut,
+  StageDirectionStyle,
+  StageDirectionStyleOverride,
+} from '@/types/api/script';
 import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
-import type { CueType } from '@/types/api/cues';
+import type { CueType, Cue } from '@/types/api/cues';
 import type { UserSettings } from '@/types/api/user';
 
 const props = defineProps<{
@@ -304,7 +315,7 @@ const props = defineProps<{
   cues: Cue[];
   cuts: ScriptCut[];
   stageDirectionStyles: StageDirectionStyle[];
-  stageDirectionStyleOverrides: StageDirectionStyle[];
+  stageDirectionStyleOverrides: StageDirectionStyleOverride[];
   isScriptLeader: boolean;
   cueAddMode: boolean;
   spacingBefore?: number;
@@ -388,7 +399,7 @@ const isFirstRowActScene = computed(() => !needsIntervalBanner.value && needsAct
 const isFirstRowContent = computed(() => !needsIntervalBanner.value && !needsActSceneLabel.value);
 
 function addNewCue(): void {
-  emit('add-cue', props.line.id);
+  if (props.line.id != null) emit('add-cue', props.line.id);
 }
 
 function startInterval(): void {

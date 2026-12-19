@@ -119,7 +119,7 @@
 import { ref, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -200,7 +200,7 @@ function openEditForm(cast: Cast): void {
   editCastModal.value?.show();
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
   newV$.value.newFormState.$touch();
   if (newV$.value.newFormState.$invalid || submittingNewCast.value) {
     event.preventDefault();
@@ -219,7 +219,7 @@ async function onSubmitNew(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
   editV$.value.editFormState.$touch();
   if (editV$.value.editFormState.$invalid || submittingEditCast.value) {
     event.preventDefault();

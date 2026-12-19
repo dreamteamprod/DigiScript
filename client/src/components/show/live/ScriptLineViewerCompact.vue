@@ -91,7 +91,7 @@
               cols="2"
               class="cue-column line-part text-end"
               :class="{
-                'cut-line-part': cuts.includes(part.id),
+                'cut-line-part': part.id != null && cuts.includes(part.id),
                 'line-part-a': lineIndex % 2 === 0,
                 'line-part-b': lineIndex % 2 === 1,
                 'first-row': isFirstRowContent && index === 0,
@@ -103,7 +103,7 @@
               :cols="cueAddMode ? 9 : 10"
               class="line-part text-start"
               :class="{
-                'cut-line-part': cuts.includes(part.id),
+                'cut-line-part': part.id != null && cuts.includes(part.id),
                 'line-part-a': lineIndex % 2 === 0,
                 'line-part-b': lineIndex % 2 === 1,
               }"
@@ -176,7 +176,12 @@ import { useCueDisplay } from '@/composables/useCueDisplay';
 import { useScriptStore } from '@/stores/script';
 import { isWholeLineCut } from '@/js/scriptUtils';
 import { LINE_TYPES } from '@/constants/lineTypes';
-import type { ScriptLine, ScriptCut, StageDirectionStyle } from '@/types/api/script';
+import type {
+  ScriptLine,
+  ScriptCut,
+  StageDirectionStyle,
+  StageDirectionStyleOverride,
+} from '@/types/api/script';
 import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
 import type { Cue, CueType } from '@/types/api/cues';
 
@@ -193,7 +198,7 @@ const props = defineProps<{
   cues: Cue[];
   cuts: ScriptCut[];
   stageDirectionStyles: StageDirectionStyle[];
-  stageDirectionStyleOverrides: StageDirectionStyle[];
+  stageDirectionStyleOverrides: StageDirectionStyleOverride[];
   isScriptLeader: boolean;
   cueAddMode: boolean;
   spacingBefore?: number;
@@ -264,7 +269,7 @@ function characterOrGroupName(part: ScriptLine['line_parts'][number]): string {
 }
 
 function addNewCue(): void {
-  emit('add-cue', props.line.id);
+  if (props.line.id != null) emit('add-cue', props.line.id);
 }
 
 function startInterval(): void {

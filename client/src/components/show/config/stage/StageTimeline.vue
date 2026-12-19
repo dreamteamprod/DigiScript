@@ -235,10 +235,7 @@ const allocationBars = computed((): TimelineBar[] => {
         ? (stageStore.propsAllocationsByItem[row.id] ?? [])
         : (stageStore.sceneryAllocationsByItem[row.id] ?? []);
 
-    const segments = groupConsecutiveScenes(
-      allocations as Array<Record<string, unknown>>,
-      'scene_id'
-    );
+    const segments = groupConsecutiveScenes(allocations, 'scene_id');
 
     segments.forEach((segment, idx) => {
       const startX = getSceneX(segment.startIndex);

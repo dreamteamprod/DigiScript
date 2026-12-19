@@ -41,6 +41,14 @@ export interface StageDirectionStyle {
   background_colour: string | null;
 }
 
+export type StageDirectionStyleSettings = Omit<StageDirectionStyle, 'script_id' | 'description'>;
+
+/** A user's personal override of one of the show's stage direction styles. */
+export interface StageDirectionStyleOverride {
+  id: number;
+  settings: StageDirectionStyleSettings;
+}
+
 export type ScriptCut = number; // NOSONAR
 
 export interface CompiledScript {

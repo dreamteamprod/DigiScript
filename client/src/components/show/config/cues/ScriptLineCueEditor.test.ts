@@ -19,7 +19,7 @@ import {
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
-import { LINE_TYPES } from '@/constants/lineTypes';
+import { LINE_TYPES, type LineType } from '@/constants/lineTypes';
 import type { Cue } from '@/types/api/cues';
 import type { ScriptLine } from '@/types/api/script';
 import type { ActiveCueCard } from '@/types/cueCard';
@@ -35,7 +35,7 @@ const characters = [
 
 function line(
   id: number,
-  type: string,
+  type: LineType,
   characterId: number | null,
   text: string,
   overrides: Partial<ScriptLine> = {}
@@ -58,12 +58,12 @@ function line(
       },
     ],
     ...overrides,
-  } as ScriptLine;
+  };
 }
 
 function mountEditor(current: ScriptLine, previous: ScriptLine | null, page: ScriptLine[]) {
   const scriptStore = useScriptStore();
-  scriptStore.scriptPages = { 1: page } as never;
+  scriptStore.script = { 1: page };
   return mount(ScriptLineCueEditor, {
     props: {
       line: current,

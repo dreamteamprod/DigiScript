@@ -2,7 +2,6 @@
   <BModal
     ref="modal"
     title="Set Character or Group"
-    size="md"
     :ok-title="`Change ${changeCount} Line${changeCount === 1 ? '' : 's'}`"
     :ok-disabled="!canApply"
     @ok.prevent="handleOk"

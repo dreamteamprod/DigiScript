@@ -88,7 +88,6 @@
       id="new-scene"
       ref="newSceneModal"
       title="Add New Scene"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || submittingNewScene"
       @show="resetNewForm"
       @hide="resetNewForm"
@@ -126,7 +125,6 @@
       id="edit-scene"
       ref="editSceneModal"
       title="Edit Scene"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditScene"
       @hide="resetEditForm"
       @ok="onSubmitEdit"
@@ -146,7 +144,7 @@
             v-model="editFormState.act_id"
             :options="actOptions"
             :state="editFieldState('act_id')"
-            @update:model-value="editActChanged"
+            @update:model-value="editActChanged($event as number | null)"
           />
           <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
         </BFormGroup>
@@ -168,7 +166,6 @@
       id="set-first-scene"
       ref="firstSceneModal"
       title="Set First Scene"
-      size="md"
       :ok-disabled="submittingFirstScene"
       @hide="resetFirstSceneForm"
       @ok="onSubmitFirstScene"
@@ -193,7 +190,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -458,7 +455,7 @@ function editActChanged(newActId: number | null): void {
   }
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
   newV$.value.newFormState.$touch();
   if (newV$.value.newFormState.$invalid || submittingNewScene.value) {
     event.preventDefault();
@@ -477,7 +474,7 @@ async function onSubmitNew(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
   editV$.value.editFormState.$touch();
   if (editV$.value.editFormState.$invalid || submittingEditScene.value) {
     event.preventDefault();
@@ -496,7 +493,7 @@ async function onSubmitEdit(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitFirstScene(event: Event): Promise<void> {
+async function onSubmitFirstScene(event: BvTriggerableEvent): Promise<void> {
   if (submittingFirstScene.value) {
     event.preventDefault();
     return;

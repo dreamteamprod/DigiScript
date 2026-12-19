@@ -139,6 +139,7 @@ const previewCues = computed<Cue[]>(() =>
     ident: c.ident,
     group_id: 0,
     sort_order: i,
+    line_position: null,
   }))
 );
 
