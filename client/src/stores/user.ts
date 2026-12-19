@@ -28,6 +28,19 @@ export const useUserStore = defineStore('user', {
   }),
   getters: {
     isAuthenticated: (state): boolean => state.authToken !== null,
+    /**
+     * The cue colour override which applies to each cue type. Older data can hold several
+     * for one type, in which case the newest wins and the others are not shown.
+     */
+    effectiveCueColourOverrides: (state): CueColourOverride[] => {
+      const newest = new Map<number, CueColourOverride>();
+      for (const override of state.cueColourOverrides) {
+        if (override.id > (newest.get(override.settings.id)?.id ?? 0)) {
+          newest.set(override.settings.id, override);
+        }
+      }
+      return [...newest.values()];
+    },
   },
   actions: {
     _setToken(t: string): void {
@@ -411,7 +424,8 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async addCueColourOverride(override: Record<string, unknown>): Promise<void> {
+    /** Resolves to false if the override could not be saved and is worth trying again. */
+    async addCueColourOverride(override: Record<string, unknown>): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/cue_colour_overrides'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -420,10 +434,17 @@ export const useUserStore = defineStore('user', {
       if (response.ok) {
         await this.getCueColourOverrides();
         toast.success('Added new cue colour override!');
-      } else {
-        log.error('Unable to add cue colour override');
-        toast.error('Unable to add new cue colour override');
+        return true;
       }
+      log.error('Unable to add cue colour override');
+      if (response.status === 409) {
+        // Our list is out of date, so reload it to show the override which already exists
+        toast.error((await response.json()).message);
+        await this.getCueColourOverrides();
+        return true;
+      }
+      toast.error('Unable to add new cue colour override');
+      return false;
     },
 
     async updateCueColourOverride(override: Record<string, unknown>): Promise<void> {

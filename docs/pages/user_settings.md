@@ -79,6 +79,8 @@ This feature is particularly useful for:
 4. Preview how the cue button will look with your selected colour
 5. Click **OK** to save the override
 
+Each cue type can have one override. To change its colour, edit the existing override.
+
 The preview shows the cue button with automatic text colour adjustment to ensure readability - the text colour is automatically calculated to provide optimal contrast against your chosen background colour.
 
 #### Managing Your Overrides

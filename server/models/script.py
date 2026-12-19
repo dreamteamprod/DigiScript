@@ -353,7 +353,7 @@ class StageDirectionStyle(db.Model, DeleteMixin):
             UserOverridesRegistry,
         )
 
-        UserOverridesRegistry.cleanup_overrides(session, self.__tablename__)
+        UserOverridesRegistry.cleanup_overrides(session, self.__tablename__, self.id)
 
     def post_delete(self, session):
         pass
