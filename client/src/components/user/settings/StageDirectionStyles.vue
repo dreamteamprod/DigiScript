@@ -316,8 +316,11 @@ import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { usePagination } from '@/composables/usePagination';
 import type { StageDirectionStyle } from '@/types/api/script';
-import type { StageDirectionStyleOverride, StageDirectionStyleSettings } from '@/types/api/user';
-import type { UserSettings } from '@/types/api/user';
+import type {
+  StageDirectionStyleOverride,
+  StageDirectionStyleSettings,
+  UserSettings,
+} from '@/types/api/user';
 
 interface StyleOption {
   caption: string;
