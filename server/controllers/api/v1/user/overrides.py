@@ -66,7 +66,7 @@ async def handle_override_patch(
 
 
 async def handle_override_delete(
-    controller, ws_action, success_message, not_found_message
+    controller, ws_action, success_message, not_found_message, duplicates_of=None
 ):
     """
     Handle DELETE request for user override controllers.
@@ -75,6 +75,8 @@ async def handle_override_delete(
     :param ws_action: WebSocket action to send on success
     :param success_message: Success message to return
     :param not_found_message: Not found error message
+    :param duplicates_of: Model class whose overrides may be duplicated. If given,
+        the user's other overrides for the same object are deleted too
     """
     settings_id = controller.get_argument("id", None)
     if not settings_id:
@@ -89,6 +91,17 @@ async def handle_override_delete(
                 controller.set_status(403)
                 await controller.finish()
                 return
+
+            if duplicates_of and entry.settings_type == duplicates_of.__tablename__:
+                target_id = entry.settings_dict.get("id")
+                for other in UserOverrides.get_by_type(
+                    entry.user_id, duplicates_of, session
+                ):
+                    if (
+                        other is not entry
+                        and other.settings_dict.get("id") == target_id
+                    ):
+                        session.delete(other)
 
             session.delete(entry)
             session.commit()
@@ -254,7 +267,9 @@ class CueColourOverridesController(BaseAPIController):
             existing = UserOverrides.get_by_type(
                 self.current_user["id"], CueType, session
             )
-            if any(o.settings_dict["id"] == cue_type_to_override.id for o in existing):
+            if any(
+                o.settings_dict.get("id") == cue_type_to_override.id for o in existing
+            ):
                 self.set_status(409)
                 await self.finish(
                     {"message": "An override already exists for this cue type"}
@@ -303,4 +318,6 @@ class CueColourOverridesController(BaseAPIController):
             "GET_CUE_COLOUR_OVERRIDES",
             "Successfully deleted cue colour override",
             "Cue colour override not found",
+            # Only the newest is listed, so an older one would otherwise take its place
+            duplicates_of=CueType,
         )

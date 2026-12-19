@@ -2,7 +2,6 @@ import { contrastColor } from '@/js/utils';
 import { useShowStore } from '@/stores/show';
 import { useUserStore } from '@/stores/user';
 import type { Cue, CueGroup } from '@/types/api/cues';
-import type { CueColourOverride } from '@/types/api/user';
 
 export function useCueDisplay() {
   const showStore = useShowStore();
@@ -17,18 +16,10 @@ export function useCueDisplay() {
     return prefix ? `${prefix} ${cue.ident}` : (cue.ident ?? '');
   }
 
-  /**
-   * The user's own colour for a cue type, if they have one. Older data can hold several
-   * overrides for one type, in which case the newest wins.
-   */
+  /** The user's own colour for a cue type, if they have one. */
   function overrideColour(cueTypeId: number): string | undefined {
-    let newest: CueColourOverride | undefined;
-    for (const override of userStore.cueColourOverrides) {
-      if (override.settings.id === cueTypeId && override.id > (newest?.id ?? 0)) {
-        newest = override;
-      }
-    }
-    return newest?.settings.colour;
+    return userStore.effectiveCueColourOverrides.find((o) => o.settings.id === cueTypeId)?.settings
+      .colour;
   }
 
   /** A cue type's colour, honouring the user's own colour override for it. */

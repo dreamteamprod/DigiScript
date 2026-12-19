@@ -14,8 +14,8 @@ describe('useCueDisplay', () => {
 
   it('uses the newest override when a cue type has more than one', () => {
     useUserStore().cueColourOverrides = [
-      { id: 9, settings: { id: 1, colour: '#00ff00' } },
       { id: 4, settings: { id: 1, colour: '#0000ff' } },
+      { id: 9, settings: { id: 1, colour: '#00ff00' } },
     ];
 
     expect(useCueDisplay().typeColour(1)).toBe('#00ff00');

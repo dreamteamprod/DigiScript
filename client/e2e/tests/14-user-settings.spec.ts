@@ -299,10 +299,23 @@ test('the cue colour override is applied to the cue type', async () => {
   );
 });
 
-test('deletes the cue colour override', async () => {
+test('edits the cue colour override', async () => {
   await page.goto(`${UI_BASE}/me`);
   await waitForAppReady(page);
   await page.click('.nav-link:has-text("Cue Colour Preferences")');
+  await page.locator('#cue-colour-table tbody button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit Cue Colour Override');
+  await expect(page.locator('#edit-colour-input')).toHaveValue('#00ff00');
+  await page.fill('#edit-colour-input', '#0000ff');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(page.locator('#cue-colour-table tbody .cue-button-example')).toHaveCSS(
+    'background-color',
+    'rgb(0, 0, 255)'
+  );
+});
+
+test('deletes the cue colour override', async () => {
   await page.locator('#cue-colour-table tbody button:has-text("Delete")').click();
   await waitForModal(page, 'Delete Override');
   await page.click('.modal.show .modal-footer button:has-text("Delete")');

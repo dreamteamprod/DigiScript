@@ -214,7 +214,7 @@ const vNew$ = useVuelidate(vNewRules, newFormState);
 const vEdit$ = useVuelidate(vEditRules, editFormState);
 
 const tableData = computed(() =>
-  userStore.cueColourOverrides.filter((item) =>
+  userStore.effectiveCueColourOverrides.filter((item) =>
     cueTypes.value.map((t) => t.id).includes(item.settings.id)
   )
 );
@@ -277,12 +277,14 @@ async function onSubmitNewOverride(): Promise<void> {
 
   isSubmittingNew.value = true;
   try {
-    await userStore.addCueColourOverride({
+    const done = await userStore.addCueColourOverride({
       cueTypeId: newFormState.value.cueTypeId,
       colour: newFormState.value.colour,
     });
-    newModal.value?.hide();
-    resetNewFormState();
+    if (done) {
+      newModal.value?.hide();
+      resetNewFormState();
+    }
   } catch (e) {
     log.error('Error adding cue colour override:', e);
   } finally {
