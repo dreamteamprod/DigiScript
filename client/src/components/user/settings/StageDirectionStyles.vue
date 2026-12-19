@@ -318,7 +318,7 @@ import { usePagination } from '@/composables/usePagination';
 import type { StageDirectionStyle } from '@/types/api/script';
 import type {
   StageDirectionStyleOverride,
-  StageDirectionStyleSettings,
+  StageDirectionOverrideSettings,
   UserSettings,
 } from '@/types/api/user';
 
@@ -431,15 +431,15 @@ const overrideChoices = computed(() => [
     .map((s) => ({ value: s.id, text: s.description })),
 ]);
 
-function exampleCss(settings: StageDirectionStyleSettings): Record<string, string> {
+function exampleCss(settings: StageDirectionOverrideSettings): Record<string, string> {
   const style: Record<string, string> = {
     'font-weight': settings.bold ? 'bold' : 'normal',
     'font-style': settings.italic ? 'italic' : 'normal',
     'text-decoration-line': settings.underline ? 'underline' : 'none',
-    color: settings.text_colour as string,
+    color: settings.text_colour,
   };
   if (settings.enable_background_colour) {
-    style['background-color'] = settings.background_colour as string;
+    style['background-color'] = settings.background_colour;
   }
   return style;
 }
@@ -627,14 +627,14 @@ function openEditStyleForm(data: { item: StageDirectionStyleOverride }): void {
     id,
     styleId: settings.id,
     styleOptions: [
-      { caption: 'Bold', state: settings.bold as boolean },
-      { caption: 'Italic', state: settings.italic as boolean },
-      { caption: 'Underline', state: settings.underline as boolean },
+      { caption: 'Bold', state: settings.bold },
+      { caption: 'Italic', state: settings.italic },
+      { caption: 'Underline', state: settings.underline },
     ],
-    textFormat: settings.text_format as string,
-    textColour: settings.text_colour as string,
-    enableBackgroundColour: settings.enable_background_colour as boolean,
-    backgroundColour: settings.background_colour as string,
+    textFormat: settings.text_format,
+    textColour: settings.text_colour,
+    enableBackgroundColour: settings.enable_background_colour,
+    backgroundColour: settings.background_colour,
   };
   editModal.value?.show();
 }
