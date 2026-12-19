@@ -316,7 +316,11 @@ import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { usePagination } from '@/composables/usePagination';
 import type { StageDirectionStyle } from '@/types/api/script';
-import type { UserSettings } from '@/types/api/user';
+import type {
+  StageDirectionStyleOverride,
+  StageDirectionStyleSettings,
+  UserSettings,
+} from '@/types/api/user';
 
 interface StyleOption {
   caption: string;
@@ -416,20 +420,18 @@ const vEdit$ = useVuelidate(vEditRules, editStyleFormState);
 
 const tableData = computed(() =>
   userStore.stageDirectionStyleOverrides.filter((item) =>
-    stageDirectionStyles.value.map((s) => s.id).includes(item.settings?.id ?? -1)
+    stageDirectionStyles.value.map((s) => s.id).includes(item.settings.id)
   )
 );
 
 const overrideChoices = computed(() => [
   { value: null, text: 'Please select an option', disabled: true },
   ...stageDirectionStyles.value
-    .filter(
-      (s) => !userStore.stageDirectionStyleOverrides.map((o) => o.settings?.id).includes(s.id)
-    )
+    .filter((s) => !userStore.stageDirectionStyleOverrides.map((o) => o.settings.id).includes(s.id))
     .map((s) => ({ value: s.id, text: s.description })),
 ]);
 
-function exampleCss(settings: Record<string, unknown>): Record<string, string> {
+function exampleCss(settings: StageDirectionStyleSettings): Record<string, string> {
   const style: Record<string, string> = {
     'font-weight': settings.bold ? 'bold' : 'normal',
     'font-style': settings.italic ? 'italic' : 'normal',
@@ -619,13 +621,11 @@ async function onSubmitEditOverride(): Promise<void> {
   }
 }
 
-function openEditStyleForm(data: {
-  item: { id: number; settings: Record<string, unknown> };
-}): void {
+function openEditStyleForm(data: { item: StageDirectionStyleOverride }): void {
   const { settings, id } = data.item;
   editStyleFormState.value = {
     id,
-    styleId: settings.id as number,
+    styleId: settings.id,
     styleOptions: [
       { caption: 'Bold', state: settings.bold as boolean },
       { caption: 'Italic', state: settings.italic as boolean },
