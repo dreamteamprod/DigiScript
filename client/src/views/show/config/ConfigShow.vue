@@ -28,7 +28,6 @@
     <BModal
       ref="editShowModal"
       title="Edit Show"
-      size="md"
       :ok-disabled="v$.editFormState.$invalid || submittingEditShow"
       @hide="resetEditForm"
       @ok="onSubmitEdit"
@@ -74,7 +73,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, maxLength, helpers } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import { titleCase } from '@/js/utils';
 import { useSystemStore } from '@/stores/system';
@@ -167,7 +166,7 @@ function openEditForm(): void {
   editShowModal.value?.show();
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
   v$.value.editFormState.$touch();
   if (v$.value.editFormState.$invalid || submittingEditShow.value) {
     event.preventDefault();

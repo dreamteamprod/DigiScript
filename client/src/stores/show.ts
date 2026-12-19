@@ -8,7 +8,20 @@ import type { ActiveToast } from 'vue-toast-notification';
 let noLeaderToast: ActiveToast | null = null;
 import { detectMicConflicts } from '@/js/micConflictUtils';
 import type { MicConflict, MicConflictResult } from '@/js/micConflictUtils';
-import type { Cast, Character, CharacterGroup, Act, Scene } from '@/types/api/show';
+import type {
+  Cast,
+  Character,
+  CharacterGroup,
+  Act,
+  Scene,
+  ActPayload,
+  CastPayload,
+  CharacterPayload,
+  CharacterGroupPayload,
+  ScenePayload,
+  FirstScenePayload,
+  SessionTagPayload,
+} from '@/types/api/show';
 import type { CueType } from '@/types/api/cues';
 import type { ShowSession, Interval, SessionTag } from '@/types/api/session';
 import type { ScriptRevision } from '@/types/api/script';
@@ -208,7 +221,7 @@ export const useShowStore = defineStore('show', {
         log.error('Unable to get cast list');
       }
     },
-    async addCastMember(member: Partial<Cast>): Promise<void> {
+    async addCastMember(member: CastPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/cast'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -222,7 +235,7 @@ export const useShowStore = defineStore('show', {
         toast.error('Unable to add new cast member');
       }
     },
-    async updateCastMember(member: Partial<Cast>): Promise<void> {
+    async updateCastMember(member: CastPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/cast'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -261,7 +274,7 @@ export const useShowStore = defineStore('show', {
         log.error('Unable to get characters list');
       }
     },
-    async addCharacter(character: Partial<Character>): Promise<void> {
+    async addCharacter(character: CharacterPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/character'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -275,7 +288,7 @@ export const useShowStore = defineStore('show', {
         toast.error('Unable to add new character');
       }
     },
-    async updateCharacter(character: Partial<Character>): Promise<void> {
+    async updateCharacter(character: CharacterPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/character'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -331,7 +344,7 @@ export const useShowStore = defineStore('show', {
         log.error('Unable to get character groups list');
       }
     },
-    async addCharacterGroup(group: Partial<CharacterGroup>): Promise<void> {
+    async addCharacterGroup(group: CharacterGroupPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/character/group'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -345,7 +358,7 @@ export const useShowStore = defineStore('show', {
         toast.error('Unable to add new character group');
       }
     },
-    async updateCharacterGroup(group: Partial<CharacterGroup>): Promise<void> {
+    async updateCharacterGroup(group: CharacterGroupPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/character/group'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -386,7 +399,7 @@ export const useShowStore = defineStore('show', {
       this.actList = data.acts;
       return true;
     },
-    async addAct(act: Partial<Act>): Promise<void> {
+    async addAct(act: ActPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/act'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -400,7 +413,7 @@ export const useShowStore = defineStore('show', {
         toast.error('Unable to add new act');
       }
     },
-    async updateAct(act: Partial<Act>): Promise<void> {
+    async updateAct(act: ActPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/act'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -428,7 +441,7 @@ export const useShowStore = defineStore('show', {
         toast.error('Unable to delete act');
       }
     },
-    async setActFirstScene(act: Partial<Act>): Promise<void> {
+    async setActFirstScene(act: FirstScenePayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/act/first_scene'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -455,7 +468,7 @@ export const useShowStore = defineStore('show', {
       this.sceneList = data.scenes;
       return true;
     },
-    async addScene(scene: Partial<Scene>): Promise<void> {
+    async addScene(scene: ScenePayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/scene'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -470,7 +483,7 @@ export const useShowStore = defineStore('show', {
         toast.error('Unable to add new scene');
       }
     },
-    async updateScene(scene: Partial<Scene>): Promise<void> {
+    async updateScene(scene: ScenePayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/scene'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -736,7 +749,7 @@ export const useShowStore = defineStore('show', {
         log.error('Unable to get session tags');
       }
     },
-    async addSessionTag(tag: Partial<SessionTag>): Promise<void> {
+    async addSessionTag(tag: SessionTagPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/session/tags'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -750,7 +763,7 @@ export const useShowStore = defineStore('show', {
         toast.error('Unable to add session tag');
       }
     },
-    async updateSessionTag(tag: Partial<SessionTag>): Promise<void> {
+    async updateSessionTag(tag: SessionTagPayload): Promise<void> {
       const response = await fetch(makeURL('/api/v1/show/session/tags'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },

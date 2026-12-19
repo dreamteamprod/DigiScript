@@ -201,9 +201,9 @@ async function loadEverything(): Promise<void> {
   let typesLoaded = true;
   try {
     await Promise.all([
-      userStore.getCurrentUser().then(() => {
+      userStore.getCurrentUser().then(async () => {
         if (userStore.currentUser != null) {
-          return Promise.all([
+          await Promise.all([
             userStore.getStageDirectionStyleOverrides(),
             userStore.getCueColourOverrides(),
           ]);
