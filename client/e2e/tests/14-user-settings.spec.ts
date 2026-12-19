@@ -270,9 +270,13 @@ test('selecting a style and clicking OK opens the configuration modal', async ()
 });
 
 test('a rejected new override keeps the modal and the entered values', async () => {
-  await page.locator('#new-text-colour-input').fill('#123456');
+  const colourInput = page.locator('#new-text-colour-input');
+  const styleColour = await colourInput.inputValue();
+  await colourInput.fill('#123456');
   await submitRejectedSave('/api/v1/user/settings/stage_direction_overrides', 'POST');
-  await expect(page.locator('#new-text-colour-input')).toHaveValue('#123456');
+  await expect(colourInput).toHaveValue('#123456');
+  // The next test saves and screenshots this override, so put the style's own colour back
+  await colourInput.fill(styleColour);
 });
 
 test('submitting the configuration creates the override', async () => {
