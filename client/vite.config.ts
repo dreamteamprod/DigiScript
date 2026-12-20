@@ -56,6 +56,7 @@ export default defineConfig({
             }
             return 'vendor';
           }
+          return undefined;
         },
         chunkFileNames: 'assets/[name]-[hash].js',
         entryFileNames: 'assets/[name]-[hash].js',
@@ -75,7 +76,6 @@ export default defineConfig({
   css: {
     preprocessorOptions: {
       scss: {
-        api: 'modern-compiler',
         loadPaths: [path.resolve(__dirname, 'node_modules')],
         // Bootstrap 5 and Bootswatch still use legacy Sass @import syntax;
         // suppress those third-party deprecation warnings.
