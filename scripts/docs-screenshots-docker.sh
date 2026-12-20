@@ -8,6 +8,7 @@
 # changed screenshots straight into the checkout's docs/images. Unchanged images are left
 # byte-identical, so `git status` afterwards shows only real visual changes.
 # DOCS_UPDATE=all rewrites every image regardless (use after changing how screenshots are taken).
+# DOCS_CHECK=1 exits non-zero if docs/images then differs from the index (stale or unstable images).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,3 +57,14 @@ docker run --rm --shm-size=1g \
     pnpm run build
     pnpm run test:e2e:docs
   '
+
+if [[ "${DOCS_CHECK:-}" == "1" ]]; then
+  # Unstaged modifications and untracked files only, so staged images count as up to date.
+  STALE="$(git -C "${ROOT}" diff --name-only -- docs/images
+    git -C "${ROOT}" ls-files --others --exclude-standard -- docs/images)"
+  if [[ -n "${STALE}" ]]; then
+    printf '>> Screenshots differ from the committed images:\n%s\n' "${STALE}" >&2
+    exit 1
+  fi
+  echo ">> docs/images is up to date"
+fi

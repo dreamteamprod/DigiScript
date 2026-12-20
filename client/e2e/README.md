@@ -118,6 +118,10 @@ pnpm run docs:shots:check
   `git status` clean.
   To force every image to be rewritten (e.g. after changing how screenshots are taken), set
   `DOCS_UPDATE=all`.
+- **Staleness check.** `DOCS_CHECK=1 pnpm run test:e2e:docs:docker` regenerates, then fails if
+  `docs/images` differs from what is committed (or staged). If an image you did not expect shows
+  up, open it before reverting it: the screen has usually really changed. Commit it if so. If it
+  is different again on the next run, the spec is capturing before the UI has settled.
 - **Why Docker.** Chromium renders text a little differently on macOS, Windows and Linux. The
   container (`e2e/docker/Dockerfile`) pins one environment so everyone produces the same pixels.
 - **Adding a screenshot.** Reference the image from the markdown under `docs/` (as
