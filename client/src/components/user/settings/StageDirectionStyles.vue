@@ -571,7 +571,11 @@ function resetEditFormState(): void {
 async function onSubmitNewOverride(): Promise<void> {
   const valid = await vNew$.value.$validate();
   const { styleId } = newStyleFormState.value;
-  if (!valid || isSubmittingNew.value || styleId === null) return;
+  if (!valid || isSubmittingNew.value) return;
+  if (styleId === null) {
+    log.error('Unable to add an override with no style selected');
+    return;
+  }
 
   isSubmittingNew.value = true;
   try {
@@ -597,7 +601,11 @@ async function onSubmitNewOverride(): Promise<void> {
 async function onSubmitEditOverride(): Promise<void> {
   const valid = await vEdit$.value.$validate();
   const { id } = editStyleFormState.value;
-  if (!valid || isSubmittingEdit.value || id === null) return;
+  if (!valid || isSubmittingEdit.value) return;
+  if (id === null) {
+    log.error('Unable to edit an override with no id');
+    return;
+  }
 
   isSubmittingEdit.value = true;
   try {
