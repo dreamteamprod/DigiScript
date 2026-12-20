@@ -267,11 +267,26 @@ test('logging in as a different user on this tab, without a reload, gives it a n
   const before = await readUUID();
   expect(before).toBeTruthy();
 
+  // Hold the server's reply, so Login is clicked while the logout is still in flight.
+  let releaseLogout = () => {};
+  const logoutHeld = new Promise<void>((resolve) => (releaseLogout = resolve));
+  await page.route('**/api/v1/auth/logout', async (route) => {
+    await logoutHeld;
+    await route.continue();
+  });
+
   await page.locator('nav').getByText(ADMIN_USERNAME).click();
   await page.click('button:has-text("Sign Out")');
   await expect(page.locator('a:has-text("Login")')).toBeVisible({ timeout: 5_000 });
   // No page load: follow the in-app Login link.
   await page.click('a:has-text("Login")');
+  await page.waitForURL(`${UI_BASE}/login`);
+  const loggedOut = page.waitForResponse('**/api/v1/auth/logout');
+  releaseLogout();
+  await loggedOut;
+  await page.unroute('**/api/v1/auth/logout');
+  // The reply arriving must not pull the user off the page they moved to.
+  await expect(page.getByRole('heading', { name: 'Login to DigiScript' })).toBeVisible();
   await page.fill('#username-input', 'testuser');
   await page.fill('#password-input', 'testpassword');
   await page.click('button:has-text("Login")');

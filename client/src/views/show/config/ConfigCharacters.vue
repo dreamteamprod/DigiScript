@@ -85,7 +85,7 @@
       :ok-disabled="newV$.newFormState.$invalid || submittingNewCharacter"
       @show="resetNewForm"
       @hide="resetNewForm"
-      @ok="onSubmitNew"
+      @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
         <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
@@ -116,7 +116,7 @@
       size="md"
       :ok-disabled="!mergeDestinationObject || mergingCharacter"
       @hide="resetMergeForm"
-      @ok="onSubmitMerge"
+      @ok.prevent="onSubmitMerge"
     >
       <p>
         Select a destination character. All script lines and group memberships from
@@ -143,7 +143,7 @@
       size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditCharacter"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
         <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">

@@ -94,6 +94,15 @@ test('rows per page selector is hidden when row count does not exceed minimum', 
 });
 
 test('creates enough characters for pagination controls to appear', async () => {
+  // Hold the first save: the modal has to stay open until it lands. Closing at once let the
+  // reply shut (and wipe) a modal the user had already reopened.
+  let releaseSave = () => {};
+  const saveHeld = new Promise<void>((resolve) => (releaseSave = resolve));
+  await page.route('**/api/v1/show/character', async (route) => {
+    if (route.request().method() === 'POST') await saveHeld;
+    await route.continue();
+  });
+
   for (const name of [
     'Alice',
     'Bob',
@@ -110,8 +119,14 @@ test('creates enough characters for pagination controls to appear', async () => 
     await waitForModal(page, 'New Character');
     await page.fill('.modal.show input[type="text"]', name);
     await confirmModal(page);
+    if (name === 'Alice') {
+      // OK is disabled while saving; an auto-closed modal would have no .show at all.
+      await expect(page.locator('.modal.show .modal-footer button.btn-primary')).toBeDisabled();
+      releaseSave();
+    }
     await waitForModalClosed(page);
   }
+  await page.unroute('**/api/v1/show/character');
   // 11 characters total (Hamlet + 10) — controls should now appear
   await expect(page.locator('select#character-table-per-page')).toBeVisible();
 });

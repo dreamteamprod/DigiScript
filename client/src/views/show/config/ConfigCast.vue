@@ -62,7 +62,7 @@
       :ok-disabled="newV$.newFormState.$invalid || submittingNewCast"
       @show="resetNewForm"
       @hide="resetNewForm"
-      @ok="onSubmitNew"
+      @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
         <BFormGroup label="First Name" label-for="new-first-name-input" label-cols="4">
@@ -91,7 +91,7 @@
       size="sm"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditCast"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
         <BFormGroup label="First Name" label-for="edit-first-name-input" label-cols="4">

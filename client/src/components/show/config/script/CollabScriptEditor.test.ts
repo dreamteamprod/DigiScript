@@ -2306,6 +2306,25 @@ describe('CollabScriptEditor', () => {
       expect(vm(w).linePartCuts).toEqual([42]);
     });
 
+    it('disables Stop Cutting while a save is in flight, when the cuts still read as unsaved', async () => {
+      let finishSave: (saved: boolean) => void = () => {};
+      vi.spyOn(useScriptStore(), 'saveCuts').mockImplementation(
+        () => new Promise<boolean>((resolve) => (finishSave = resolve))
+      );
+      const w = await mountEditor();
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      await flushPromises();
+
+      await button(w, 'Save Cuts')!.trigger('click');
+      expect(button(w, 'Stop Cutting')?.attributes('disabled')).toBeDefined();
+
+      finishSave(true);
+      await flushPromises();
+      expect(button(w, 'Stop Cutting')?.attributes('disabled')).toBeUndefined();
+    });
+
     it('Stop Cutting stays in cut mode when the send fails, since the server still holds the slot', async () => {
       const w = await mountEditor();
       await button(w, 'Cuts')!.trigger('click');

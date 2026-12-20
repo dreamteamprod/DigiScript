@@ -294,6 +294,12 @@ export async function expectCardLineKeyboardNavigation(
     await expect(textInput).toBeFocused({ timeout: 5_000 });
     await expect(card.locator('.keyboard-hint')).toBeVisible();
     await expect(card.locator('.keyboard-hint-row')).toBeHidden();
+    // Losing focus hides the hint without resizing the card, so buttons stay put.
+    const focusedHeight = (await card.boundingBox())!.height;
+    await textInput.blur();
+    await expect(card.locator('.keyboard-hint')).toBeHidden();
+    expect((await card.boundingBox())!.height).toBe(focusedHeight);
+    await textInput.focus();
     // ...and Down comes back to the cue/gap line, focusing its card again.
     await page.keyboard.press('ArrowDown');
     await expect(textInput).toHaveCount(0, { timeout: 5_000 });

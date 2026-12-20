@@ -112,7 +112,10 @@
         <BCol cols="2">
           <BButtonGroup v-if="systemStore.isScriptEditor">
             <template v-if="scriptConfigStore.cutMode">
-              <BButton variant="warning" @click="stopCutting">Stop Cutting</BButton>
+              <!-- Disabled mid-save: the cuts still read as unsaved until it returns. -->
+              <BButton variant="warning" :disabled="cuttingSaveInProgress" @click="stopCutting">
+                Stop Cutting
+              </BButton>
               <BButton
                 variant="success"
                 :disabled="!cutsChanged || cuttingSaveInProgress"

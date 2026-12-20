@@ -54,7 +54,7 @@
       :ok-disabled="newV$.newFormState.$invalid || isSubmittingNewTag"
       @show="resetNewTagForm"
       @hide="resetNewTagForm"
-      @ok="onSubmitNewTag"
+      @ok.prevent="onSubmitNewTag"
     >
       <BForm @submit.stop.prevent="onSubmitNewTag">
         <BFormGroup label="Tag Name" label-for="new-tag-name" label-cols="4">
@@ -94,7 +94,7 @@
       size="md"
       :ok-disabled="editV$.editFormState.$invalid || isSubmittingEditTag"
       @hide="resetEditTagForm"
-      @ok="onSubmitEditTag"
+      @ok.prevent="onSubmitEditTag"
     >
       <BForm @submit.stop.prevent="onSubmitEditTag">
         <BFormGroup label="Tag Name" label-for="edit-tag-name" label-cols="4">

@@ -31,7 +31,7 @@
       size="md"
       :ok-disabled="v$.editFormState.$invalid || submittingEditShow"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
         <BFormGroup label="Name" label-for="name-input" label-cols="4">

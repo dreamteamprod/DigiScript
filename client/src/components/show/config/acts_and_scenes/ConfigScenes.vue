@@ -92,7 +92,7 @@
       :ok-disabled="newV$.newFormState.$invalid || submittingNewScene"
       @show="resetNewForm"
       @hide="resetNewForm"
-      @ok="onSubmitNew"
+      @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
         <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
@@ -129,7 +129,7 @@
       size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditScene"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
         <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
@@ -171,7 +171,7 @@
       size="md"
       :ok-disabled="submittingFirstScene"
       @hide="resetFirstSceneForm"
-      @ok="onSubmitFirstScene"
+      @ok.prevent="onSubmitFirstScene"
     >
       <BForm @submit.stop.prevent="onSubmitFirstScene">
         <BFormGroup :label="firstSceneModalLabel" label-for="first-scene-input" label-cols="4">

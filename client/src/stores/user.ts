@@ -135,6 +135,12 @@ export const useUserStore = defineStore('user', {
         pendingAuthentication: true,
       });
 
+      // Leave the page now, not after the server replies: the UI already shows signed
+      // out, so a late redirect would undo wherever the user clicked next (e.g. Login).
+      if (router.currentRoute.value.path !== '/') {
+        router.push('/');
+      }
+
       if (token) {
         try {
           const response = await fetch(makeURL('/api/v1/auth/logout'), {
@@ -154,10 +160,6 @@ export const useUserStore = defineStore('user', {
       }
 
       toast.success('Successfully logged out!');
-
-      if (router.currentRoute.value.path !== '/') {
-        router.push('/');
-      }
     },
 
     async refreshToken(): Promise<boolean> {
