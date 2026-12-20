@@ -7,6 +7,7 @@ import {
   loginAsAdmin,
   waitForAppReady,
   waitForModal,
+  waitForModalFocus,
   confirmModal,
   waitForModalClosed,
   confirmDialog,
@@ -129,19 +130,9 @@ test('creates a branch from the current revision, giving the graph two branches'
   await waitForModal(page, 'Revision 1');
   await page.locator('.modal.show button:has-text("Create Branch From Here")').click();
   await waitForModal(page, 'Create Revision Branch');
-  // The modal focuses itself once its open transition ends. Filling before that loses the
-  // input's focus ring from the screenshot on some runs and not others, so wait for it.
-  await expect(page.locator('.modal.show', { hasText: 'Create Revision Branch' })).toBeFocused();
-  // Observed on Firefox in CI: the description can be reset right after it is filled while the
-  // modal is still opening, leaving OK disabled. Refill until the description has stuck and OK
-  // is enabled (the loop asserts that end state, so it can't hide a description that never
-  // sticks).
-  await expect(async () => {
-    await page.fill('.modal.show #branch-description', 'Alternative ending');
-    await expect(page.locator('.modal.show .modal-footer button.btn-primary')).toBeEnabled({
-      timeout: 1_000,
-    });
-  }).toPass({ timeout: 15_000 });
+  await waitForModalFocus(page, 'Create Revision Branch');
+  await page.fill('.modal.show #branch-description', 'Alternative ending');
+  await expect(page.locator('.modal.show .modal-footer button.btn-primary')).toBeEnabled();
   await expect(page.locator('.modal.show #branch-description')).toBeFocused();
   await docShot(page, 'config_show/script_create_branch_modal', {
     fixText: [
