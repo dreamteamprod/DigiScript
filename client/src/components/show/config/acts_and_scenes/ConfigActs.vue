@@ -57,7 +57,6 @@
       id="new-act"
       ref="newActModal"
       title="Add New Act"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || submittingNewAct"
       @show="resetNewForm"
       @hide="resetNewForm"
@@ -93,7 +92,6 @@
       id="edit-act"
       ref="editActModal"
       title="Edit Act"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditAct"
       @hide="resetEditForm"
       @ok.prevent="onSubmitEdit"
@@ -137,7 +135,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -291,7 +289,7 @@ function openEditForm(act: Act): void {
   editActModal.value?.show();
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
   newV$.value.newFormState.$touch();
   if (newV$.value.newFormState.$invalid || submittingNewAct.value) {
     event.preventDefault();
@@ -310,7 +308,7 @@ async function onSubmitNew(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
   editV$.value.editFormState.$touch();
   if (editV$.value.editFormState.$invalid || submittingEditAct.value) {
     event.preventDefault();

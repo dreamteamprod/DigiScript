@@ -59,7 +59,6 @@
       id="new-character-group"
       ref="newGroupModal"
       title="Add New Character Group"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || submittingNewGroup"
       @show="resetNewForm"
       @hide="resetNewForm"
@@ -93,7 +92,6 @@
       id="edit-character-group"
       ref="editGroupModal"
       title="Edit Character Group"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditGroup"
       @hide="resetEditForm"
       @ok.prevent="onSubmitEdit"
@@ -131,7 +129,7 @@
 import { ref, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import VueMultiselect from 'vue-multiselect';
 import 'vue-multiselect/dist/vue-multiselect.css';
 import log from 'loglevel';
@@ -219,7 +217,7 @@ function openEditForm(group: CharacterGroup): void {
   editGroupModal.value?.show();
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
   newV$.value.newFormState.$touch();
   if (newV$.value.newFormState.$invalid || submittingNewGroup.value) {
     event.preventDefault();
@@ -242,7 +240,7 @@ async function onSubmitNew(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
   editV$.value.editFormState.$touch();
   if (editV$.value.editFormState.$invalid || submittingEditGroup.value) {
     event.preventDefault();

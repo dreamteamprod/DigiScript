@@ -11,6 +11,8 @@ import type {
   UserSettings,
   CueColourOverride,
   StageDirectionStyleOverride,
+  StageDirectionStyleOverrideCreate,
+  StageDirectionStyleOverrideUpdate,
 } from '@/types/api/user';
 
 const TOKEN_KEY = 'digiscript_auth_token';
@@ -37,7 +39,7 @@ export const useUserStore = defineStore('user', {
     currentRbac: null as Record<string, [number, number][]> | null,
     users: [] as User[],
     tokenRefreshInterval: null as ReturnType<typeof setInterval> | null,
-    userSettings: {} as UserSettings | Record<string, unknown>,
+    userSettings: {} as Partial<UserSettings>,
     stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
   }),
@@ -304,7 +306,7 @@ export const useUserStore = defineStore('user', {
     },
 
     async updateTablePageSize(tableKey: string, value: number): Promise<void> {
-      const current = (this.userSettings as UserSettings).table_page_sizes ?? {};
+      const current = this.userSettings.table_page_sizes ?? {};
       await fetch(makeURL('/api/v1/user/settings'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -390,7 +392,9 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async addStageDirectionStyleOverride(style: Record<string, unknown>): Promise<boolean> {
+    async addStageDirectionStyleOverride(
+      style: StageDirectionStyleOverrideCreate
+    ): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -408,7 +412,9 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async updateStageDirectionStyleOverride(style: Record<string, unknown>): Promise<boolean> {
+    async updateStageDirectionStyleOverride(
+      style: StageDirectionStyleOverrideUpdate
+    ): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },

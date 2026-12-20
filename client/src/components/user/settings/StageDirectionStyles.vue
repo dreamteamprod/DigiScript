@@ -572,12 +572,17 @@ function resetEditFormState(): void {
 
 async function onSubmitNewOverride(): Promise<void> {
   const valid = await vNew$.value.$validate();
+  const { styleId } = newStyleFormState.value;
   if (!valid || isSubmittingNew.value) return;
+  if (styleId === null) {
+    log.error('Unable to add an override with no style selected');
+    return;
+  }
 
   isSubmittingNew.value = true;
   try {
     const saved = await userStore.addStageDirectionStyleOverride({
-      styleId: newStyleFormState.value.styleId,
+      styleId,
       bold: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Bold')!.state,
       italic: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Italic')!.state,
       underline: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Underline')!.state,
@@ -599,12 +604,17 @@ async function onSubmitNewOverride(): Promise<void> {
 
 async function onSubmitEditOverride(): Promise<void> {
   const valid = await vEdit$.value.$validate();
+  const { id } = editStyleFormState.value;
   if (!valid || isSubmittingEdit.value) return;
+  if (id === null) {
+    log.error('Unable to edit an override with no id');
+    return;
+  }
 
   isSubmittingEdit.value = true;
   try {
     const saved = await userStore.updateStageDirectionStyleOverride({
-      id: editStyleFormState.value.id,
+      id,
       bold: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Bold')!.state,
       italic: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Italic')!.state,
       underline: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Underline')!

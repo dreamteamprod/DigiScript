@@ -81,7 +81,6 @@
       id="new-character"
       ref="newCharacterModal"
       title="Add New Character"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || submittingNewCharacter"
       @show="resetNewForm"
       @hide="resetNewForm"
@@ -113,7 +112,6 @@
       id="merge-character"
       ref="mergeCharacterModal"
       :title="`Merge ${mergeSourceCharacter?.name ?? 'Character'}`"
-      size="md"
       :ok-disabled="!mergeDestinationObject || mergingCharacter"
       @hide="resetMergeForm"
       @ok.prevent="onSubmitMerge"
@@ -140,7 +138,6 @@
       id="edit-character"
       ref="editCharacterModal"
       title="Edit Character"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditCharacter"
       @hide="resetEditForm"
       @ok.prevent="onSubmitEdit"
@@ -173,7 +170,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import VueMultiselect from 'vue-multiselect';
 import 'vue-multiselect/dist/vue-multiselect.css';
@@ -286,7 +283,7 @@ function openEditForm(character: Character): void {
   editCharacterModal.value?.show();
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
   newV$.value.newFormState.$touch();
   if (newV$.value.newFormState.$invalid || submittingNewCharacter.value) {
     event.preventDefault();
@@ -305,7 +302,7 @@ async function onSubmitNew(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
   editV$.value.editFormState.$touch();
   if (editV$.value.editFormState.$invalid || submittingEditCharacter.value) {
     event.preventDefault();
@@ -336,7 +333,7 @@ function resetMergeForm(): void {
   mergingCharacter.value = false;
 }
 
-async function onSubmitMerge(event: Event): Promise<void> {
+async function onSubmitMerge(event: BvTriggerableEvent): Promise<void> {
   if (!mergeDestinationObject.value || mergingCharacter.value) {
     event.preventDefault();
     return;

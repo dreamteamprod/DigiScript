@@ -174,7 +174,7 @@ async function submitEdit(): Promise<void> {
   isSubmitting.value = true;
   try {
     await showStore.updateMicrophone({
-      id: editForm.value.id,
+      id: editForm.value.id ?? undefined,
       name: editForm.value.name,
       description: editForm.value.description,
     });

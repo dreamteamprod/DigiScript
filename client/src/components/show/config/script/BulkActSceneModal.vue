@@ -2,7 +2,6 @@
   <BModal
     ref="modal"
     title="Move to Scene"
-    size="md"
     ok-title="Apply"
     :ok-disabled="!canApply"
     @ok.prevent="handleOk"

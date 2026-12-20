@@ -192,7 +192,7 @@
                     class="add-crew-select"
                     @update:model-value="
                       newCrewSelections[crewSelectionKey(item.itemId, item.itemType, 'set')] =
-                        $event
+                        $event as number | null
                     "
                   >
                     <template #first>
@@ -282,7 +282,7 @@
                     class="add-crew-select"
                     @update:model-value="
                       newCrewSelections[crewSelectionKey(item.itemId, item.itemType, 'strike')] =
-                        $event
+                        $event as number | null
                     "
                   >
                     <template #first>
@@ -424,6 +424,7 @@
 </template>
 
 <script setup lang="ts">
+import type { Scene } from '@/types/api/show';
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import type { BModal } from 'bootstrap-vue-next';
 import { useVuelidate } from '@vuelidate/core';
@@ -700,7 +701,7 @@ function findOrphansForItem(
       ? (stageStore.crewAssignmentsByScenery[itemId] ?? [])
       : (stageStore.crewAssignmentsByProp[itemId] ?? []);
   return findOrphanedAssignments({
-    orderedScenes: orderedScenes.value,
+    orderedScenes: orderedScenes.value.filter((s): s is Scene & { act: number } => s.act !== null),
     currentAllocations: allocations,
     crewAssignments,
     changeType,

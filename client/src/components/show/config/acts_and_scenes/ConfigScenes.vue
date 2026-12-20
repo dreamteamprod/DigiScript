@@ -88,7 +88,6 @@
       id="new-scene"
       ref="newSceneModal"
       title="Add New Scene"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || submittingNewScene"
       @show="resetNewForm"
       @hide="resetNewForm"
@@ -126,7 +125,6 @@
       id="edit-scene"
       ref="editSceneModal"
       title="Edit Scene"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditScene"
       @hide="resetEditForm"
       @ok.prevent="onSubmitEdit"
@@ -146,7 +144,7 @@
             v-model="editFormState.act_id"
             :options="actOptions"
             :state="editFieldState('act_id')"
-            @update:model-value="editActChanged"
+            @update:model-value="editActChanged($event as number | null)"
           />
           <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
         </BFormGroup>
@@ -168,7 +166,6 @@
       id="set-first-scene"
       ref="firstSceneModal"
       title="Set First Scene"
-      size="md"
       :ok-disabled="submittingFirstScene"
       @hide="resetFirstSceneForm"
       @ok.prevent="onSubmitFirstScene"
@@ -193,7 +190,7 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -458,15 +455,16 @@ function editActChanged(newActId: number | null): void {
   }
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
   newV$.value.newFormState.$touch();
-  if (newV$.value.newFormState.$invalid || submittingNewScene.value) {
+  const { act_id } = newFormState.value;
+  if (newV$.value.newFormState.$invalid || submittingNewScene.value || act_id === null) {
     event.preventDefault();
     return;
   }
   submittingNewScene.value = true;
   try {
-    await showStore.addScene(newFormState.value);
+    await showStore.addScene({ ...newFormState.value, act_id });
     newSceneModal.value?.hide();
     resetNewForm();
   } catch (error) {
@@ -477,15 +475,16 @@ async function onSubmitNew(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
   editV$.value.editFormState.$touch();
-  if (editV$.value.editFormState.$invalid || submittingEditScene.value) {
+  const { act_id } = editFormState.value;
+  if (editV$.value.editFormState.$invalid || submittingEditScene.value || act_id === null) {
     event.preventDefault();
     return;
   }
   submittingEditScene.value = true;
   try {
-    await showStore.updateScene(editFormState.value);
+    await showStore.updateScene({ ...editFormState.value, act_id });
     editSceneModal.value?.hide();
     resetEditForm();
   } catch (error) {
@@ -496,14 +495,20 @@ async function onSubmitEdit(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitFirstScene(event: Event): Promise<void> {
+async function onSubmitFirstScene(event: BvTriggerableEvent): Promise<void> {
+  const { act_id } = firstSceneFormState.value;
   if (submittingFirstScene.value) {
+    event.preventDefault();
+    return;
+  }
+  if (act_id === null) {
+    log.error('Unable to set the first scene with no act selected');
     event.preventDefault();
     return;
   }
   submittingFirstScene.value = true;
   try {
-    await showStore.setActFirstScene(firstSceneFormState.value);
+    await showStore.setActFirstScene({ ...firstSceneFormState.value, act_id });
     firstSceneModal.value?.hide();
     resetFirstSceneForm();
   } catch (error) {
