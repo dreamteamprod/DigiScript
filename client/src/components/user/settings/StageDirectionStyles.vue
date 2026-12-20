@@ -528,17 +528,16 @@ function openNewOverrideModal(): void {
     log.error('Could not find style to override!');
     return;
   }
+  // Most style columns are nullable, but the override endpoint requires a value for each
   newStyleFormState.value.styleOptions = [
-    { caption: 'Bold', state: (style as Record<string, unknown>).bold as boolean },
-    { caption: 'Italic', state: (style as Record<string, unknown>).italic as boolean },
-    { caption: 'Underline', state: (style as Record<string, unknown>).underline as boolean },
+    { caption: 'Bold', state: style.bold ?? false },
+    { caption: 'Italic', state: style.italic ?? false },
+    { caption: 'Underline', state: style.underline ?? false },
   ];
-  newStyleFormState.value.textFormat = (style as Record<string, unknown>).text_format as string;
-  newStyleFormState.value.textColour = (style as Record<string, unknown>).text_colour as string;
-  newStyleFormState.value.enableBackgroundColour = (style as Record<string, unknown>)
-    .enable_background_colour as boolean;
-  newStyleFormState.value.backgroundColour = (style as Record<string, unknown>)
-    .background_colour as string;
+  newStyleFormState.value.textFormat = style.text_format ?? 'default';
+  newStyleFormState.value.textColour = style.text_colour ?? '#FFFFFF';
+  newStyleFormState.value.enableBackgroundColour = style.enable_background_colour ?? false;
+  newStyleFormState.value.backgroundColour = style.background_colour || '#000000';
   selectModal.value?.hide();
   newModal.value?.show();
 }
