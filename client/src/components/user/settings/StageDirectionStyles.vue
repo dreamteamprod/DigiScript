@@ -316,7 +316,11 @@ import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { usePagination } from '@/composables/usePagination';
 import type { StageDirectionStyle } from '@/types/api/script';
-import type { UserSettings } from '@/types/api/user';
+import type {
+  StageDirectionStyleOverride,
+  StageDirectionOverrideSettings,
+  UserSettings,
+} from '@/types/api/user';
 
 interface StyleOption {
   caption: string;
@@ -416,28 +420,26 @@ const vEdit$ = useVuelidate(vEditRules, editStyleFormState);
 
 const tableData = computed(() =>
   userStore.stageDirectionStyleOverrides.filter((item) =>
-    stageDirectionStyles.value.map((s) => s.id).includes(item.settings?.id ?? -1)
+    stageDirectionStyles.value.map((s) => s.id).includes(item.settings.id)
   )
 );
 
 const overrideChoices = computed(() => [
   { value: null, text: 'Please select an option', disabled: true },
   ...stageDirectionStyles.value
-    .filter(
-      (s) => !userStore.stageDirectionStyleOverrides.map((o) => o.settings?.id).includes(s.id)
-    )
+    .filter((s) => !userStore.stageDirectionStyleOverrides.map((o) => o.settings.id).includes(s.id))
     .map((s) => ({ value: s.id, text: s.description })),
 ]);
 
-function exampleCss(settings: Record<string, unknown>): Record<string, string> {
+function exampleCss(settings: StageDirectionOverrideSettings): Record<string, string> {
   const style: Record<string, string> = {
     'font-weight': settings.bold ? 'bold' : 'normal',
     'font-style': settings.italic ? 'italic' : 'normal',
     'text-decoration-line': settings.underline ? 'underline' : 'none',
-    color: settings.text_colour as string,
+    color: settings.text_colour,
   };
   if (settings.enable_background_colour) {
-    style['background-color'] = settings.background_colour as string;
+    style['background-color'] = settings.background_colour;
   }
   return style;
 }
@@ -619,22 +621,20 @@ async function onSubmitEditOverride(): Promise<void> {
   }
 }
 
-function openEditStyleForm(data: {
-  item: { id: number; settings: Record<string, unknown> };
-}): void {
+function openEditStyleForm(data: { item: StageDirectionStyleOverride }): void {
   const { settings, id } = data.item;
   editStyleFormState.value = {
     id,
-    styleId: settings.id as number,
+    styleId: settings.id,
     styleOptions: [
-      { caption: 'Bold', state: settings.bold as boolean },
-      { caption: 'Italic', state: settings.italic as boolean },
-      { caption: 'Underline', state: settings.underline as boolean },
+      { caption: 'Bold', state: settings.bold },
+      { caption: 'Italic', state: settings.italic },
+      { caption: 'Underline', state: settings.underline },
     ],
-    textFormat: settings.text_format as string,
-    textColour: settings.text_colour as string,
-    enableBackgroundColour: settings.enable_background_colour as boolean,
-    backgroundColour: settings.background_colour as string,
+    textFormat: settings.text_format,
+    textColour: settings.text_colour,
+    enableBackgroundColour: settings.enable_background_colour,
+    backgroundColour: settings.background_colour,
   };
   editModal.value?.show();
 }
