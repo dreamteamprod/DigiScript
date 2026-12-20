@@ -64,7 +64,7 @@ describe('StageDirectionStyles (user settings)', () => {
       style: {
         ...sparseStyle,
         bold: true,
-        italic: true,
+        italic: false,
         underline: true,
         text_format: 'upper',
         enable_background_colour: true,
@@ -72,7 +72,7 @@ describe('StageDirectionStyles (user settings)', () => {
       },
       expected: {
         bold: true,
-        italic: true,
+        italic: false,
         underline: true,
         textFormat: 'upper',
         textColour: '#ff0000',
