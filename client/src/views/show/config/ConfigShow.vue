@@ -74,7 +74,7 @@ import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, maxLength, helpers } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
-import log from 'loglevel';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { titleCase } from '@/js/utils';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -82,7 +82,7 @@ import { useShowStore } from '@/stores/show';
 const systemStore = useSystemStore();
 const showStore = useShowStore();
 
-const submittingEditShow = ref(false);
+const { saving: submittingEditShow, save: saveEditShow, dismiss: dismissEditShow } = useModalSave();
 const editShowModal = ref<InstanceType<typeof BModal>>();
 
 interface EditShowForm {
@@ -149,9 +149,10 @@ function fieldState(key: keyof EditShowForm): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function resetEditForm(): void {
+function resetEditForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = { name: null, start_date: null, end_date: null, first_act_id: null };
-  submittingEditShow.value = false;
+  dismissEditShow();
   v$.value.$reset();
 }
 
@@ -166,23 +167,16 @@ function openEditForm(): void {
   editShowModal.value?.show();
 }
 
-async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitEdit(): Promise<void> {
   v$.value.editFormState.$touch();
-  if (v$.value.editFormState.$invalid || submittingEditShow.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingEditShow.value = true;
-  try {
-    await systemStore.updateShow(editFormState.value);
-    editShowModal.value?.hide();
-    resetEditForm();
-  } catch (error) {
-    log.error('Error submitting edit show:', error);
-    event.preventDefault();
-  } finally {
-    submittingEditShow.value = false;
-  }
+  if (v$.value.editFormState.$invalid) return;
+  await saveEditShow(
+    () => systemStore.updateShow(editFormState.value),
+    () => {
+      editShowModal.value?.hide();
+      resetEditForm();
+    }
+  );
 }
 
 onMounted(async () => {

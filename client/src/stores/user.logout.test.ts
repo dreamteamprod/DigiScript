@@ -6,7 +6,8 @@ import router from '@/router';
 
 // An in-app logout followed by a login (no page reload) must re-authenticate the
 // existing WebSocket, so the server can settle ownership (and, for a different
-// user, move this tab to a fresh client id).
+// user, move this tab to a fresh client id). Logout must also leave the page before
+// the server replies.
 
 vi.mock('@/router', () => ({
   default: { currentRoute: { value: { path: '/' } }, push: vi.fn() },

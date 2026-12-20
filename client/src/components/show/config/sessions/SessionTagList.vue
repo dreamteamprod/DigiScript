@@ -189,6 +189,7 @@ import { ref, computed } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { contrastColor } from '@/js/utils';
 import log from 'loglevel';
 import { useSystemStore } from '@/stores/system';
@@ -202,8 +203,8 @@ const showStore = useShowStore();
 const { confirm } = useConfirm();
 
 const { perPage, currentPage } = usePagination(15, 'config_session_tags');
-const isSubmittingNewTag = ref(false);
-const isSubmittingEditTag = ref(false);
+const { saving: isSubmittingNewTag, save: saveNewTag, dismiss: dismissNewTag } = useModalSave();
+const { saving: isSubmittingEditTag, save: saveEditTag, dismiss: dismissEditTag } = useModalSave();
 const isSubmittingDeleteTag = ref(false);
 
 const newTagModal = ref<InstanceType<typeof BModal>>();
@@ -280,15 +281,17 @@ function tagAlreadyExists(tagName: string): boolean {
   return existingTagNames.value.has(tagName.toLowerCase());
 }
 
-function resetNewTagForm(): void {
+function resetNewTagForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newFormState.value = { tag: '', colour: '#3498DB' };
-  isSubmittingNewTag.value = false;
+  dismissNewTag();
   newV$.value.$reset();
 }
 
-function resetEditTagForm(): void {
+function resetEditTagForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = { id: null, tag: '', colour: '#3498DB' };
-  isSubmittingEditTag.value = false;
+  dismissEditTag();
   editV$.value.$reset();
 }
 
@@ -299,42 +302,28 @@ function openEditTagForm(tag: SessionTag): void {
   editTagModal.value?.show();
 }
 
-async function onSubmitNewTag(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitNewTag(): Promise<void> {
   newV$.value.newFormState.$touch();
-  if (newV$.value.newFormState.$invalid || isSubmittingNewTag.value) {
-    event.preventDefault();
-    return;
-  }
-  isSubmittingNewTag.value = true;
-  try {
-    await showStore.addSessionTag(newFormState.value);
-    newTagModal.value?.hide();
-    resetNewTagForm();
-  } catch (error) {
-    log.error('Error adding session tag:', error);
-    event.preventDefault();
-  } finally {
-    isSubmittingNewTag.value = false;
-  }
+  if (newV$.value.newFormState.$invalid) return;
+  await saveNewTag(
+    () => showStore.addSessionTag(newFormState.value),
+    () => {
+      newTagModal.value?.hide();
+      resetNewTagForm();
+    }
+  );
 }
 
-async function onSubmitEditTag(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitEditTag(): Promise<void> {
   editV$.value.editFormState.$touch();
-  if (editV$.value.editFormState.$invalid || isSubmittingEditTag.value) {
-    event.preventDefault();
-    return;
-  }
-  isSubmittingEditTag.value = true;
-  try {
-    await showStore.updateSessionTag(editFormState.value);
-    editTagModal.value?.hide();
-    resetEditTagForm();
-  } catch (error) {
-    log.error('Error updating session tag:', error);
-    event.preventDefault();
-  } finally {
-    isSubmittingEditTag.value = false;
-  }
+  if (editV$.value.editFormState.$invalid) return;
+  await saveEditTag(
+    () => showStore.updateSessionTag(editFormState.value),
+    () => {
+      editTagModal.value?.hide();
+      resetEditTagForm();
+    }
+  );
 }
 
 async function deleteTag(tag: SessionTag): Promise<void> {

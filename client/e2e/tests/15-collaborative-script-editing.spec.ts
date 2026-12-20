@@ -256,7 +256,7 @@ test('cut mode: toggling a line part requires Save Cuts, exclusive with editing'
     timeout: 10_000,
   });
   // Save Cuts is disabled both while saving and once saved; the toast above is what shows
-  // the first save landed. After the second, Stop Cutting stays disabled until it has.
+  // this first save landed.
   await expect(saveCutsButton).toBeDisabled({ timeout: 10_000 });
 
   // Un-cut it again before leaving — this test's job is to prove the save round trip
@@ -266,6 +266,7 @@ test('cut mode: toggling a line part requires Save Cuts, exclusive with editing'
   await saveCutsButton.click();
   await expect(saveCutsButton).toBeDisabled({ timeout: 10_000 });
 
+  // Stop Cutting stays disabled until the second save lands, so this click waits for it.
   await page.click('button:has-text("Stop Cutting")');
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
   await expect(page.locator('button:has-text("Cuts")')).toBeVisible();

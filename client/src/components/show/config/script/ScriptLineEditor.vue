@@ -359,9 +359,6 @@ onMounted(() => {
   border: 1px solid var(--bs-success);
   border-radius: var(--bs-border-radius);
 }
-/* Enter/Tab/Up/Down are handled by the "What they say" field, so this hint only
-   shows while a text input has focus (the card-focus variant below covers Cue/Gap
-   lines). Pure CSS via :has(), so it can't drift out of sync with where focus is. */
 /* Both hints share one grid cell and are only ever made invisible, never removed, so the
    card keeps its height when focus moves. Otherwise pressing Done or Delete Line blurs the
    text input, the hint goes, and at the bottom of the page the button moves from under the
@@ -372,6 +369,9 @@ onMounted(() => {
 .keyboard-hints > * {
   grid-area: 1 / 1;
 }
+/* Enter/Tab/Up/Down are handled by the "What they say" field, so this hint only
+   shows while a text input has focus (the card-focus variant below covers Cue/Gap
+   lines). Pure CSS via :has(), so it can't drift out of sync with where focus is. */
 .keyboard-hint {
   visibility: hidden;
   margin-top: 10px;

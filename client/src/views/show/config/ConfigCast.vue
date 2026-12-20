@@ -121,6 +121,7 @@ import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
 import { useConfirm } from '@/composables/useConfirm';
@@ -133,8 +134,8 @@ const showStore = useShowStore();
 const { confirm } = useConfirm();
 
 const { perPage, currentPage } = usePagination(15, 'config_cast');
-const submittingNewCast = ref(false);
-const submittingEditCast = ref(false);
+const { saving: submittingNewCast, save: saveNewCast, dismiss: dismissNewCast } = useModalSave();
+const { saving: submittingEditCast, save: saveEditCast, dismiss: dismissEditCast } = useModalSave();
 const deletingCast = ref(false);
 
 const newCastModal = ref<InstanceType<typeof BModal>>();
@@ -179,15 +180,17 @@ function editFieldState(key: keyof EditCastForm): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function resetNewForm(): void {
+function resetNewForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newFormState.value = { firstName: '', lastName: '' };
-  submittingNewCast.value = false;
+  dismissNewCast();
   newV$.value.$reset();
 }
 
-function resetEditForm(): void {
+function resetEditForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = { id: null, showID: null, firstName: '', lastName: '' };
-  submittingEditCast.value = false;
+  dismissEditCast();
   deletingCast.value = false;
   editV$.value.$reset();
 }
@@ -200,42 +203,28 @@ function openEditForm(cast: Cast): void {
   editCastModal.value?.show();
 }
 
-async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitNew(): Promise<void> {
   newV$.value.newFormState.$touch();
-  if (newV$.value.newFormState.$invalid || submittingNewCast.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingNewCast.value = true;
-  try {
-    await showStore.addCastMember(newFormState.value);
-    newCastModal.value?.hide();
-    resetNewForm();
-  } catch (error) {
-    log.error('Error submitting new cast member:', error);
-    event.preventDefault();
-  } finally {
-    submittingNewCast.value = false;
-  }
+  if (newV$.value.newFormState.$invalid) return;
+  await saveNewCast(
+    () => showStore.addCastMember(newFormState.value),
+    () => {
+      newCastModal.value?.hide();
+      resetNewForm();
+    }
+  );
 }
 
-async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitEdit(): Promise<void> {
   editV$.value.editFormState.$touch();
-  if (editV$.value.editFormState.$invalid || submittingEditCast.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingEditCast.value = true;
-  try {
-    await showStore.updateCastMember(editFormState.value);
-    editCastModal.value?.hide();
-    resetEditForm();
-  } catch (error) {
-    log.error('Error submitting edit cast member:', error);
-    event.preventDefault();
-  } finally {
-    submittingEditCast.value = false;
-  }
+  if (editV$.value.editFormState.$invalid) return;
+  await saveEditCast(
+    () => showStore.updateCastMember(editFormState.value),
+    () => {
+      editCastModal.value?.hide();
+      resetEditForm();
+    }
+  );
 }
 
 async function deleteCastMember(cast: Cast): Promise<void> {

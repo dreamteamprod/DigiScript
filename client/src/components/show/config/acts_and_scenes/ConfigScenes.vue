@@ -192,6 +192,7 @@ import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
 import { useConfirm } from '@/composables/useConfirm';
@@ -204,9 +205,17 @@ const { confirm } = useConfirm();
 
 const loading = ref(true);
 const { perPage, currentPage } = usePagination(15, 'config_scenes');
-const submittingNewScene = ref(false);
-const submittingEditScene = ref(false);
-const submittingFirstScene = ref(false);
+const { saving: submittingNewScene, save: saveNewScene, dismiss: dismissNewScene } = useModalSave();
+const {
+  saving: submittingEditScene,
+  save: saveEditScene,
+  dismiss: dismissEditScene,
+} = useModalSave();
+const {
+  saving: submittingFirstScene,
+  save: saveFirstScene,
+  dismiss: dismissFirstScene,
+} = useModalSave();
 const deletingScene = ref(false);
 const editSceneOriginalId = ref<number | null>(null);
 
@@ -411,23 +420,26 @@ function editFieldState(key: keyof EditSceneForm): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function resetNewForm(): void {
+function resetNewForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newFormState.value = { name: '', act_id: null, previous_scene_id: null };
-  submittingNewScene.value = false;
+  dismissNewScene();
   newV$.value.$reset();
 }
 
-function resetEditForm(): void {
+function resetEditForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editSceneOriginalId.value = null;
   editFormState.value = { scene_id: null, name: '', act_id: null, previous_scene_id: null };
-  submittingEditScene.value = false;
+  dismissEditScene();
   deletingScene.value = false;
   editV$.value.$reset();
 }
 
-function resetFirstSceneForm(): void {
+function resetFirstSceneForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   firstSceneFormState.value = { act_id: null, scene_id: null };
-  submittingFirstScene.value = false;
+  dismissFirstScene();
 }
 
 function openEditForm(scene: Scene): void {
@@ -455,68 +467,45 @@ function editActChanged(newActId: number | null): void {
   }
 }
 
-async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitNew(): Promise<void> {
   newV$.value.newFormState.$touch();
   const { act_id } = newFormState.value;
-  if (newV$.value.newFormState.$invalid || submittingNewScene.value || act_id === null) {
-    event.preventDefault();
-    return;
-  }
-  submittingNewScene.value = true;
-  try {
-    await showStore.addScene({ ...newFormState.value, act_id });
-    newSceneModal.value?.hide();
-    resetNewForm();
-  } catch (error) {
-    log.error('Error submitting new scene:', error);
-    event.preventDefault();
-  } finally {
-    submittingNewScene.value = false;
-  }
+  if (newV$.value.newFormState.$invalid || act_id === null) return;
+  await saveNewScene(
+    () => showStore.addScene({ ...newFormState.value, act_id }),
+    () => {
+      newSceneModal.value?.hide();
+      resetNewForm();
+    }
+  );
 }
 
-async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitEdit(): Promise<void> {
   editV$.value.editFormState.$touch();
   const { act_id } = editFormState.value;
-  if (editV$.value.editFormState.$invalid || submittingEditScene.value || act_id === null) {
-    event.preventDefault();
-    return;
-  }
-  submittingEditScene.value = true;
-  try {
-    await showStore.updateScene({ ...editFormState.value, act_id });
-    editSceneModal.value?.hide();
-    resetEditForm();
-  } catch (error) {
-    log.error('Error submitting edit scene:', error);
-    event.preventDefault();
-  } finally {
-    submittingEditScene.value = false;
-  }
+  if (editV$.value.editFormState.$invalid || act_id === null) return;
+  await saveEditScene(
+    () => showStore.updateScene({ ...editFormState.value, act_id }),
+    () => {
+      editSceneModal.value?.hide();
+      resetEditForm();
+    }
+  );
 }
 
-async function onSubmitFirstScene(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitFirstScene(): Promise<void> {
   const { act_id } = firstSceneFormState.value;
-  if (submittingFirstScene.value) {
-    event.preventDefault();
-    return;
-  }
   if (act_id === null) {
     log.error('Unable to set the first scene with no act selected');
-    event.preventDefault();
     return;
   }
-  submittingFirstScene.value = true;
-  try {
-    await showStore.setActFirstScene({ ...firstSceneFormState.value, act_id });
-    firstSceneModal.value?.hide();
-    resetFirstSceneForm();
-  } catch (error) {
-    log.error('Error submitting first scene:', error);
-    event.preventDefault();
-  } finally {
-    submittingFirstScene.value = false;
-  }
+  await saveFirstScene(
+    () => showStore.setActFirstScene({ ...firstSceneFormState.value, act_id }),
+    () => {
+      firstSceneModal.value?.hide();
+      resetFirstSceneForm();
+    }
+  );
 }
 
 async function deleteScene(scene: Scene): Promise<void> {

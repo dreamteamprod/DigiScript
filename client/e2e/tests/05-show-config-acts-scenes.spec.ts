@@ -97,6 +97,16 @@ test('creates Scene 1 in Act 1', async () => {
   await expect(page.locator('td:has-text("Scene 1")').first()).toBeVisible();
 });
 
+test('submits the Set First Scene modal', async () => {
+  const actRow = page.locator('#first-scenes-table tr', { hasText: 'Act 1' });
+  await actRow.getByRole('button', { name: 'Set', exact: true }).click();
+  await waitForModal(page, 'Set First Scene');
+  await page.locator('.modal.show select').selectOption({ label: 'Act 1: Scene 1' });
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(actRow).toContainText('Scene 1');
+});
+
 test('creates Scene 2 in Act 1', async () => {
   await page.click('button:has-text("New Scene")');
   await waitForModal(page, 'New Scene');

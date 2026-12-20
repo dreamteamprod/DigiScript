@@ -94,8 +94,11 @@ test('rows per page selector is hidden when row count does not exceed minimum', 
 });
 
 test('creates enough characters for pagination controls to appear', async () => {
-  // Hold the first save: the modal has to stay open until it lands. Closing at once let the
-  // reply shut (and wipe) a modal the user had already reopened.
+  const newButton = page.getByRole('button', { name: 'New Character', exact: true });
+  const okButton = page.locator('.modal.show .modal-footer button.btn-primary');
+  const nameInput = page.locator('.modal.show input[type="text"]').first();
+
+  // Hold the first save, then dismiss and reopen the modal while it is still in flight.
   let releaseSave = () => {};
   const saveHeld = new Promise<void>((resolve) => (releaseSave = resolve));
   await page.route('**/api/v1/show/character', async (route) => {
@@ -103,33 +106,43 @@ test('creates enough characters for pagination controls to appear', async () => 
     await route.continue();
   });
 
-  for (const name of [
-    'Alice',
-    'Bob',
-    'Carol',
-    'Dave',
-    'Eve',
-    'Frank',
-    'Grace',
-    'Henry',
-    'Iris',
-    'Jack',
-  ]) {
-    await page.getByRole('button', { name: 'New Character', exact: true }).click();
+  await newButton.click();
+  await waitForModal(page, 'New Character');
+  await nameInput.fill('Alice');
+  const posted = page.waitForRequest(
+    (request) => request.method() === 'POST' && request.url().endsWith('/api/v1/show/character')
+  );
+  await confirmModal(page);
+  await posted;
+  // The form keeps what was typed while the save is running.
+  await expect(nameInput).toHaveValue('Alice');
+  await cancelModal(page);
+  await waitForModalClosed(page);
+  await newButton.click();
+  await waitForModal(page, 'New Character');
+  await nameInput.fill('Bob');
+  // No second save while the first is running...
+  await expect(okButton).toBeDisabled();
+  releaseSave();
+  // ...and its late reply leaves the newer form open and filled in.
+  await expect(okButton).toBeEnabled({ timeout: 10_000 });
+  await expect(nameInput).toHaveValue('Bob');
+  await page.unroute('**/api/v1/show/character');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  for (const name of ['Carol', 'Dave', 'Eve', 'Frank', 'Grace', 'Henry', 'Iris', 'Jack']) {
+    await newButton.click();
     await waitForModal(page, 'New Character');
-    await page.fill('.modal.show input[type="text"]', name);
+    await nameInput.fill(name);
     await confirmModal(page);
-    if (name === 'Alice') {
-      // OK is disabled while saving; an auto-closed modal would have no .show at all.
-      await expect(page.locator('.modal.show .modal-footer button.btn-primary')).toBeDisabled();
-      releaseSave();
-    }
     await waitForModalClosed(page);
   }
-  await page.unroute('**/api/v1/show/character');
   // 11 characters total (Hamlet + 10) — controls should now appear
   await expect(page.locator('select#character-table-per-page')).toBeVisible();
 });
+
+// ── Rows per page selector ─────────────────────────────────────────────────
 
 test('rows per page selector has correct default', async () => {
   await expect(page.locator('label[for="character-table-per-page"]')).toBeVisible();
@@ -225,6 +238,16 @@ test('creates a character group', async () => {
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("Royalty")')).toBeVisible();
   await docShot(page, 'config_show/character_groups_with_data');
+});
+
+test('edits the character group', async () => {
+  const row = page.locator('tr', { has: page.locator('td:has-text("Royalty")') });
+  await row.locator('button:has-text("Edit")').click();
+  await waitForModal(page, /Character Group/);
+  await page.locator('.modal.show input[type="text"]').nth(1).fill('The royal family');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(row).toContainText('The royal family');
 });
 
 test('deletes the character group', async () => {
