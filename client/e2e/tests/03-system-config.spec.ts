@@ -281,12 +281,11 @@ test('logging in as a different user on this tab, without a reload, gives it a n
   // No page load: follow the in-app Login link.
   await page.click('a:has-text("Login")');
   await page.waitForURL(`${UI_BASE}/login`);
-  const loggedOut = page.waitForResponse('**/api/v1/auth/logout');
   releaseLogout();
-  await loggedOut;
+  // The toast shows once the app has handled the reply, so any late redirect has happened.
+  await expect(page.locator('.v-toast__item:has-text("Successfully logged out!")')).toBeVisible();
+  await expect(page).toHaveURL(`${UI_BASE}/login`);
   await page.unroute('**/api/v1/auth/logout');
-  // The reply arriving must not pull the user off the page they moved to.
-  await expect(page.getByRole('heading', { name: 'Login to DigiScript' })).toBeVisible();
   await page.fill('#username-input', 'testuser');
   await page.fill('#password-input', 'testpassword');
   await page.click('button:has-text("Login")');
