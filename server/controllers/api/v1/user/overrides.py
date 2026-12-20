@@ -32,13 +32,47 @@ def _is_row_id(value) -> bool:
     return type(value) is int and 0 < value < 2**63
 
 
+def _cue_type_error(changed):
+    """
+    Check the changed values of a cue colour override.
+
+    :param changed: Field values which differ from the stored ones
+    :returns: An error message, or None if the changes are acceptable.
+    """
+    if "colour" in changed and not changed["colour"]:
+        return ERROR_COLOUR_MISSING
+    return None
+
+
+def _stage_direction_style_error(changed, current):
+    """
+    Check the changed values of a stage direction style override.
+
+    :param changed: Field values which differ from the stored ones
+    :param current: Field values currently stored
+    :returns: An error message, or None if the changes are acceptable.
+    """
+    if "text_format" in changed and changed["text_format"] not in VALID_TEXT_FORMATS:
+        return ERROR_TEXT_FORMAT_INVALID
+    if "text_colour" in changed and not changed["text_colour"]:
+        return ERROR_TEXT_COLOUR_MISSING
+    if changed.keys() & {"enable_background_colour", "background_colour"}:
+        merged = current | changed
+        if merged.get("enable_background_colour") and not merged.get(
+            "background_colour"
+        ):
+            return ERROR_BACKGROUND_COLOUR_MISSING
+    return None
+
+
 def _patch_value_error(settings_type, changes, current):
     """
     Apply the value checks made on creation to an update of a stored override.
 
-    Only values which differ from the stored ones are checked. The client sends
-    every field back on each edit, so an invalid value which is already stored
-    must not block changes to other fields.
+    Only values which differ from the stored ones are checked, except that the
+    two background fields are checked together if either differs. The client
+    sends every field back on each edit, so these checks must not reject a value
+    which is already stored.
 
     :param settings_type: Settings type of the stored override
     :param changes: Field values sent in the request
@@ -52,22 +86,9 @@ def _patch_value_error(settings_type, changes, current):
     }
 
     if settings_type == CueType.__tablename__:
-        if "colour" in changed and not changed["colour"]:
-            return ERROR_COLOUR_MISSING
-    elif settings_type == StageDirectionStyle.__tablename__:
-        if (
-            "text_format" in changed
-            and changed["text_format"] not in VALID_TEXT_FORMATS
-        ):
-            return ERROR_TEXT_FORMAT_INVALID
-        if "text_colour" in changed and not changed["text_colour"]:
-            return ERROR_TEXT_COLOUR_MISSING
-        if changed.keys() & {"enable_background_colour", "background_colour"}:
-            merged = current | changed
-            if merged.get("enable_background_colour") and not merged.get(
-                "background_colour"
-            ):
-                return ERROR_BACKGROUND_COLOUR_MISSING
+        return _cue_type_error(changed)
+    if settings_type == StageDirectionStyle.__tablename__:
+        return _stage_direction_style_error(changed, current)
     return None
 
 

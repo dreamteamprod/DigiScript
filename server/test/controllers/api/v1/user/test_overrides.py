@@ -33,6 +33,17 @@ class OverrideRequestMixin:
         self.assertEqual(400, response.code)
         self.assertIn(message, tornado.escape.json_decode(response.body)["message"])
 
+    def _stored_settings(self):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(UserOverrides, self.override_id).settings_dict
+
+    def _store_settings(self, **changes):
+        """Write values straight to the database, bypassing API validation."""
+        with self._app.get_db().sessionmaker() as session:
+            override = session.get(UserOverrides, self.override_id)
+            override.settings = json.dumps(override.settings_dict | changes)
+            session.commit()
+
     def test_invalid_override_id(self):
         """Test PATCH and DELETE return 400 for a value which is not a valid row ID."""
         for bad_id in ("abc", str(self.override_id), [1], True, 2**63, 10**30, -1):
@@ -527,17 +538,6 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
                 before, session.get(UserOverrides, self.override_id).settings
             )
 
-    def _stored_settings(self):
-        with self._app.get_db().sessionmaker() as session:
-            return session.get(UserOverrides, self.override_id).settings_dict
-
-    def _store_settings(self, **changes):
-        """Write values straight to the database, bypassing API validation."""
-        with self._app.get_db().sessionmaker() as session:
-            override = session.get(UserOverrides, self.override_id)
-            override.settings = json.dumps(override.settings_dict | changes)
-            session.commit()
-
     def test_patch_stage_direction_override_invalid_values(self):
         """Test PATCH applies the same value checks as POST."""
         before = self._stored_settings()
@@ -579,8 +579,26 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
         self.assertEqual(200, response.code)
         self.assertEqual("", self._stored_settings()["background_colour"])
 
+    def test_patch_stage_direction_override_valid_changes(self):
+        """Test acceptable changes are saved, using stored values where needed."""
+        self._store_settings(
+            enable_background_colour=False, background_colour="#123456"
+        )
+
+        response = self._send(
+            "PATCH",
+            {
+                "id": self.override_id,
+                "enable_background_colour": True,
+                "text_format": "lower",
+            },
+        )
+
+        self.assertEqual(200, response.code)
+        self.assertEqual("lower", self._stored_settings()["text_format"])
+
     def test_patch_stage_direction_override_keeps_stored_invalid_values(self):
-        """Test values stored before validation existed do not block other edits."""
+        """Test already stored invalid values do not block other edits."""
         self._store_settings(
             text_format="shouting",
             text_colour="",
@@ -1110,14 +1128,12 @@ class TestCueColourOverridesController(OverrideRequestMixin, DigiScriptTestCase)
 
     def test_patch_cue_colour_override_keeps_stored_empty_colour(self):
         """Test resending an already stored empty colour is not rejected."""
-        with self._app.get_db().sessionmaker() as session:
-            override = session.get(UserOverrides, self.override_id)
-            override.settings = json.dumps(override.settings_dict | {"colour": ""})
-            session.commit()
+        self._store_settings(colour="")
 
         response = self._send("PATCH", {"id": self.override_id, "colour": ""})
 
         self.assertEqual(200, response.code)
+        self.assertEqual("", self._stored_settings()["colour"])
 
     def _add_cue_type(self, show_id=None):
         """Add a cue type, to the current show unless one is given."""
