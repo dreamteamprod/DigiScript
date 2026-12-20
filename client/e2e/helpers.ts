@@ -109,6 +109,17 @@ export async function waitForModal(page: Page, title: string | RegExp): Promise<
     .waitFor({ timeout: 5_000 });
 }
 
+/**
+ * Wait until a modal has taken focus, which BootstrapVueNext does once its open transition ends.
+ * Use before filling a field that is then captured with `docShot()`: filling earlier lets the
+ * modal take focus back, so the field's focus ring is in the screenshot on some runs only.
+ */
+export async function waitForModalFocus(page: Page, title: string | RegExp): Promise<void> {
+  await expect(
+    page.locator('.modal.show', { has: page.locator('.modal-title', { hasText: title }) })
+  ).toBeFocused();
+}
+
 /** Click the OK/confirm button in the currently open Bootstrap modal. */
 export async function confirmModal(page: Page): Promise<void> {
   await page.click('.modal.show .modal-footer button.btn-primary');
