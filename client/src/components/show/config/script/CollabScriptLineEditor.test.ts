@@ -108,7 +108,6 @@ function mountEditor(
     props: {
       page: 1,
       line: line(),
-      lineType: LINE_TYPES.DIALOGUE,
       acts: [act(1)],
       scenes: [scene(1, 1)],
       characters: [],

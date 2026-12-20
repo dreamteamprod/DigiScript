@@ -282,6 +282,8 @@
 </template>
 
 <script setup lang="ts">
+import log from 'loglevel';
+import type { ScriptLineViewerProps, ScriptLineViewerEmits } from './scriptLineViewerTypes';
 import IntervalBanner from './IntervalBanner.vue';
 import { usePreviousAct } from '@/composables/usePreviousAct';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
@@ -292,41 +294,11 @@ import { useUserStore } from '@/stores/user';
 import { useScriptStore } from '@/stores/script';
 import { isWholeLineCut } from '@/js/scriptUtils';
 import { LINE_TYPES } from '@/constants/lineTypes';
-import type {
-  ScriptLine,
-  ScriptCut,
-  StageDirectionStyle,
-  StageDirectionStyleOverride,
-} from '@/types/api/script';
-import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
-import type { CueType, Cue } from '@/types/api/cues';
 import type { UserSettings } from '@/types/api/user';
 
-const props = defineProps<{
-  line: ScriptLine;
-  lineIndex: number;
-  previousLine: ScriptLine | null;
-  previousLineIndex: number | null;
-  acts: Act[];
-  scenes: Scene[];
-  characters: Character[];
-  characterGroups: CharacterGroup[];
-  cueTypes: CueType[];
-  cues: Cue[];
-  cuts: ScriptCut[];
-  stageDirectionStyles: StageDirectionStyle[];
-  stageDirectionStyleOverrides: StageDirectionStyleOverride[];
-  isScriptLeader: boolean;
-  cueAddMode: boolean;
-  spacingBefore?: number;
-}>();
+const props = defineProps<ScriptLineViewerProps>();
 
-const emit = defineEmits<{
-  'last-line-change': [page: number, lineIndex: number];
-  'first-line-change': [page: number, lineIndex: number, previousLineRef: string | null];
-  'start-interval': [actId: number];
-  'add-cue': [lineId: number];
-}>();
+const emit = defineEmits<ScriptLineViewerEmits>();
 
 const userStore = useUserStore();
 const scriptStore = useScriptStore();
@@ -400,6 +372,7 @@ const isFirstRowContent = computed(() => !needsIntervalBanner.value && !needsAct
 
 function addNewCue(): void {
   if (props.line.id != null) emit('add-cue', props.line.id);
+  else log.error('Unable to add a cue to a line with no id');
 }
 
 function startInterval(): void {

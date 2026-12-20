@@ -49,6 +49,30 @@ export interface StageDirectionStyleOverride {
   settings: StageDirectionStyleSettings;
 }
 
+// Request bodies for the override endpoint: POST takes camelCase and names the style, while
+// PATCH takes the override's own id and the stored (snake_case) setting keys.
+export interface StageDirectionStyleOverrideCreate {
+  styleId: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  textFormat: string;
+  textColour: string;
+  enableBackgroundColour: boolean;
+  backgroundColour: string;
+}
+
+export interface StageDirectionStyleOverrideUpdate {
+  id: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  text_format: string;
+  text_colour: string;
+  enable_background_colour: boolean;
+  background_colour: string;
+}
+
 export type ScriptCut = number; // NOSONAR
 
 export interface CompiledScript {

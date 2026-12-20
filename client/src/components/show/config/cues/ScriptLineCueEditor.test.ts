@@ -125,6 +125,15 @@ describe('ScriptLineCueEditor tagged stage directions (B6)', () => {
     expect(dialogueWrapper.text()).toContain('Hello there.');
   });
 
+  it('looks past an untagged direction to the last speaker on the page', () => {
+    const first = line(1, LINE_TYPES.DIALOGUE, 1, 'Hello.');
+    const sd = line(2, LINE_TYPES.STAGE_DIRECTION, null, 'Pause.');
+    const next = line(3, LINE_TYPES.DIALOGUE, 1, 'Again.');
+    const w = mountEditor(next, sd, [first, sd, next]);
+
+    expect(w.text()).not.toContain('Alice');
+  });
+
   it('shows the name again when a different speaker follows a tagged direction', () => {
     const sd = line(1, LINE_TYPES.STAGE_DIRECTION, 1, 'Alice sits.');
     const dialogue = line(2, LINE_TYPES.DIALOGUE, 2, 'Evening.');

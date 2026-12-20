@@ -7,7 +7,11 @@ import { useWebSocketStore } from '@/stores/websocket';
 import { useSystemStore } from '@/stores/system';
 import router from '@/router';
 import type { User, UserSettings, CueColourOverride } from '@/types/api/user';
-import type { StageDirectionStyle, StageDirectionStyleOverride } from '@/types/api/script';
+import type {
+  StageDirectionStyleOverride,
+  StageDirectionStyleOverrideCreate,
+  StageDirectionStyleOverrideUpdate,
+} from '@/types/api/script';
 
 const TOKEN_KEY = 'digiscript_auth_token';
 
@@ -370,7 +374,7 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async addStageDirectionStyleOverride(style: Record<string, unknown>): Promise<void> {
+    async addStageDirectionStyleOverride(style: StageDirectionStyleOverrideCreate): Promise<void> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -385,7 +389,9 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async updateStageDirectionStyleOverride(style: Record<string, unknown>): Promise<void> {
+    async updateStageDirectionStyleOverride(
+      style: StageDirectionStyleOverrideUpdate
+    ): Promise<void> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },

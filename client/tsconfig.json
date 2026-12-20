@@ -1,4 +1,6 @@
 {
+  // components.d.ts is generated and gitignored; fail when it is missing rather than skip checks
+  "vueCompilerOptions": { "checkUnknownComponents": true },
   "compilerOptions": {
     // ── Compilation target ──────────────────────────────────────────────────
     "target": "ESNext",
@@ -22,7 +24,7 @@
     "paths": {
       "@/*": ["./src/*"]
     },
-    "types": ["vitest/globals", "node", "vite/client", "unplugin-icons/types/vue"],
+    "types": ["vitest/globals", "node", "vite/client", "unplugin-icons/types/vue", "d3-transition"],
     "isolatedModules": true,
     "esModuleInterop": true,
     "resolveJsonModule": true,

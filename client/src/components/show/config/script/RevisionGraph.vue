@@ -66,8 +66,6 @@
 </template>
 
 <script setup lang="ts">
-// Types `selection.transition()`, which d3-zoom brings in at runtime
-import type {} from 'd3-transition';
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { hierarchy, tree } from 'd3-hierarchy';
 import { select } from 'd3-selection';

@@ -90,12 +90,12 @@ export interface ActPayload {
 export interface ScenePayload {
   scene_id?: number | null;
   name: string;
-  act_id: number | null;
+  act_id: number;
   previous_scene_id: number | null;
 }
 
 export interface FirstScenePayload {
-  act_id: number | null;
+  act_id: number;
   scene_id: number | null;
 }
 
