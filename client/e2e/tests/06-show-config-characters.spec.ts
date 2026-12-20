@@ -114,8 +114,9 @@ test('creates enough characters for pagination controls to appear', async () => 
   );
   await confirmModal(page);
   await posted;
-  // The form keeps what was typed while the save is running.
+  // While the save is running the form keeps what was typed, and can't be changed.
   await expect(nameInput).toHaveValue('Alice');
+  await expect(nameInput).toBeDisabled();
   await cancelModal(page);
   await waitForModalClosed(page);
   await newButton.click();
@@ -141,8 +142,6 @@ test('creates enough characters for pagination controls to appear', async () => 
   // 11 characters total (Hamlet + 10) — controls should now appear
   await expect(page.locator('select#character-table-per-page')).toBeVisible();
 });
-
-// ── Rows per page selector ─────────────────────────────────────────────────
 
 test('rows per page selector has correct default', async () => {
   await expect(page.locator('label[for="character-table-per-page"]')).toBeVisible();

@@ -87,24 +87,26 @@
       @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
-          <BFormInput
-            id="new-name-input"
-            v-model="newFormState.name"
-            :state="newFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
-          <BFormInput id="new-description-input" v-model="newFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Played By" label-for="new-played-by-input" label-cols="4">
-          <BFormSelect
-            id="new-played-by-input"
-            v-model="newFormState.played_by"
-            :options="castOptions"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewCharacter">
+          <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
+            <BFormInput
+              id="new-name-input"
+              v-model="newFormState.name"
+              :state="newFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
+            <BFormInput id="new-description-input" v-model="newFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Played By" label-for="new-played-by-input" label-cols="4">
+            <BFormSelect
+              id="new-played-by-input"
+              v-model="newFormState.played_by"
+              :options="castOptions"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -125,6 +127,7 @@
         <VueMultiselect
           id="merge-destination-input"
           v-model="mergeDestinationObject"
+          :disabled="lockedMerge"
           :multiple="false"
           :options="mergeDestinationOptions"
           track-by="id"
@@ -143,24 +146,26 @@
       @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
-          <BFormInput
-            id="edit-name-input"
-            v-model="editFormState.name"
-            :state="editFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
-          <BFormInput id="edit-description-input" v-model="editFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Played By" label-for="edit-played-by-input" label-cols="4">
-          <BFormSelect
-            id="edit-played-by-input"
-            v-model="editFormState.played_by"
-            :options="castOptions"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditCharacter">
+          <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
+            <BFormInput
+              id="edit-name-input"
+              v-model="editFormState.name"
+              :state="editFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
+            <BFormInput id="edit-description-input" v-model="editFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Played By" label-for="edit-played-by-input" label-cols="4">
+            <BFormSelect
+              id="edit-played-by-input"
+              v-model="editFormState.played_by"
+              :options="castOptions"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
@@ -190,21 +195,28 @@ const { confirm } = useConfirm();
 const { perPage, currentPage } = usePagination(15, 'config_characters');
 const {
   saving: submittingNewCharacter,
+  locked: lockedNewCharacter,
   save: saveNewCharacter,
   dismiss: dismissNewCharacter,
-} = useModalSave();
+} = useModalSave('new character');
 const {
   saving: submittingEditCharacter,
+  locked: lockedEditCharacter,
   save: saveEditCharacter,
   dismiss: dismissEditCharacter,
-} = useModalSave();
+} = useModalSave('edit character');
 const deletingCharacter = ref(false);
 
 const newCharacterModal = ref<InstanceType<typeof BModal>>();
 const editCharacterModal = ref<InstanceType<typeof BModal>>();
 const mergeCharacterModal = ref<InstanceType<typeof BModal>>();
 
-const { saving: mergingCharacter, save: saveMerge, dismiss: dismissMerge } = useModalSave();
+const {
+  saving: mergingCharacter,
+  locked: lockedMerge,
+  save: saveMerge,
+  dismiss: dismissMerge,
+} = useModalSave('character merge');
 const mergeSourceCharacter = ref<Character | null>(null);
 const mergeDestinationObject = ref<Character | null>(null);
 

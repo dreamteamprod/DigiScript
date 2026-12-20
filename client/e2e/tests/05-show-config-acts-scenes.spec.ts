@@ -99,12 +99,18 @@ test('creates Scene 1 in Act 1', async () => {
 
 test('submits the Set First Scene modal', async () => {
   const actRow = page.locator('#first-scenes-table tr', { hasText: 'Act 1' });
-  await actRow.getByRole('button', { name: 'Set', exact: true }).click();
-  await waitForModal(page, 'Set First Scene');
-  await page.locator('.modal.show select').selectOption({ label: 'Act 1: Scene 1' });
-  await confirmModal(page);
-  await waitForModalClosed(page);
-  await expect(actRow).toContainText('Scene 1');
+  // Creating the act's first scene already set it, so change it and then set it back.
+  for (const [option, shown] of [
+    ['None', 'N/A'],
+    ['Act 1: Scene 1', 'Scene 1'],
+  ]) {
+    await actRow.getByRole('button', { name: 'Set', exact: true }).click();
+    await waitForModal(page, 'Set First Scene');
+    await page.locator('.modal.show select').selectOption({ label: option });
+    await confirmModal(page);
+    await waitForModalClosed(page);
+    await expect(actRow).toContainText(shown);
+  }
 });
 
 test('creates Scene 2 in Act 1', async () => {

@@ -56,33 +56,39 @@
       @ok.prevent="onSubmitNewTag"
     >
       <BForm @submit.stop.prevent="onSubmitNewTag">
-        <BFormGroup label="Tag Name" label-for="new-tag-name" label-cols="4">
-          <BFormInput id="new-tag-name" v-model="newFormState.tag" :state="newFieldState('tag')" />
-          <BFormInvalidFeedback>
-            This is a required field and must be unique (case-insensitive).
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Colour" label-for="new-tag-colour" label-cols="4">
-          <BFormInput
-            id="new-tag-colour"
-            v-model="newFormState.colour"
-            type="color"
-            style="width: 60px"
-            :state="newFieldState('colour')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Preview" label-cols="4">
-          <span
-            class="tag-pill"
-            :style="{
-              backgroundColor: newFormState.colour,
-              color: contrastColor(newFormState.colour),
-            }"
-          >
-            {{ newFormState.tag || 'Tag Name' }}
-          </span>
-        </BFormGroup>
+        <fieldset :disabled="lockedNewTag">
+          <BFormGroup label="Tag Name" label-for="new-tag-name" label-cols="4">
+            <BFormInput
+              id="new-tag-name"
+              v-model="newFormState.tag"
+              :state="newFieldState('tag')"
+            />
+            <BFormInvalidFeedback>
+              This is a required field and must be unique (case-insensitive).
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Colour" label-for="new-tag-colour" label-cols="4">
+            <BFormInput
+              id="new-tag-colour"
+              v-model="newFormState.colour"
+              type="color"
+              style="width: 60px"
+              :state="newFieldState('colour')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Preview" label-cols="4">
+            <span
+              class="tag-pill"
+              :style="{
+                backgroundColor: newFormState.colour,
+                color: contrastColor(newFormState.colour),
+              }"
+            >
+              {{ newFormState.tag || 'Tag Name' }}
+            </span>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -95,37 +101,39 @@
       @ok.prevent="onSubmitEditTag"
     >
       <BForm @submit.stop.prevent="onSubmitEditTag">
-        <BFormGroup label="Tag Name" label-for="edit-tag-name" label-cols="4">
-          <BFormInput
-            id="edit-tag-name"
-            v-model="editFormState.tag"
-            :state="editFieldState('tag')"
-          />
-          <BFormInvalidFeedback>
-            This is a required field and must be unique (case-insensitive).
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Colour" label-for="edit-tag-colour" label-cols="4">
-          <BFormInput
-            id="edit-tag-colour"
-            v-model="editFormState.colour"
-            type="color"
-            style="width: 60px"
-            :state="editFieldState('colour')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Preview" label-cols="4">
-          <span
-            class="tag-pill"
-            :style="{
-              backgroundColor: editFormState.colour,
-              color: contrastColor(editFormState.colour),
-            }"
-          >
-            {{ editFormState.tag || 'Tag Name' }}
-          </span>
-        </BFormGroup>
+        <fieldset :disabled="lockedEditTag">
+          <BFormGroup label="Tag Name" label-for="edit-tag-name" label-cols="4">
+            <BFormInput
+              id="edit-tag-name"
+              v-model="editFormState.tag"
+              :state="editFieldState('tag')"
+            />
+            <BFormInvalidFeedback>
+              This is a required field and must be unique (case-insensitive).
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Colour" label-for="edit-tag-colour" label-cols="4">
+            <BFormInput
+              id="edit-tag-colour"
+              v-model="editFormState.colour"
+              type="color"
+              style="width: 60px"
+              :state="editFieldState('colour')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Preview" label-cols="4">
+            <span
+              class="tag-pill"
+              :style="{
+                backgroundColor: editFormState.colour,
+                color: contrastColor(editFormState.colour),
+              }"
+            >
+              {{ editFormState.tag || 'Tag Name' }}
+            </span>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -203,8 +211,18 @@ const showStore = useShowStore();
 const { confirm } = useConfirm();
 
 const { perPage, currentPage } = usePagination(15, 'config_session_tags');
-const { saving: isSubmittingNewTag, save: saveNewTag, dismiss: dismissNewTag } = useModalSave();
-const { saving: isSubmittingEditTag, save: saveEditTag, dismiss: dismissEditTag } = useModalSave();
+const {
+  saving: isSubmittingNewTag,
+  locked: lockedNewTag,
+  save: saveNewTag,
+  dismiss: dismissNewTag,
+} = useModalSave('new tag');
+const {
+  saving: isSubmittingEditTag,
+  locked: lockedEditTag,
+  save: saveEditTag,
+  dismiss: dismissEditTag,
+} = useModalSave('edit tag');
 const isSubmittingDeleteTag = ref(false);
 
 const newTagModal = ref<InstanceType<typeof BModal>>();

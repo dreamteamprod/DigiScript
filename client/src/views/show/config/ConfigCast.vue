@@ -65,22 +65,24 @@
       @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="First Name" label-for="new-first-name-input" label-cols="4">
-          <BFormInput
-            id="new-first-name-input"
-            v-model="newFormState.firstName"
-            :state="newFieldState('firstName')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Last Name" label-for="new-last-name-input" label-cols="4">
-          <BFormInput
-            id="new-last-name-input"
-            v-model="newFormState.lastName"
-            :state="newFieldState('lastName')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
+        <fieldset :disabled="lockedNewCast">
+          <BFormGroup label="First Name" label-for="new-first-name-input" label-cols="4">
+            <BFormInput
+              id="new-first-name-input"
+              v-model="newFormState.firstName"
+              :state="newFieldState('firstName')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Last Name" label-for="new-last-name-input" label-cols="4">
+            <BFormInput
+              id="new-last-name-input"
+              v-model="newFormState.lastName"
+              :state="newFieldState('lastName')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -94,22 +96,24 @@
       @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="First Name" label-for="edit-first-name-input" label-cols="4">
-          <BFormInput
-            id="edit-first-name-input"
-            v-model="editFormState.firstName"
-            :state="editFieldState('firstName')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Last Name" label-for="edit-last-name-input" label-cols="4">
-          <BFormInput
-            id="edit-last-name-input"
-            v-model="editFormState.lastName"
-            :state="editFieldState('lastName')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
+        <fieldset :disabled="lockedEditCast">
+          <BFormGroup label="First Name" label-for="edit-first-name-input" label-cols="4">
+            <BFormInput
+              id="edit-first-name-input"
+              v-model="editFormState.firstName"
+              :state="editFieldState('firstName')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Last Name" label-for="edit-last-name-input" label-cols="4">
+            <BFormInput
+              id="edit-last-name-input"
+              v-model="editFormState.lastName"
+              :state="editFieldState('lastName')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
@@ -134,8 +138,18 @@ const showStore = useShowStore();
 const { confirm } = useConfirm();
 
 const { perPage, currentPage } = usePagination(15, 'config_cast');
-const { saving: submittingNewCast, save: saveNewCast, dismiss: dismissNewCast } = useModalSave();
-const { saving: submittingEditCast, save: saveEditCast, dismiss: dismissEditCast } = useModalSave();
+const {
+  saving: submittingNewCast,
+  locked: lockedNewCast,
+  save: saveNewCast,
+  dismiss: dismissNewCast,
+} = useModalSave('new cast');
+const {
+  saving: submittingEditCast,
+  locked: lockedEditCast,
+  save: saveEditCast,
+  dismiss: dismissEditCast,
+} = useModalSave('edit cast');
 const deletingCast = ref(false);
 
 const newCastModal = ref<InstanceType<typeof BModal>>();

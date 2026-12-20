@@ -94,30 +94,32 @@
       @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
-          <BFormInput
-            id="new-name-input"
-            v-model="newFormState.name"
-            :state="newFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Act" label-for="new-act-input" label-cols="4">
-          <BFormSelect
-            id="new-act-input"
-            v-model="newFormState.act_id"
-            :options="actOptions"
-            :state="newFieldState('act_id')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Previous Scene" label-for="new-previous-scene-input" label-cols="4">
-          <BFormSelect
-            id="new-previous-scene-input"
-            v-model="newFormState.previous_scene_id"
-            :options="previousSceneOptions[newFormState.act_id ?? 'null']"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewScene">
+          <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
+            <BFormInput
+              id="new-name-input"
+              v-model="newFormState.name"
+              :state="newFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Act" label-for="new-act-input" label-cols="4">
+            <BFormSelect
+              id="new-act-input"
+              v-model="newFormState.act_id"
+              :options="actOptions"
+              :state="newFieldState('act_id')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Previous Scene" label-for="new-previous-scene-input" label-cols="4">
+            <BFormSelect
+              id="new-previous-scene-input"
+              v-model="newFormState.previous_scene_id"
+              :options="previousSceneOptions[newFormState.act_id ?? 'null']"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -130,35 +132,37 @@
       @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
-          <BFormInput
-            id="edit-name-input"
-            v-model="editFormState.name"
-            :state="editFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Act" label-for="edit-act-input" label-cols="4">
-          <BFormSelect
-            id="edit-act-input"
-            v-model="editFormState.act_id"
-            :options="actOptions"
-            :state="editFieldState('act_id')"
-            @update:model-value="editActChanged($event as number | null)"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Previous Scene" label-for="edit-previous-scene-input" label-cols="4">
-          <BFormSelect
-            id="edit-previous-scene-input"
-            v-model="editFormState.previous_scene_id"
-            :options="editFormPrevScenes"
-            :state="editFieldState('previous_scene_id')"
-          />
-          <BFormInvalidFeedback
-            >This cannot form a circular dependency between scenes.</BFormInvalidFeedback
-          >
-        </BFormGroup>
+        <fieldset :disabled="lockedEditScene">
+          <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
+            <BFormInput
+              id="edit-name-input"
+              v-model="editFormState.name"
+              :state="editFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Act" label-for="edit-act-input" label-cols="4">
+            <BFormSelect
+              id="edit-act-input"
+              v-model="editFormState.act_id"
+              :options="actOptions"
+              :state="editFieldState('act_id')"
+              @update:model-value="editActChanged($event as number | null)"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Previous Scene" label-for="edit-previous-scene-input" label-cols="4">
+            <BFormSelect
+              id="edit-previous-scene-input"
+              v-model="editFormState.previous_scene_id"
+              :options="editFormPrevScenes"
+              :state="editFieldState('previous_scene_id')"
+            />
+            <BFormInvalidFeedback
+              >This cannot form a circular dependency between scenes.</BFormInvalidFeedback
+            >
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -171,13 +175,15 @@
       @ok.prevent="onSubmitFirstScene"
     >
       <BForm @submit.stop.prevent="onSubmitFirstScene">
-        <BFormGroup :label="firstSceneModalLabel" label-for="first-scene-input" label-cols="4">
-          <BFormSelect
-            id="first-scene-input"
-            v-model="firstSceneFormState.scene_id"
-            :options="firstSceneOptions[firstSceneFormState.act_id ?? -1]"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedFirstScene">
+          <BFormGroup :label="firstSceneModalLabel" label-for="first-scene-input" label-cols="4">
+            <BFormSelect
+              id="first-scene-input"
+              v-model="firstSceneFormState.scene_id"
+              :options="firstSceneOptions[firstSceneFormState.act_id ?? -1]"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
@@ -205,17 +211,24 @@ const { confirm } = useConfirm();
 
 const loading = ref(true);
 const { perPage, currentPage } = usePagination(15, 'config_scenes');
-const { saving: submittingNewScene, save: saveNewScene, dismiss: dismissNewScene } = useModalSave();
+const {
+  saving: submittingNewScene,
+  locked: lockedNewScene,
+  save: saveNewScene,
+  dismiss: dismissNewScene,
+} = useModalSave('new scene');
 const {
   saving: submittingEditScene,
+  locked: lockedEditScene,
   save: saveEditScene,
   dismiss: dismissEditScene,
-} = useModalSave();
+} = useModalSave('edit scene');
 const {
   saving: submittingFirstScene,
+  locked: lockedFirstScene,
   save: saveFirstScene,
   dismiss: dismissFirstScene,
-} = useModalSave();
+} = useModalSave('first scene');
 const deletingScene = ref(false);
 const editSceneOriginalId = ref<number | null>(null);
 

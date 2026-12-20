@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { toast } from '@/js/toast';
 import { isPreventedOk, useModalSave } from './useModalSave';
 import type { BvTriggerableEvent } from 'bootstrap-vue-next';
 
@@ -8,6 +9,8 @@ function pendingWrite() {
   const write = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
   return { write, finish: () => finish() };
 }
+
+vi.mock('@/js/toast', () => ({ toast: { error: vi.fn() } }));
 
 describe('isPreventedOk', () => {
   it('is true only for the hide that comes with an OK press', () => {
@@ -22,7 +25,7 @@ describe('isPreventedOk', () => {
 
 describe('useModalSave', () => {
   it('runs onSaved once the write returns', async () => {
-    const { saving, save } = useModalSave();
+    const { saving, save } = useModalSave('thing');
     const { write, finish } = pendingWrite();
     const onSaved = vi.fn();
 
@@ -37,7 +40,7 @@ describe('useModalSave', () => {
   });
 
   it('ignores the reply, and refuses a second save, after the modal was dismissed', async () => {
-    const { saving, save, dismiss } = useModalSave();
+    const { saving, save, dismiss } = useModalSave('thing');
     const first = pendingWrite();
     const second = pendingWrite();
     const onSaved = vi.fn();
@@ -55,12 +58,40 @@ describe('useModalSave', () => {
   });
 
   it('allows another save after a failed one', async () => {
-    const { saving, save } = useModalSave();
+    const { saving, save } = useModalSave('thing');
     const onSaved = vi.fn();
 
     await save(() => Promise.reject(new Error('offline')), onSaved);
 
     expect(onSaved).not.toHaveBeenCalled();
     expect(saving.value).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith('Unable to save thing');
+
+    await save(() => Promise.resolve(), onSaved);
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('saves and closes as normal on an opening after a dismissal', async () => {
+    const { save, dismiss } = useModalSave('thing');
+    const onSaved = vi.fn();
+
+    dismiss();
+    await save(() => Promise.resolve(), onSaved);
+
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('locks only the opening that is being saved', async () => {
+    const { locked, save, dismiss } = useModalSave('thing');
+    const { write, finish } = pendingWrite();
+
+    const running = save(write, vi.fn());
+    expect(locked.value).toBe(true);
+    dismiss();
+    expect(locked.value).toBe(false);
+
+    finish();
+    await running;
+    expect(locked.value).toBe(false);
   });
 });

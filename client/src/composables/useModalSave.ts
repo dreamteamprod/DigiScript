@@ -1,6 +1,7 @@
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import log from 'loglevel';
 import type { BvTriggerableEvent } from 'bootstrap-vue-next';
+import { toast } from '@/js/toast';
 
 /**
  * BModal emits `hide` for an OK press even when `@ok.prevent` keeps it open, so a `@hide` reset
@@ -15,31 +16,39 @@ export function isPreventedOk(event?: BvTriggerableEvent): boolean {
  * State for saving from a modal that the user can dismiss, and reopen, before the save returns.
  *
  * `saving` stays true until the request settles, so a reopened modal can't send a second save.
+ * `locked` is true only for the opening being saved: bind the fields' `disabled` to it, as edits
+ * made there after the data was sent would be lost.
  * `onSaved` (close and reset) only runs if the modal wasn't dismissed in the meantime, so a late
- * reply never closes or wipes a newer opening.
+ * reply never closes or wipes a newer opening. `write` must reject to keep the modal open: one
+ * that only toasts on failure counts as saved.
+ *
+ * @param label what is being saved, for the log and the error toast.
  */
-export function useModalSave() {
+export function useModalSave(label: string) {
   const saving = ref(false);
-  let opening = 0;
+  const opening = ref(0);
+  const savingFrom = ref(0);
+  const locked = computed(() => saving.value && savingFrom.value === opening.value);
 
   /** Call whenever the modal's form is reset for closing or reopening. */
   function dismiss(): void {
-    opening += 1;
+    opening.value += 1;
   }
 
   async function save(write: () => Promise<unknown>, onSaved: () => void): Promise<void> {
     if (saving.value) return;
     saving.value = true;
-    const savingFrom = opening;
+    savingFrom.value = opening.value;
     try {
       await write();
-      if (opening === savingFrom) onSaved();
+      if (opening.value === savingFrom.value) onSaved();
     } catch (error) {
-      log.error('Error saving from modal:', error);
+      log.error(`Error saving ${label}:`, error);
+      toast.error(`Unable to save ${label}`);
     } finally {
       saving.value = false;
     }
   }
 
-  return { saving, save, dismiss };
+  return { saving, locked, save, dismiss };
 }

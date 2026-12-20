@@ -63,28 +63,30 @@
       @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
-          <BFormInput
-            id="new-name-input"
-            v-model="newFormState.name"
-            :state="newFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Interval After" label-for="new-interval-input" label-cols="4">
-          <BFormCheckbox
-            id="new-interval-input"
-            v-model="newFormState.interval_after"
-            :unchecked-value="false"
-          />
-        </BFormGroup>
-        <BFormGroup label="Previous Act" label-for="new-previous-act-input" label-cols="4">
-          <BFormSelect
-            id="new-previous-act-input"
-            v-model="newFormState.previous_act_id"
-            :options="previousActOptions"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewAct">
+          <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
+            <BFormInput
+              id="new-name-input"
+              v-model="newFormState.name"
+              :state="newFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Interval After" label-for="new-interval-input" label-cols="4">
+            <BFormCheckbox
+              id="new-interval-input"
+              v-model="newFormState.interval_after"
+              :unchecked-value="false"
+            />
+          </BFormGroup>
+          <BFormGroup label="Previous Act" label-for="new-previous-act-input" label-cols="4">
+            <BFormSelect
+              id="new-previous-act-input"
+              v-model="newFormState.previous_act_id"
+              :options="previousActOptions"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -97,32 +99,34 @@
       @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
-          <BFormInput
-            id="edit-name-input"
-            v-model="editFormState.name"
-            :state="editFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Interval After" label-for="edit-interval-input" label-cols="4">
-          <BFormCheckbox
-            id="edit-interval-input"
-            v-model="editFormState.interval_after"
-            :unchecked-value="false"
-          />
-        </BFormGroup>
-        <BFormGroup label="Previous Act" label-for="edit-previous-act-input" label-cols="4">
-          <BFormSelect
-            id="edit-previous-act-input"
-            v-model="editFormState.previous_act_id"
-            :options="editFormActOptions"
-            :state="editFieldState('previous_act_id')"
-          />
-          <BFormInvalidFeedback
-            >This cannot form a circular dependency between acts.</BFormInvalidFeedback
-          >
-        </BFormGroup>
+        <fieldset :disabled="lockedEditAct">
+          <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
+            <BFormInput
+              id="edit-name-input"
+              v-model="editFormState.name"
+              :state="editFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Interval After" label-for="edit-interval-input" label-cols="4">
+            <BFormCheckbox
+              id="edit-interval-input"
+              v-model="editFormState.interval_after"
+              :unchecked-value="false"
+            />
+          </BFormGroup>
+          <BFormGroup label="Previous Act" label-for="edit-previous-act-input" label-cols="4">
+            <BFormSelect
+              id="edit-previous-act-input"
+              v-model="editFormState.previous_act_id"
+              :options="editFormActOptions"
+              :state="editFieldState('previous_act_id')"
+            />
+            <BFormInvalidFeedback
+              >This cannot form a circular dependency between acts.</BFormInvalidFeedback
+            >
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </div>
@@ -150,8 +154,18 @@ const { confirm } = useConfirm();
 
 const loading = ref(true);
 const { perPage, currentPage } = usePagination(15, 'config_acts');
-const { saving: submittingNewAct, save: saveNewAct, dismiss: dismissNewAct } = useModalSave();
-const { saving: submittingEditAct, save: saveEditAct, dismiss: dismissEditAct } = useModalSave();
+const {
+  saving: submittingNewAct,
+  locked: lockedNewAct,
+  save: saveNewAct,
+  dismiss: dismissNewAct,
+} = useModalSave('new act');
+const {
+  saving: submittingEditAct,
+  locked: lockedEditAct,
+  save: saveEditAct,
+  dismiss: dismissEditAct,
+} = useModalSave('edit act');
 const deletingAct = ref(false);
 
 const newActModal = ref<InstanceType<typeof BModal>>();

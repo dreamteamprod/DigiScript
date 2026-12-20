@@ -65,26 +65,29 @@
       @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
-          <BFormInput
-            id="new-name-input"
-            v-model="newFormState.name"
-            :state="newFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
-          <BFormInput id="new-description-input" v-model="newFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Characters" label-for="new-characters-input" label-cols="4">
-          <VueMultiselect
-            v-model="newCharacterObjects"
-            :multiple="true"
-            :options="showStore.characterList"
-            track-by="id"
-            label="name"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewGroup">
+          <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
+            <BFormInput
+              id="new-name-input"
+              v-model="newFormState.name"
+              :state="newFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
+            <BFormInput id="new-description-input" v-model="newFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Characters" label-for="new-characters-input" label-cols="4">
+            <VueMultiselect
+              v-model="newCharacterObjects"
+              :disabled="lockedNewGroup"
+              :multiple="true"
+              :options="showStore.characterList"
+              track-by="id"
+              label="name"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -97,26 +100,29 @@
       @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
-          <BFormInput
-            id="edit-name-input"
-            v-model="editFormState.name"
-            :state="editFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
-          <BFormInput id="edit-description-input" v-model="editFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Characters" label-for="edit-characters-input" label-cols="4">
-          <VueMultiselect
-            v-model="editCharacterObjects"
-            :multiple="true"
-            :options="showStore.characterList"
-            track-by="id"
-            label="name"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditGroup">
+          <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
+            <BFormInput
+              id="edit-name-input"
+              v-model="editFormState.name"
+              :state="editFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
+            <BFormInput id="edit-description-input" v-model="editFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Characters" label-for="edit-characters-input" label-cols="4">
+            <VueMultiselect
+              v-model="editCharacterObjects"
+              :disabled="lockedEditGroup"
+              :multiple="true"
+              :options="showStore.characterList"
+              track-by="id"
+              label="name"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </span>
@@ -146,12 +152,18 @@ const { confirm } = useConfirm();
 
 const loading = ref(true);
 const { perPage, currentPage } = usePagination(15, 'config_character_groups');
-const { saving: submittingNewGroup, save: saveNewGroup, dismiss: dismissNewGroup } = useModalSave();
+const {
+  saving: submittingNewGroup,
+  locked: lockedNewGroup,
+  save: saveNewGroup,
+  dismiss: dismissNewGroup,
+} = useModalSave('new group');
 const {
   saving: submittingEditGroup,
+  locked: lockedEditGroup,
   save: saveEditGroup,
   dismiss: dismissEditGroup,
-} = useModalSave();
+} = useModalSave('edit group');
 const deletingGroup = ref(false);
 
 const newGroupModal = ref<InstanceType<typeof BModal>>();
