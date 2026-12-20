@@ -47,8 +47,10 @@ export function useModalSave(label: string) {
       if (opening.value === savingFrom.value) onSaved();
     } catch (error) {
       log.error(`Error saving ${label}:`, error);
-      // `write` also refetches the list, so the save itself may well have succeeded.
-      toast.error("Couldn't confirm the save. Check the list before trying again.");
+      // `write` also refetches afterwards, so the save itself may well have succeeded.
+      toast.error(
+        "Couldn't confirm the save. Check whether your changes were applied before trying again."
+      );
     } finally {
       saving.value = false;
     }

@@ -25,7 +25,6 @@ describe('isPreventedOk', () => {
 
 describe('useModalSave', () => {
   it('runs onSaved once the write returns', async () => {
-    vi.mocked(toast.error).mockClear();
     const { saving, locked, save } = useModalSave('thing');
     expect(locked.value).toBe(false);
     const { write, finish } = pendingWrite();
@@ -71,7 +70,7 @@ describe('useModalSave', () => {
     expect(saving.value).toBe(false);
     expect(locked.value).toBe(false);
     expect(toast.error).toHaveBeenCalledWith(
-      "Couldn't confirm the save. Check the list before trying again."
+      "Couldn't confirm the save. Check whether your changes were applied before trying again."
     );
 
     await save(() => Promise.resolve(), onSaved);
@@ -95,11 +94,19 @@ describe('useModalSave', () => {
     const button = modal.appendChild(document.createElement('button'));
     document.body.appendChild(modal);
     button.focus();
+    const { write, finish } = pendingWrite();
 
-    await useModalSave('thing').save(() => Promise.resolve(), vi.fn());
+    try {
+      const running = useModalSave('thing').save(write, vi.fn());
+      // What the template does while saving. It drops focus to <body> unless it moved already.
+      button.disabled = true;
+      expect(document.activeElement).toBe(modal);
 
-    expect(document.activeElement).toBe(modal);
-    modal.remove();
+      finish();
+      await running;
+    } finally {
+      modal.remove();
+    }
   });
 
   it('locks only the opening that is being saved', async () => {
