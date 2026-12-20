@@ -119,8 +119,11 @@ export async function cancelModal(page: Page): Promise<void> {
   await page.click('.modal.show .modal-footer button:has-text("Cancel")');
 }
 
-/** Wait for the currently-open Bootstrap modal to fully close. */
-export async function waitForModalClosed(page: Page, timeout = 5_000): Promise<void> {
+/**
+ * Wait for the currently-open Bootstrap modal to fully close. Modals that save on OK stay open
+ * until the server replies, so this allows for a slow save.
+ */
+export async function waitForModalClosed(page: Page, timeout = 10_000): Promise<void> {
   await page.waitForSelector('.modal.show', { state: 'detached', timeout });
 }
 
