@@ -81,9 +81,9 @@ describe('StageDirectionStyles (user settings)', () => {
       },
     },
     {
-      name: 'an empty background colour',
-      style: { ...sparseStyle, background_colour: '' },
-      expected: unsetFieldDefaults,
+      name: 'italic and an empty background colour',
+      style: { ...sparseStyle, italic: true, background_colour: '' },
+      expected: { ...unsetFieldDefaults, italic: true },
     },
   ])('copies a style with $name into a new override', async ({ style, expected }) => {
     vi.stubGlobal(
