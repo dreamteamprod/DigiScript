@@ -520,6 +520,69 @@ test('deletes the stage direction style', async () => {
   await expect(page.locator('td:has-text("Action")')).not.toBeVisible({ timeout: 5_000 });
 });
 
+// The test show is the only one, so the other show's styles are supplied for the GET.
+// The POST that follows goes to the real server, which is what checks the field names.
+const OTHER_SHOW_STYLES = {
+  style_groups: [
+    {
+      id: 101,
+      name: 'Hamlet',
+      styles: [
+        {
+          id: 1001,
+          script_id: 101,
+          description: 'Whisper',
+          bold: true,
+          italic: false,
+          underline: true,
+          text_format: 'upper',
+          text_colour: '#112233',
+          enable_background_colour: true,
+          background_colour: '#445566',
+        },
+      ],
+    },
+  ],
+};
+
+const stylesTab = () => page.getByRole('tabpanel', { name: 'Stage Direction Styles' });
+
+test('imports a stage direction style from another show', async () => {
+  const importUrl = '**/api/v1/show/script/stage_direction_styles/import';
+  await page.route(importUrl, (route) => route.fulfill({ json: OTHER_SHOW_STYLES }));
+  try {
+    await waitForToastsToClear(page);
+    await page.click('button:has-text("Import Style")');
+    await waitForModal(page, 'Import Stage Direction Style');
+    const dialog = page.locator('.modal.show');
+    const row = dialog.locator('tr', { has: page.locator('td:has-text("Whisper")') });
+    await expect(row).toBeVisible();
+
+    const added = page.waitForResponse(
+      (r) =>
+        r.url().endsWith('/api/v1/show/script/stage_direction_styles') &&
+        r.request().method() === 'POST'
+    );
+    await row.getByRole('button', { name: 'Import' }).click();
+    expect((await added).status()).toBe(200);
+    await expect(page.locator('.v-toast__item', { hasText: 'Imported "Whisper"' })).toBeVisible();
+    await confirmModal(page);
+    await waitForModalClosed(page);
+  } finally {
+    // The route must not outlive this step, even if an assertion above failed.
+    await page.unroute(importUrl);
+  }
+  // Scope to the tab: the closed import modal keeps its own "Whisper" row in the DOM.
+  await expect(stylesTab().locator('td:has-text("Whisper")')).toBeVisible();
+});
+
+test('deletes the imported stage direction style', async () => {
+  const row = stylesTab().locator('tr', { has: page.locator('td:has-text("Whisper")') });
+  await row.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(stylesTab().locator('td:has-text("Whisper")')).toHaveCount(0, { timeout: 5_000 });
+});
+
 // ── Script Cues — add/edit/delete in place ────────────────────────────────
 // Cues are placed with a card that opens under the line, not a modal.
 
