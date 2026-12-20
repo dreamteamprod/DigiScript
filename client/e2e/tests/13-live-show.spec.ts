@@ -27,6 +27,7 @@ import {
   createUser,
   deleteUserByUsername,
   waitForModal,
+  waitForModalFocus,
   confirmModal,
   waitForModalClosed,
   confirmDialog,
@@ -196,8 +197,9 @@ test('follower survives leader page navigation via Jump To Page reload', async (
   await leaderPage.locator('text=Live Config').click();
   const jumpBtn = leaderPage.locator('a:has-text("Jump To Page"), button:has-text("Jump To Page")');
   await jumpBtn.click();
-  await leaderPage.waitForSelector('.modal.show', { timeout: 5_000 });
+  await waitForModalFocus(leaderPage, 'Go to Page');
   await leaderPage.fill('#page-input', '1');
+  await expect(leaderPage.locator('.modal.show #page-input')).toBeFocused();
   await docShot(leaderPage, 'live_show/live_jump_to_page_modal', {
     mask: [elapsedTime(leaderPage)],
   });
