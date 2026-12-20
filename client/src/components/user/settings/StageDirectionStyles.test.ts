@@ -23,8 +23,8 @@ const BFormSelectStub = defineComponent({
   template: '<select />',
 });
 
-// The style endpoint only requires a text format and colour, so a style created
-// through the API can hold null in every other column.
+// The style endpoint accepts null in these columns, so a style created through
+// the API can hold them.
 const sparseStyle: StageDirectionStyle = {
   id: 7,
   script_id: 1,
@@ -41,20 +41,58 @@ const sparseStyle: StageDirectionStyle = {
 describe('StageDirectionStyles (user settings)', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ styles: [sparseStyle], overrides: [] }),
-      })
-    );
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it('adds an override with no nulls for a style with unset fields', async () => {
+  const unsetFieldDefaults = {
+    bold: false,
+    italic: false,
+    underline: false,
+    textFormat: 'default',
+    textColour: '#ff0000',
+    enableBackgroundColour: false,
+    backgroundColour: '#000000',
+  };
+
+  it.each([
+    { name: 'unset fields', style: sparseStyle, expected: unsetFieldDefaults },
+    {
+      name: 'every field set',
+      style: {
+        ...sparseStyle,
+        bold: true,
+        italic: true,
+        underline: true,
+        text_format: 'upper',
+        enable_background_colour: true,
+        background_colour: '#123456',
+      },
+      expected: {
+        bold: true,
+        italic: true,
+        underline: true,
+        textFormat: 'upper',
+        textColour: '#ff0000',
+        enableBackgroundColour: true,
+        backgroundColour: '#123456',
+      },
+    },
+    {
+      name: 'an empty background colour',
+      style: { ...sparseStyle, background_colour: '' },
+      expected: unsetFieldDefaults,
+    },
+  ])('copies a style with $name into a new override', async ({ style, expected }) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ styles: [style], overrides: [] }),
+      })
+    );
     useSystemStore().currentShow = { id: 1 } as Show;
     const addOverride = vi
       .spyOn(useUserStore(), 'addStageDirectionStyleOverride')
@@ -66,20 +104,11 @@ describe('StageDirectionStyles (user settings)', () => {
 
     const modals = wrapper.findAllComponents(BModalStub);
     const [selectModal, newModal] = modals.filter((m) => m.props('title') === 'Add New Override');
-    selectModal.findComponent(BFormSelectStub).vm.$emit('update:modelValue', sparseStyle.id);
+    selectModal.findComponent(BFormSelectStub).vm.$emit('update:modelValue', style.id);
     selectModal.vm.$emit('ok');
     newModal.vm.$emit('ok', { preventDefault() {} });
     await flushPromises();
 
-    expect(addOverride).toHaveBeenCalledWith({
-      styleId: sparseStyle.id,
-      bold: false,
-      italic: false,
-      underline: false,
-      textFormat: 'default',
-      textColour: '#ff0000',
-      enableBackgroundColour: false,
-      backgroundColour: '#000000',
-    });
+    expect(addOverride).toHaveBeenCalledWith({ styleId: style.id, ...expected });
   });
 });
