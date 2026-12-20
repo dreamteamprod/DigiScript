@@ -93,7 +93,7 @@ const {
   locked: lockedEditShow,
   save: saveEditShow,
   dismiss: dismissEditShow,
-} = useModalSave('edit show');
+} = useModalSave('show changes');
 const editShowModal = ref<InstanceType<typeof BModal>>();
 
 interface EditShowForm {

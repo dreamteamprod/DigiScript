@@ -165,7 +165,7 @@ const {
   locked: lockedEditAct,
   save: saveEditAct,
   dismiss: dismissEditAct,
-} = useModalSave('edit act');
+} = useModalSave('act changes');
 const deletingAct = ref(false);
 
 const newActModal = ref<InstanceType<typeof BModal>>();

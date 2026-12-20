@@ -22,7 +22,7 @@ export function isPreventedOk(event?: BvTriggerableEvent): boolean {
  * reply never closes or wipes a newer opening. `write` must reject to keep the modal open: one
  * that only toasts on failure counts as saved.
  *
- * @param label what is being saved, for the log and the error toast.
+ * @param label what is being saved, for the log.
  */
 export function useModalSave(label: string) {
   const saving = ref(false);
@@ -37,6 +37,9 @@ export function useModalSave(label: string) {
 
   async function save(write: () => Promise<unknown>, onSaved: () => void): Promise<void> {
     if (saving.value) return;
+    // Saving disables whatever has focus (OK, or a field), which drops focus to <body>, where
+    // the modal can't hear Esc.
+    (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.modal')?.focus();
     saving.value = true;
     savingFrom.value = opening.value;
     try {
@@ -44,7 +47,8 @@ export function useModalSave(label: string) {
       if (opening.value === savingFrom.value) onSaved();
     } catch (error) {
       log.error(`Error saving ${label}:`, error);
-      toast.error(`Unable to save ${label}`);
+      // `write` also refetches the list, so the save itself may well have succeeded.
+      toast.error("Couldn't confirm the save. Check the list before trying again.");
     } finally {
       saving.value = false;
     }

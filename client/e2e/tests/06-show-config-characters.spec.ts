@@ -118,7 +118,8 @@ test('creates enough characters for pagination controls to appear', async () => 
   // While the save is running the form keeps what was typed, and can't be changed.
   await expect(nameInput).toHaveValue('Alice');
   await expect(nameInput).toBeDisabled();
-  await cancelModal(page);
+  // Esc still dismisses, though saving disabled the button that had focus.
+  await page.keyboard.press('Escape');
   await waitForModalClosed(page);
   await newButton.click();
   await waitForModal(page, 'New Character');

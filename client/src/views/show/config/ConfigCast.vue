@@ -143,13 +143,13 @@ const {
   locked: lockedNewCast,
   save: saveNewCast,
   dismiss: dismissNewCast,
-} = useModalSave('new cast');
+} = useModalSave('new cast member');
 const {
   saving: submittingEditCast,
   locked: lockedEditCast,
   save: saveEditCast,
   dismiss: dismissEditCast,
-} = useModalSave('edit cast');
+} = useModalSave('cast member changes');
 const deletingCast = ref(false);
 
 const newCastModal = ref<InstanceType<typeof BModal>>();

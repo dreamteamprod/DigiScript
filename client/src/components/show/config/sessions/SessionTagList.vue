@@ -216,13 +216,13 @@ const {
   locked: lockedNewTag,
   save: saveNewTag,
   dismiss: dismissNewTag,
-} = useModalSave('new tag');
+} = useModalSave('new session tag');
 const {
   saving: isSubmittingEditTag,
   locked: lockedEditTag,
   save: saveEditTag,
   dismiss: dismissEditTag,
-} = useModalSave('edit tag');
+} = useModalSave('session tag changes');
 const isSubmittingDeleteTag = ref(false);
 
 const newTagModal = ref<InstanceType<typeof BModal>>();

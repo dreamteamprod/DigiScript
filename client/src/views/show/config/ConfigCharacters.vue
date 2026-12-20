@@ -204,7 +204,7 @@ const {
   locked: lockedEditCharacter,
   save: saveEditCharacter,
   dismiss: dismissEditCharacter,
-} = useModalSave('edit character');
+} = useModalSave('character changes');
 const deletingCharacter = ref(false);
 
 const newCharacterModal = ref<InstanceType<typeof BModal>>();

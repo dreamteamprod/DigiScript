@@ -222,13 +222,13 @@ const {
   locked: lockedEditScene,
   save: saveEditScene,
   dismiss: dismissEditScene,
-} = useModalSave('edit scene');
+} = useModalSave('scene changes');
 const {
   saving: submittingFirstScene,
   locked: lockedFirstScene,
   save: saveFirstScene,
   dismiss: dismissFirstScene,
-} = useModalSave('first scene');
+} = useModalSave('first scene setting');
 const deletingScene = ref(false);
 const editSceneOriginalId = ref<number | null>(null);
 

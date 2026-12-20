@@ -157,13 +157,13 @@ const {
   locked: lockedNewGroup,
   save: saveNewGroup,
   dismiss: dismissNewGroup,
-} = useModalSave('new group');
+} = useModalSave('new character group');
 const {
   saving: submittingEditGroup,
   locked: lockedEditGroup,
   save: saveEditGroup,
   dismiss: dismissEditGroup,
-} = useModalSave('edit group');
+} = useModalSave('character group changes');
 const deletingGroup = ref(false);
 
 const newGroupModal = ref<InstanceType<typeof BModal>>();

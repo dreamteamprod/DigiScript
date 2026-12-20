@@ -25,7 +25,9 @@ describe('isPreventedOk', () => {
 
 describe('useModalSave', () => {
   it('runs onSaved once the write returns', async () => {
-    const { saving, save } = useModalSave('thing');
+    vi.mocked(toast.error).mockClear();
+    const { saving, locked, save } = useModalSave('thing');
+    expect(locked.value).toBe(false);
     const { write, finish } = pendingWrite();
     const onSaved = vi.fn();
 
@@ -37,6 +39,8 @@ describe('useModalSave', () => {
     await running;
     expect(onSaved).toHaveBeenCalledOnce();
     expect(saving.value).toBe(false);
+    expect(locked.value).toBe(false);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('ignores the reply, and refuses a second save, after the modal was dismissed', async () => {
@@ -58,14 +62,17 @@ describe('useModalSave', () => {
   });
 
   it('allows another save after a failed one', async () => {
-    const { saving, save } = useModalSave('thing');
+    const { saving, locked, save } = useModalSave('thing');
     const onSaved = vi.fn();
 
     await save(() => Promise.reject(new Error('offline')), onSaved);
 
     expect(onSaved).not.toHaveBeenCalled();
     expect(saving.value).toBe(false);
-    expect(toast.error).toHaveBeenCalledWith('Unable to save thing');
+    expect(locked.value).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't confirm the save. Check the list before trying again."
+    );
 
     await save(() => Promise.resolve(), onSaved);
     expect(onSaved).toHaveBeenCalledOnce();
@@ -79,6 +86,20 @@ describe('useModalSave', () => {
     await save(() => Promise.resolve(), onSaved);
 
     expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it('moves focus to the modal, so Esc still reaches it once the button is disabled', async () => {
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.tabIndex = -1;
+    const button = modal.appendChild(document.createElement('button'));
+    document.body.appendChild(modal);
+    button.focus();
+
+    await useModalSave('thing').save(() => Promise.resolve(), vi.fn());
+
+    expect(document.activeElement).toBe(modal);
+    modal.remove();
   });
 
   it('locks only the opening that is being saved', async () => {
