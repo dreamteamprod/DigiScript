@@ -92,10 +92,20 @@ describe('user store: failed override saves', () => {
   });
 
   it.each(saves)('%s copes with an empty response body', async (_name, save, fallback) => {
-    // The override endpoints send no body with a 403
+    // Some errors have no JSON body, such as the ownership 403 on override PATCH and DELETE
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
 
     await expect(save(useUserStore())).resolves.toBe(false);
     expect(toast.error).toHaveBeenCalledWith(fallback);
+  });
+
+  it.each<[string, (store: Store) => Promise<void>]>([
+    ['deleteStageDirectionStyleOverride', (store) => store.deleteStageDirectionStyleOverride(1)],
+    ['deleteCueColourOverride', (store) => store.deleteCueColourOverride(1)],
+  ])('%s shows the server message', async (_name, remove) => {
+    fetchMock.mockResolvedValueOnce(response(404, { message: 'Override not found' }));
+
+    await remove(useUserStore());
+    expect(toast.error).toHaveBeenCalledWith('Override not found');
   });
 });

@@ -46,6 +46,7 @@ async function submitRejectedSave(url: string, method: string): Promise<void> {
     await page.unroute(pattern);
   }
   await waitForToastsToClear(page);
+  await expect(page.locator('.modal.show')).toBeVisible();
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -291,10 +292,14 @@ test('submitting the configuration creates the override', async () => {
 test('a rejected edit of the override keeps the modal and the entered values', async () => {
   await page.locator('#stage-directions-table tbody button:has-text("Edit")').click();
   await waitForModal(page, 'Edit Override');
-  await page.locator('#edit-text-colour-input').fill('#654321');
+  const colourInput = page.locator('#edit-text-colour-input');
+  const savedColour = await colourInput.inputValue();
+  await colourInput.fill('#654321');
   await submitRejectedSave('/api/v1/user/settings/stage_direction_overrides', 'PATCH');
-  await expect(page.locator('#edit-text-colour-input')).toHaveValue('#654321');
-  await page.click('.modal.show .modal-footer button:has-text("Cancel")');
+  await expect(colourInput).toHaveValue('#654321');
+  // Then save for real, so that a successful edit is covered too
+  await colourInput.fill(savedColour);
+  await confirmModal(page);
   await waitForModalClosed(page);
 });
 
