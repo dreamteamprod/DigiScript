@@ -66,9 +66,10 @@ docker run --rm --shm-size=1g \
     }
     trap fix_owner EXIT
     pnpm install --frozen-lockfile --store-dir /root/.local/share/pnpm/store
-    if [[ "$DOCS_CHECK" == "1" ]]; then pnpm run docs:shots:check; fi
     pnpm run build
     pnpm run test:e2e:docs
+    # After the suite, not before: a newly referenced image does not exist until it has run.
+    if [[ "$DOCS_CHECK" == "1" ]]; then pnpm run docs:shots:check; fi
   '
 
 if [[ "${DOCS_CHECK:-}" == "1" ]]; then
