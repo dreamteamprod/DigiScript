@@ -32,6 +32,66 @@ def _is_row_id(value) -> bool:
     return type(value) is int and 0 < value < 2**63
 
 
+def _cue_type_error(changed):
+    """
+    Check the changed values of a cue colour override.
+
+    :param changed: Field values which differ from the stored ones
+    :returns: An error message, or None if the changes are acceptable.
+    """
+    if "colour" in changed and not changed["colour"]:
+        return ERROR_COLOUR_MISSING
+    return None
+
+
+def _stage_direction_style_error(changed, current):
+    """
+    Check the changed values of a stage direction style override.
+
+    :param changed: Field values which differ from the stored ones
+    :param current: Field values currently stored
+    :returns: An error message, or None if the changes are acceptable.
+    """
+    if "text_format" in changed and changed["text_format"] not in VALID_TEXT_FORMATS:
+        return ERROR_TEXT_FORMAT_INVALID
+    if "text_colour" in changed and not changed["text_colour"]:
+        return ERROR_TEXT_COLOUR_MISSING
+    if changed.keys() & {"enable_background_colour", "background_colour"}:
+        merged = current | changed
+        if merged.get("enable_background_colour") and not merged.get(
+            "background_colour"
+        ):
+            return ERROR_BACKGROUND_COLOUR_MISSING
+    return None
+
+
+def _patch_value_error(settings_type, changes, current):
+    """
+    Apply the value checks made on creation to an update of a stored override.
+
+    Only values which differ from the stored ones are checked, except that the
+    two background fields are checked together if either differs. The client
+    sends every field back on each edit, so these checks must not reject a value
+    which is already stored.
+
+    :param settings_type: Settings type of the stored override
+    :param changes: Field values sent in the request
+    :param current: Field values currently stored
+    :returns: An error message, or None if the changes are acceptable.
+    """
+    changed = {
+        field: value
+        for field, value in changes.items()
+        if field not in current or current[field] != value
+    }
+
+    if settings_type == CueType.__tablename__:
+        return _cue_type_error(changed)
+    if settings_type == StageDirectionStyle.__tablename__:
+        return _stage_direction_style_error(changed, current)
+    return None
+
+
 async def handle_override_patch(
     controller, ws_action, success_message, not_found_message
 ):
@@ -65,15 +125,21 @@ async def handle_override_patch(
 
             merge_settings = data.copy()
             del merge_settings["id"]
-            try:
-                entry.update_settings(merge_settings)
-            except OverrideValidationError as error:
+            error_message = _patch_value_error(
+                entry.settings_type, merge_settings, entry.settings_dict
+            )
+            if not error_message:
+                try:
+                    entry.update_settings(merge_settings)
+                except OverrideValidationError as error:
+                    error_message = str(error)
+            if error_message:
                 get_logger().warning(
                     f"Rejected update to user override {settings_id} for user "
-                    f"{controller.current_user['id']}: {str(error)[:500]!r}"
+                    f"{controller.current_user['id']}: {error_message[:500]!r}"
                 )
                 controller.set_status(400)
-                await controller.finish({"message": str(error)})
+                await controller.finish({"message": error_message})
                 return
             session.commit()
 
