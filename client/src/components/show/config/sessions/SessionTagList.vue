@@ -50,7 +50,6 @@
       id="new-session-tag"
       ref="newTagModal"
       title="Add Session Tag"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || isSubmittingNewTag"
       @show="resetNewTagForm"
       @hide="resetNewTagForm"
@@ -91,7 +90,6 @@
       id="edit-session-tag"
       ref="editTagModal"
       title="Edit Session Tag"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || isSubmittingEditTag"
       @hide="resetEditTagForm"
       @ok="onSubmitEditTag"
@@ -190,7 +188,7 @@
 import { ref, computed } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import { contrastColor } from '@/js/utils';
 import log from 'loglevel';
 import { useSystemStore } from '@/stores/system';
@@ -301,7 +299,7 @@ function openEditTagForm(tag: SessionTag): void {
   editTagModal.value?.show();
 }
 
-async function onSubmitNewTag(event: Event): Promise<void> {
+async function onSubmitNewTag(event: BvTriggerableEvent): Promise<void> {
   newV$.value.newFormState.$touch();
   if (newV$.value.newFormState.$invalid || isSubmittingNewTag.value) {
     event.preventDefault();
@@ -320,7 +318,7 @@ async function onSubmitNewTag(event: Event): Promise<void> {
   }
 }
 
-async function onSubmitEditTag(event: Event): Promise<void> {
+async function onSubmitEditTag(event: BvTriggerableEvent): Promise<void> {
   editV$.value.editFormState.$touch();
   if (editV$.value.editFormState.$invalid || isSubmittingEditTag.value) {
     event.preventDefault();

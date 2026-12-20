@@ -74,7 +74,7 @@ function setup(options: { cueTypes?: unknown[]; admin?: boolean; live?: boolean 
   // The page loads a lot on mount; none of that is under test here.
   const quiet = (store: object, names: string[]) =>
     names.forEach((n) =>
-      vi.spyOn(store as never, n as never).mockResolvedValue(undefined as never)
+      vi.spyOn(store as Record<string, () => Promise<unknown>>, n).mockResolvedValue(undefined)
     );
   quiet(userStore, ['getCurrentUser', 'getStageDirectionStyleOverrides', 'getCueColourOverrides']);
   quiet(showStore, [

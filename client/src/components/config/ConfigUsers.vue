@@ -27,7 +27,7 @@
             <BButtonGroup>
               <BButton
                 variant="warning"
-                :disabled="data.item.is_admin"
+                :disabled="!!data.item.is_admin"
                 @click.stop="openRbac(data.item.id)"
               >
                 RBAC
@@ -62,11 +62,11 @@
       </BCol>
     </BRow>
 
-    <BModal ref="newUserModal" title="Add New User" size="md" no-footer>
+    <BModal ref="newUserModal" title="Add New User" no-footer>
       <CreateUser :is-first-admin="false" @created_user="handleUserCreated(newUserModal)" />
     </BModal>
 
-    <BModal ref="newAdminModal" title="Add New Admin" size="md" no-footer>
+    <BModal ref="newAdminModal" title="Add New Admin" no-footer>
       <CreateUser
         :is-first-admin="false"
         :is-admin="true"
@@ -94,11 +94,11 @@
       </BForm>
     </BModal>
 
-    <BModal ref="resetPasswordModal" title="Reset User Password" size="md" no-footer>
+    <BModal ref="resetPasswordModal" title="Reset User Password" no-footer>
       <ResetPassword
         v-if="selectedUser"
         :user-id="selectedUser.id"
-        :username="selectedUser.username"
+        :username="selectedUser.username ?? ''"
         @cancel="resetPasswordModal?.hide()"
         @password-reset="userStore.getUsers()"
         @done="resetPasswordModal?.hide()"
@@ -108,6 +108,7 @@
 </template>
 
 <script setup lang="ts">
+import type { User } from '@/types/api/user';
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { storeToRefs } from 'pinia';
 import { BModal } from 'bootstrap-vue-next';
@@ -128,8 +129,8 @@ const editUserModal = ref<InstanceType<typeof BModal>>();
 const resetPasswordModal = ref<InstanceType<typeof BModal>>();
 
 const selectedUserId = ref<number | null>(null);
-const selectedUser = ref<{ id: number; username: string } | null>(null);
-const editFormState = ref<Record<string, unknown> | null>(null);
+const selectedUser = ref<User | null>(null);
+const editFormState = ref<User | null>(null);
 
 const userFields = [
   'username',
@@ -152,12 +153,12 @@ function openRbac(userId: number): void {
   rbacModal.value?.show();
 }
 
-function openResetPassword(user: { id: number; username: string }): void {
+function openResetPassword(user: User): void {
   selectedUser.value = user;
   resetPasswordModal.value?.show();
 }
 
-function openEditUser(user: Record<string, unknown>): void {
+function openEditUser(user: User): void {
   editFormState.value = { ...user };
   editUserModal.value?.show();
 }
@@ -168,11 +169,11 @@ function clearEditUser(): void {
 
 async function submitEditUser(): Promise<void> {
   if (editFormState.value) {
-    await userStore.editUser(editFormState.value as { id: number });
+    await userStore.editUser({ ...editFormState.value });
   }
 }
 
-async function deleteUser(item: { id: number; username: string }): Promise<void> {
+async function deleteUser(item: User): Promise<void> {
   const confirmed = await confirm(`Are you sure you want to delete ${item.username}?`, {
     title: 'Delete User',
     okVariant: 'danger',

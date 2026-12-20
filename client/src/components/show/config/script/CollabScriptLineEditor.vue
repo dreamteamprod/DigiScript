@@ -136,6 +136,8 @@
 </template>
 
 <script setup lang="ts">
+import type { LineType } from '@/constants/lineTypes';
+import type { PartUid } from '@/js/yjs/yjsSnapshot';
 import { computed, onMounted, ref } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
@@ -186,7 +188,7 @@ const emit = defineEmits<{
    * below and CollabScriptEditor.vue's `retypeLine()`, which is the only thing
    * allowed to actually act on this (it owns `editingLines`, which a type
    * change's delete-and-re-add must also update). */
-  retypeLine: [newType: number];
+  retypeLine: [newType: LineType];
 }>();
 
 const systemStore = useSystemStore();
@@ -253,7 +255,7 @@ function onActSceneChange(actId: number | null, sceneId: number | null): void {
   warnIfGone(writer.setLineActScene(props.page, props.line._uid, actId, sceneId));
 }
 
-function removeLinePart(partUid: string): void {
+function removeLinePart(partUid: PartUid): void {
   warnIfGone(writer.removePart(props.page, props.line._uid, partUid));
 }
 
