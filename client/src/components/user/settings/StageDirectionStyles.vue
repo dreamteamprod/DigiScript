@@ -483,11 +483,11 @@ async function onSubmitDefaultStyle(): Promise<void> {
   if (isSubmittingDefault.value) return;
   isSubmittingDefault.value = true;
   try {
-    await userStore.updateDefaultStageDirectionStyle(
+    const saved = await userStore.updateDefaultStageDirectionStyle(
       defaultFormState.value.backgroundColour,
       defaultFormState.value.enableTextColour ? defaultFormState.value.textColour : null
     );
-    defaultModal.value?.hide();
+    if (saved) defaultModal.value?.hide();
   } catch (e) {
     log.error('Error updating default stage direction style:', e);
   } finally {
@@ -581,7 +581,7 @@ async function onSubmitNewOverride(): Promise<void> {
 
   isSubmittingNew.value = true;
   try {
-    await userStore.addStageDirectionStyleOverride({
+    const saved = await userStore.addStageDirectionStyleOverride({
       styleId,
       bold: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Bold')!.state,
       italic: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Italic')!.state,
@@ -591,8 +591,10 @@ async function onSubmitNewOverride(): Promise<void> {
       enableBackgroundColour: newStyleFormState.value.enableBackgroundColour,
       backgroundColour: newStyleFormState.value.backgroundColour,
     });
-    newModal.value?.hide();
-    resetNewFormState();
+    if (saved) {
+      newModal.value?.hide();
+      resetNewFormState();
+    }
   } catch (e) {
     log.error('Error adding stage direction style override:', e);
   } finally {
@@ -611,7 +613,7 @@ async function onSubmitEditOverride(): Promise<void> {
 
   isSubmittingEdit.value = true;
   try {
-    await userStore.updateStageDirectionStyleOverride({
+    const saved = await userStore.updateStageDirectionStyleOverride({
       id,
       bold: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Bold')!.state,
       italic: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Italic')!.state,
@@ -622,8 +624,10 @@ async function onSubmitEditOverride(): Promise<void> {
       enable_background_colour: editStyleFormState.value.enableBackgroundColour,
       background_colour: editStyleFormState.value.backgroundColour,
     });
-    editModal.value?.hide();
-    resetEditFormState();
+    if (saved) {
+      editModal.value?.hide();
+      resetEditFormState();
+    }
   } catch (e) {
     log.error('Error updating stage direction style override:', e);
   } finally {
