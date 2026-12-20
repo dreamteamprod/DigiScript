@@ -12,8 +12,8 @@ import { LINE_TYPES } from '@/constants/lineTypes';
 import type { DraftScriptLinePart } from '@/js/yjs/draftAdapter';
 import type { Character, CharacterGroup } from '@/types/api/show';
 
-const setPartText = vi.fn();
-const setPartCharacter = vi.fn(() => true);
+const setPartText = vi.fn<(...args: unknown[]) => unknown>();
+const setPartCharacter = vi.fn<(...args: unknown[]) => boolean>(() => true);
 let liveText = new Y.Text('');
 
 vi.mock('@/composables/useDraftWriter', () => ({
@@ -28,6 +28,7 @@ vi.mock('@/js/toast', () => ({
 }));
 
 import { toast } from '@/js/toast';
+import { asLineUid, asPartUid } from '@/js/yjs/testUids';
 
 const stubs = {
   BCol: passthrough('div'),
@@ -40,7 +41,7 @@ const stubs = {
 function part(overrides: Partial<DraftScriptLinePart> = {}): DraftScriptLinePart {
   return {
     _id: 'p1',
-    _uid: 'p1',
+    _uid: asPartUid('p1'),
     id: null,
     line_id: null,
     part_index: 0,
@@ -63,7 +64,7 @@ function mountPart(props: Partial<InstanceType<typeof CollabScriptLinePart>['$pr
   return mount(CollabScriptLinePart, {
     props: {
       page: 1,
-      lineUid: 'line1',
+      lineUid: asLineUid('line1'),
       part: part(),
       focusInput: false,
       characters,
@@ -105,9 +106,8 @@ describe('CollabScriptLinePart', () => {
 
   it('writes a keystroke via setPartText using the minimal diff', () => {
     liveText.insert(0, 'hi');
-    setPartText.mockImplementation(
-      (_page: number, _lineUid: string, _partUid: string, text: string) =>
-        applyTextDiff(liveText, text, LOCAL_EDIT_ORIGIN) ? 'changed' : 'unchanged'
+    setPartText.mockImplementation((...[, , , text]: unknown[]) =>
+      applyTextDiff(liveText, text as string, LOCAL_EDIT_ORIGIN) ? 'changed' : 'unchanged'
     );
     wrapper = mountPart({ part: part({ line_text: 'hi' }) });
 
@@ -185,7 +185,7 @@ describe('CollabScriptLinePart', () => {
       '1': [
         {
           _id: 'a',
-          _uid: 'a',
+          _uid: asLineUid('a'),
           id: null,
           act_id: null,
           scene_id: null,
@@ -194,7 +194,7 @@ describe('CollabScriptLinePart', () => {
           parts: [
             {
               _id: 'ap',
-              _uid: 'ap',
+              _uid: asPartUid('ap'),
               id: null,
               part_index: 0,
               character_id: 2,

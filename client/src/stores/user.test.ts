@@ -43,6 +43,24 @@ describe('user store: addCueColourOverride', () => {
 });
 
 describe('user store: failed override saves', () => {
+  const flags = { bold: false, italic: false, underline: false };
+  const newOverride = {
+    ...flags,
+    styleId: 1,
+    textFormat: 'default',
+    textColour: '#ffffff',
+    enableBackgroundColour: false,
+    backgroundColour: '#000000',
+  };
+  const editedOverride = {
+    ...flags,
+    id: 3,
+    text_format: 'default',
+    text_colour: '#ffffff',
+    enable_background_colour: false,
+    background_colour: '#000000',
+  };
+
   const fetchMock = vi.fn();
 
   beforeEach(() => {
@@ -59,12 +77,12 @@ describe('user store: failed override saves', () => {
   const saves: [string, (store: Store) => Promise<boolean>, string][] = [
     [
       'addStageDirectionStyleOverride',
-      (store) => store.addStageDirectionStyleOverride({}),
+      (store) => store.addStageDirectionStyleOverride(newOverride),
       'Unable to add new stage direction style override',
     ],
     [
       'updateStageDirectionStyleOverride',
-      (store) => store.updateStageDirectionStyleOverride({}),
+      (store) => store.updateStageDirectionStyleOverride(editedOverride),
       'Unable to edit stage direction style override',
     ],
     [

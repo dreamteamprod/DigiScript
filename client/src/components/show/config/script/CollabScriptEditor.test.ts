@@ -20,6 +20,7 @@ import type { SnapshotLine } from '@/js/yjs/yjsSnapshot';
 import type { ScriptLine } from '@/types/api/script';
 import type { DraftScriptLine } from '@/js/yjs/draftAdapter';
 import type { BulkEditPayload, CharacterAssignee } from '@/types/bulkEdit';
+import { asLineUid } from '@/js/yjs/testUids';
 
 const sendObj = vi.fn((_data: object) => true);
 vi.mock('@/composables/useWebSocket', () => ({
@@ -89,7 +90,7 @@ const bootstrapStubs = {
 function snap(uid: string, id: number | null = null): SnapshotLine {
   return {
     _id: id === null ? uid : String(id),
-    _uid: uid,
+    _uid: asLineUid(uid),
     id,
     act_id: 1,
     scene_id: 1,
@@ -2225,7 +2226,7 @@ describe('CollabScriptEditor', () => {
 
     it('Save Cuts sends the toggled line part ids to the server', async () => {
       const scriptStore = useScriptStore();
-      const saveCuts = vi.spyOn(scriptStore, 'saveCuts').mockResolvedValue();
+      const saveCuts = vi.spyOn(scriptStore, 'saveCuts').mockResolvedValue(true);
       const w = await mountEditor();
       await button(w, 'Cuts')!.trigger('click');
       await flushPromises();

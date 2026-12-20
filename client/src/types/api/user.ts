@@ -25,6 +25,23 @@ export interface StageDirectionStyleOverride {
   settings: StageDirectionOverrideSettings;
 }
 
+// Request bodies for the override endpoint: POST takes camelCase and names the style, while
+// PATCH takes the override's own id and the stored (snake_case) setting keys.
+export interface StageDirectionStyleOverrideCreate {
+  styleId: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  textFormat: string;
+  textColour: string;
+  enableBackgroundColour: boolean;
+  backgroundColour: string;
+}
+
+export type StageDirectionStyleOverrideUpdate = Omit<StageDirectionOverrideSettings, 'id'> & {
+  id: number;
+};
+
 export interface CueColourOverride {
   id: number;
   /** `settings.id` is the cue type being overridden; the outer `id` is the override itself. */

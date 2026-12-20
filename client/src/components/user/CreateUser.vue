@@ -91,7 +91,7 @@ const state = ref({
 const isUsernameUnique = helpers.withMessage(
   'Username already taken',
   (val: string) =>
-    val === '' || !users.value.some((u) => u.username.toLowerCase() === val.toLowerCase())
+    val === '' || !users.value.some((u) => u.username?.toLowerCase() === val.toLowerCase())
 );
 
 const passwordRef = computed(() => state.value.password);

@@ -91,7 +91,7 @@
               cols="2"
               class="cue-column line-part text-end"
               :class="{
-                'cut-line-part': cuts.includes(part.id),
+                'cut-line-part': part.id != null && cuts.includes(part.id),
                 'line-part-a': lineIndex % 2 === 0,
                 'line-part-b': lineIndex % 2 === 1,
                 'first-row': isFirstRowContent && index === 0,
@@ -103,7 +103,7 @@
               :cols="cueAddMode ? 9 : 10"
               class="line-part text-start"
               :class="{
-                'cut-line-part': cuts.includes(part.id),
+                'cut-line-part': part.id != null && cuts.includes(part.id),
                 'line-part-a': lineIndex % 2 === 0,
                 'line-part-b': lineIndex % 2 === 1,
               }"
@@ -167,6 +167,8 @@
 </template>
 
 <script setup lang="ts">
+import log from 'loglevel';
+import type { ScriptLineViewerProps, ScriptLineViewerEmits } from './scriptLineViewerTypes';
 import IntervalBanner from './IntervalBanner.vue';
 import { usePreviousAct } from '@/composables/usePreviousAct';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
@@ -176,36 +178,11 @@ import { useCueDisplay } from '@/composables/useCueDisplay';
 import { useScriptStore } from '@/stores/script';
 import { isWholeLineCut } from '@/js/scriptUtils';
 import { LINE_TYPES } from '@/constants/lineTypes';
-import type { ScriptLine, ScriptCut, StageDirectionStyle } from '@/types/api/script';
-import type { StageDirectionStyleOverride } from '@/types/api/user';
-import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
-import type { Cue, CueType } from '@/types/api/cues';
+import type { ScriptLine } from '@/types/api/script';
 
-const props = defineProps<{
-  line: ScriptLine;
-  lineIndex: number;
-  previousLine: ScriptLine | null;
-  previousLineIndex: number | null;
-  acts: Act[];
-  scenes: Scene[];
-  characters: Character[];
-  characterGroups: CharacterGroup[];
-  cueTypes: CueType[];
-  cues: Cue[];
-  cuts: ScriptCut[];
-  stageDirectionStyles: StageDirectionStyle[];
-  stageDirectionStyleOverrides: StageDirectionStyleOverride[];
-  isScriptLeader: boolean;
-  cueAddMode: boolean;
-  spacingBefore?: number;
-}>();
+const props = defineProps<ScriptLineViewerProps>();
 
-const emit = defineEmits<{
-  'last-line-change': [page: number, lineIndex: number];
-  'first-line-change': [page: number, lineIndex: number, previousLineRef: string | null];
-  'start-interval': [actId: number];
-  'add-cue': [lineId: number];
-}>();
+const emit = defineEmits<ScriptLineViewerEmits>();
 
 const scriptStore = useScriptStore();
 const { needsHeadings: computeNeedsHeadings, needsActSceneLabel: computeNeedsActSceneLabel } =
@@ -265,7 +242,8 @@ function characterOrGroupName(part: ScriptLine['line_parts'][number]): string {
 }
 
 function addNewCue(): void {
-  emit('add-cue', props.line.id);
+  if (props.line.id != null) emit('add-cue', props.line.id);
+  else log.error('Unable to add a cue to a line with no id');
 }
 
 function startInterval(): void {

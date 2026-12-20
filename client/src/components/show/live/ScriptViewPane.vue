@@ -96,7 +96,6 @@
     <BModal
       ref="intervalModal"
       title="Start Interval"
-      size="md"
       ok-title="Start"
       :ok-disabled="intervalTimerLength === 0"
       ok-only
@@ -181,17 +180,19 @@
             <BFormGroup label="Cue Type" label-for="cue-type-input">
               <BFormSelect
                 id="cue-type-input"
-                v-model="v$.newCueFormState.cueType.$model"
+                :model-value="newCueFormState.cueType"
                 :options="cueTypeOptions"
                 :state="validateFieldState('cueType')"
+                @update:model-value="v$.newCueFormState.cueType.$model = $event"
               />
               <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
             </BFormGroup>
             <BFormGroup label="Identifier" label-for="ident-input">
               <BFormInput
                 id="ident-input"
-                v-model="v$.newCueFormState.ident.$model"
+                :model-value="newCueFormState.ident"
                 :state="validateFieldState('ident')"
+                @update:model-value="v$.newCueFormState.ident.$model = $event"
               />
               <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
               <BFormText v-if="isDuplicateCue" class="text-warning">
@@ -907,9 +908,9 @@ async function stopShow(): Promise<void> {
 
 onMounted(async () => {
   await Promise.all([
-    userStore.getCurrentUser().then(() => {
+    userStore.getCurrentUser().then(async () => {
       if (userStore.currentUser != null) {
-        return Promise.all([
+        await Promise.all([
           userStore.getStageDirectionStyleOverrides(),
           userStore.getCueColourOverrides(),
         ]);

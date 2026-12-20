@@ -11,10 +11,10 @@ import { LINE_TYPES } from '@/constants/lineTypes';
 import { useSystemStore } from '@/stores/system';
 import type { DraftScriptLine } from '@/js/yjs/draftAdapter';
 
-const setLineActScene = vi.fn(() => true);
-const removePart = vi.fn(() => true);
-const addPart = vi.fn(() => 'new-part-uid');
-const setLineField = vi.fn(() => true);
+const setLineActScene = vi.fn<(...args: unknown[]) => boolean>(() => true);
+const removePart = vi.fn<(...args: unknown[]) => boolean>(() => true);
+const addPart = vi.fn<(...args: unknown[]) => string>(() => 'new-part-uid');
+const setLineField = vi.fn<(...args: unknown[]) => boolean>(() => true);
 
 vi.mock('@/composables/useDraftWriter', () => ({
   useDraftWriter: () => ({
@@ -29,6 +29,7 @@ vi.mock('@/js/toast', () => ({
 }));
 
 import { toast } from '@/js/toast';
+import { asLineUid, asPartUid } from '@/js/yjs/testUids';
 
 // The first part's text input takes focus on mount. The real CollabScriptLinePart defers
 // that to a requestAnimationFrame + nextTick, which these unit tests don't exercise (the
@@ -75,7 +76,7 @@ const stubs = {
 function line(overrides: Partial<DraftScriptLine> = {}): DraftScriptLine {
   return {
     _id: 'line1',
-    _uid: 'line1',
+    _uid: asLineUid('line1'),
     id: null,
     act_id: 1,
     scene_id: 1,
@@ -85,7 +86,7 @@ function line(overrides: Partial<DraftScriptLine> = {}): DraftScriptLine {
     line_parts: [
       {
         _id: 'p1',
-        _uid: 'p1',
+        _uid: asPartUid('p1'),
         id: null,
         line_id: null,
         part_index: 0,
@@ -107,7 +108,6 @@ function mountEditor(
     props: {
       page: 1,
       line: line(),
-      lineType: LINE_TYPES.DIALOGUE,
       acts: [act(1)],
       scenes: [scene(1, 1)],
       characters: [],
@@ -219,11 +219,11 @@ describe('CollabScriptLineEditor', () => {
     useSystemStore().currentShow = { script_mode: 1 } as never;
     wrapper = mountEditor({
       previousLine: line({
-        _uid: 'prev',
+        _uid: asLineUid('prev'),
         line_parts: [
           {
             _id: 'pp0',
-            _uid: 'pp0',
+            _uid: asPartUid('pp0'),
             id: null,
             line_id: null,
             part_index: 0,
@@ -233,7 +233,7 @@ describe('CollabScriptLineEditor', () => {
           },
           {
             _id: 'pp1',
-            _uid: 'pp1',
+            _uid: asPartUid('pp1'),
             id: null,
             line_id: null,
             part_index: 1,
@@ -257,7 +257,6 @@ describe('CollabScriptLineEditor', () => {
 
   it('shows an uneditable alert for cue and spacing lines', () => {
     wrapper = mountEditor({
-      lineType: LINE_TYPES.CUE_LINE,
       line: line({ line_type: LINE_TYPES.CUE_LINE }),
     });
     expect(wrapper.text()).toContain('Cue Lines have no editable content.');

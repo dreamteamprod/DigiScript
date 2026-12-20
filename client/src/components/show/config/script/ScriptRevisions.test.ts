@@ -36,10 +36,7 @@ function passthrough(tag: string) {
 const TableStub = defineComponent({
   props: { items: { type: Array, default: () => [] } },
   render() {
-    const slots = this.$slots as unknown as Record<
-      string,
-      ((scope: { item: unknown }) => unknown) | undefined
-    >;
+    const slots = this.$slots;
     const rows = (this.items as unknown[]).map((item) =>
       h('tr', [
         h('td', slots['cell(current)']?.({ item })),
