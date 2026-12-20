@@ -6,12 +6,14 @@ import { toast } from '@/js/toast';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useSystemStore } from '@/stores/system';
 import router from '@/router';
-import type { User, UserSettings, CueColourOverride } from '@/types/api/user';
 import type {
+  User,
+  UserSettings,
+  CueColourOverride,
   StageDirectionStyleOverride,
   StageDirectionStyleOverrideCreate,
   StageDirectionStyleOverrideUpdate,
-} from '@/types/api/script';
+} from '@/types/api/user';
 
 const TOKEN_KEY = 'digiscript_auth_token';
 

@@ -1,9 +1,5 @@
-import type {
-  ScriptLine,
-  ScriptCut,
-  StageDirectionStyle,
-  StageDirectionStyleOverride,
-} from '@/types/api/script';
+import type { ScriptLine, ScriptCut, StageDirectionStyle } from '@/types/api/script';
+import type { StageDirectionStyleOverride } from '@/types/api/user';
 import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
 import type { Cue, CueType } from '@/types/api/cues';
 

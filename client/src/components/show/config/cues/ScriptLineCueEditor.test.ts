@@ -1347,8 +1347,11 @@ describe('ScriptLineCueEditor cue colours and stage direction styles', () => {
   it('lets a person\u2019s own version of the style win', () => {
     useScriptStore().stageDirectionStyles = [STYLE] as never;
     useUserStore().stageDirectionStyleOverrides = [
-      { settings: { ...STYLE, bold: false, text_format: 'lower', text_colour: '#0000ff' } },
-    ] as never;
+      {
+        id: 1,
+        settings: { ...STYLE, bold: false, text_format: 'lower', text_colour: '#0000ff' },
+      },
+    ];
     const w = mountLine(
       line(1, LINE_TYPES.STAGE_DIRECTION, null, 'LIGHTS UP', { stage_direction_style_id: 5 })
     );

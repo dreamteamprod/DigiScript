@@ -1,12 +1,8 @@
 import { LINE_TYPES } from '@/constants/lineTypes';
 import { TEXT_ALIGNMENT_CSS } from '@/constants/textAlignment';
 import type { TextAlignment } from '@/constants/textAlignment';
-import type {
-  ScriptLine,
-  StageDirectionStyle,
-  StageDirectionStyleOverride,
-  StageDirectionStyleSettings,
-} from '@/types/api/script';
+import type { ScriptLine, StageDirectionStyle } from '@/types/api/script';
+import type { StageDirectionStyleOverride, StageDirectionStyleSettings } from '@/types/api/user';
 
 function getStageDirectionStyle(
   line: ScriptLine,

@@ -1,3 +1,5 @@
+import type { StageDirectionStyle } from './script';
+
 export interface User {
   id: number;
   username: string | null;
@@ -8,6 +10,37 @@ export interface User {
   requires_password_change: boolean;
   token_version: number;
 }
+
+/** The parts of a style that a user can override. `id` is the style being overridden. */
+export type StageDirectionStyleSettings = Omit<StageDirectionStyle, 'script_id' | 'description'>;
+
+/** A saved override. The server requires every field, so none of them can be null. */
+export type StageDirectionOverrideSettings = {
+  [K in keyof StageDirectionStyleSettings]: NonNullable<StageDirectionStyleSettings[K]>;
+};
+
+export interface StageDirectionStyleOverride {
+  /** The override itself, not the style: see `settings.id` for that. */
+  id: number;
+  settings: StageDirectionOverrideSettings;
+}
+
+// Request bodies for the override endpoint: POST takes camelCase and names the style, while
+// PATCH takes the override's own id and the stored (snake_case) setting keys.
+export interface StageDirectionStyleOverrideCreate {
+  styleId: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  textFormat: string;
+  textColour: string;
+  enableBackgroundColour: boolean;
+  backgroundColour: string;
+}
+
+export type StageDirectionStyleOverrideUpdate = Omit<StageDirectionOverrideSettings, 'id'> & {
+  id: number;
+};
 
 export interface CueColourOverride {
   id: number;

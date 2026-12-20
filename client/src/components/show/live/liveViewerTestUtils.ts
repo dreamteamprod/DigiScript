@@ -10,12 +10,8 @@ import type { Component } from 'vue';
 import { layoutStubs } from '../config/script/testStubs';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import { useScriptStore } from '@/stores/script';
-import type {
-  ScriptLine,
-  ScriptCut,
-  StageDirectionStyle,
-  StageDirectionStyleOverride,
-} from '@/types/api/script';
+import type { ScriptLine, ScriptCut, StageDirectionStyle } from '@/types/api/script';
+import type { StageDirectionStyleOverride } from '@/types/api/user';
 import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
 import type { Cue, CueType } from '@/types/api/cues';
 
