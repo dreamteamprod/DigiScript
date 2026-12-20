@@ -497,7 +497,12 @@ async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
 
 async function onSubmitFirstScene(event: BvTriggerableEvent): Promise<void> {
   const { act_id } = firstSceneFormState.value;
-  if (submittingFirstScene.value || act_id === null) {
+  if (submittingFirstScene.value) {
+    event.preventDefault();
+    return;
+  }
+  if (act_id === null) {
+    log.error('Unable to set the first scene with no act selected');
     event.preventDefault();
     return;
   }
