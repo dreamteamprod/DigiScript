@@ -827,3 +827,32 @@ describe('script store cue event channel', () => {
     expect(store.cueSyncState).toBe('settled');
   });
 });
+
+describe('script store addStageDirectionStyle', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('returns true and refreshes styles when the POST succeeds', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ styles: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const store = useScriptStore();
+
+    expect(await store.addStageDirectionStyle({ description: 'x' })).toBe(true);
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('returns false and shows only an error toast when the POST fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    const store = useScriptStore();
+
+    expect(await store.addStageDirectionStyle({ description: 'x' })).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith('Unable to add new stage direction style');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});

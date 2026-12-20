@@ -362,20 +362,25 @@ function toggleImportShow(showId: number): void {
   styleGroupExpanded.value[showId] = !styleGroupExpanded.value[showId];
 }
 
+/** Map an importable style (snake_case API response) to the camelCase POST payload. */
+function importItemToPayload(item: any): Partial<StageDirectionStyle> {
+  return styleToPayload({
+    description: item.description,
+    bold: item.bold,
+    italic: item.italic,
+    underline: item.underline,
+    textFormat: item.text_format,
+    textColour: item.text_colour,
+    enableBackgroundColour: item.enable_background_colour,
+    backgroundColour: item.background_colour,
+  }) as Partial<StageDirectionStyle>;
+}
+
 async function importStyle(item: any): Promise<void> {
   isImporting.value[item.id] = true;
   try {
-    await scriptStore.addStageDirectionStyle({
-      description: item.description,
-      bold: item.bold,
-      italic: item.italic,
-      underline: item.underline,
-      text_format: item.text_format,
-      text_colour: item.text_colour,
-      enable_background_colour: item.enable_background_colour,
-      background_colour: item.background_colour,
-    });
-    toast.success(`Imported "${item.description}"`);
+    const added = await scriptStore.addStageDirectionStyle(importItemToPayload(item));
+    if (added) toast.success(`Imported "${item.description}"`);
   } catch (e) {
     log.error('Error importing style:', e);
     toast.error(`Failed to import "${item.description}"`);

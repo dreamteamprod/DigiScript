@@ -285,7 +285,7 @@ export const useScriptStore = defineStore('script', {
       }
     },
 
-    async addStageDirectionStyle(style: Partial<StageDirectionStyle>): Promise<void> {
+    async addStageDirectionStyle(style: Partial<StageDirectionStyle>): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -294,9 +294,10 @@ export const useScriptStore = defineStore('script', {
       if (response.ok) {
         await this.getStageDirectionStyles();
         toast.success('Added new stage direction style!');
-      } else {
-        toast.error('Unable to add new stage direction style');
+        return true;
       }
+      toast.error('Unable to add new stage direction style');
+      return false;
     },
 
     async updateStageDirectionStyle(style: Partial<StageDirectionStyle>): Promise<void> {
