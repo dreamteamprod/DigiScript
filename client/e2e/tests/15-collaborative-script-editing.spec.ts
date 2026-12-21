@@ -255,22 +255,18 @@ test('cut mode: toggling a line part requires Save Cuts, exclusive with editing'
   await expect(page.locator('.v-toast__item:has-text("Saved script cuts")').first()).toBeVisible({
     timeout: 10_000,
   });
-  // The authoritative "this save has actually landed" signal, not just "a toast with
-  // this text is somewhere in the DOM" — Save Cuts only disables once linePartCuts
-  // matches the server's cuts. Needed before un-cutting below: a second toast
-  // assertion could otherwise match the first (still-visible) toast's own element
-  // rather than proving the second save round-tripped.
+  // Save Cuts is disabled both while saving and once saved; the toast above is what shows
+  // this first save landed.
   await expect(saveCutsButton).toBeDisabled({ timeout: 10_000 });
 
   // Un-cut it again before leaving — this test's job is to prove the save round trip
   // works, not to leave a cut line part behind for later tests/specs to work around.
-  // Stop Cutting below would otherwise confirm() first (cutsChanged still true if this
-  // save hadn't actually settled yet), hanging forever with nothing to answer it.
   await cutLinePart.click();
   await expect(saveCutsButton).toBeEnabled();
   await saveCutsButton.click();
   await expect(saveCutsButton).toBeDisabled({ timeout: 10_000 });
 
+  // Stop Cutting stays disabled until the second save lands, so this click waits for it.
   await page.click('button:has-text("Stop Cutting")');
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
   await expect(page.locator('button:has-text("Cuts")')).toBeVisible();
