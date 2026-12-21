@@ -33,6 +33,7 @@ import {
   confirmDialog,
   addDialogueLine,
   selectLines,
+  expectUnreachableToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -107,6 +108,29 @@ test('Live Config dropdown is visible for admin when a show is loaded', async ()
 test('Start Session button is enabled before a session exists', async () => {
   await leaderPage.locator('text=Live Config').click();
   await expect(leaderPage.locator('button:has-text("Start Session")')).toBeEnabled();
+});
+
+/** Open the Live Config menu, if the dialog that was just dealt with closed it. */
+async function openLiveConfigMenu(): Promise<void> {
+  const item = leaderPage.locator('button:has-text("Start Session")');
+  if (!(await item.isVisible())) await leaderPage.locator('text=Live Config').click();
+  await expect(item).toBeVisible();
+}
+
+test('a start which cannot reach the server can be tried again', async () => {
+  const start = leaderPage.locator('button:has-text("Start Session")');
+  await expectUnreachableToast(
+    leaderPage,
+    '/api/v1/show/sessions/start',
+    'POST',
+    'Unable to start new show session',
+    async () => {
+      await start.click();
+      await confirmDialog(leaderPage);
+    }
+  );
+  await openLiveConfigMenu();
+  await expect(start).toBeEnabled();
 });
 
 test('starts a show session via the navbar', async () => {
@@ -363,6 +387,25 @@ test('Reload Clients triggers and all clients reload', async () => {
 });
 
 // ── Stop session ───────────────────────────────────────────────────────────
+
+test('a stop which cannot reach the server can be tried again', async () => {
+  await openLiveConfigMenu();
+  const stop = leaderPage.locator('button:has-text("Stop Session")');
+  await expectUnreachableToast(
+    leaderPage,
+    '/api/v1/show/sessions/stop',
+    'POST',
+    'Unable to stop show session',
+    async () => {
+      await stop.click();
+      await confirmDialog(leaderPage);
+    }
+  );
+  await openLiveConfigMenu();
+  await expect(stop).toBeEnabled();
+  await leaderPage.keyboard.press('Escape');
+  await expect(stop).toBeHidden();
+});
 
 test('can stop the show session', async () => {
   await leaderPage.locator('text=Live Config').click();

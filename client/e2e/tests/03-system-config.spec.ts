@@ -14,6 +14,7 @@ import {
   waitForModalClosed,
   confirmModal,
   confirmDialog,
+  expectRejectedToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -179,6 +180,17 @@ test('opens New User modal', async () => {
   expect(duplicateIds).toEqual([]);
 });
 
+test('a rejected user creation keeps the modal open with its values', async () => {
+  const modal = page.locator('.modal.show');
+  await modal.getByLabel('Username').fill('rejected-user');
+  await modal.getByLabel('Password', { exact: true }).fill('testpassword');
+  await modal.getByLabel('Confirm Password').fill('testpassword');
+  await expectRejectedToast(page, '/api/v2/users', 'POST', () =>
+    modal.locator('button:has-text("Save")').click()
+  );
+  await expect(modal.getByLabel('Username')).toHaveValue('rejected-user');
+});
+
 test('creates a non-admin user', async () => {
   const modal = page.locator('.modal.show');
   await modal.getByLabel('Username').fill('testuser');
@@ -217,6 +229,21 @@ test('can configure RBAC permissions for testuser', async () => {
   await expect(page.locator('.v-toast__item')).toHaveCount(0, { timeout: 10_000 });
   await page.locator('.modal.show .modal-header .btn-close').click();
   await waitForModalClosed(page);
+});
+
+test('a rejected user edit keeps the modal open with its values', async () => {
+  const userRow = page.locator('tr', { has: page.locator('td:has-text("testuser")') });
+  await userRow.locator('button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit User');
+  const adminSwitch = page.locator('.modal.show .form-check-input');
+  await adminSwitch.click();
+
+  await expectRejectedToast(page, '/api/v2/users?*', 'PATCH', () => confirmModal(page));
+
+  await expect(adminSwitch).toBeChecked();
+  await page.locator('.modal.show .modal-header .btn-close').click();
+  await waitForModalClosed(page);
+  await expect(userRow.locator('.badge:has-text("User")')).toBeVisible();
 });
 
 test('can edit a user to promote to admin', async () => {

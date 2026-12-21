@@ -604,6 +604,8 @@ test('imports a stage direction style from another show', async () => {
     await row.getByRole('button', { name: 'Import' }).click();
     expect((await added).status()).toBe(200);
     await expect(page.locator('.v-toast__item', { hasText: 'Imported "Whisper"' })).toBeVisible();
+    // One toast per import
+    await expect(page.locator('.v-toast__item')).toHaveCount(1);
     await confirmModal(page);
     await waitForModalClosed(page);
   } finally {
