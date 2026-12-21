@@ -27,16 +27,21 @@ const scene = (id: number, actId: number, next: number | null = null): Scene => 
   previous_scene: null,
 });
 
-async function listedScenes(acts: Act[], scenes: Scene[]): Promise<string[]> {
+async function listedScenes(
+  acts: Act[],
+  scenes: Scene[],
+  firstActId = acts[0].id
+): Promise<string[]> {
   const showStore = useShowStore();
-  useSystemStore().currentShow = { id: 1, first_act_id: acts[0].id } as never;
+  useSystemStore().currentShow = { id: 1, first_act_id: firstActId } as never;
   showStore.actList = acts;
   showStore.sceneList = scenes;
   vi.spyOn(showStore, 'getActList').mockResolvedValue(true);
   vi.spyOn(showStore, 'getSceneList').mockResolvedValue(true);
 
   // The real table, so that rows come from the component's own items. Other Bootstrap
-  // components are left unresolved, as nothing here depends on them.
+  // components which the component doesn't import itself are left unresolved, as nothing
+  // here depends on them.
   const wrapper = mount(ConfigScenes, { global: { components: { BTable } } });
   await flushPromises();
   return wrapper.findAll('#scene-table tbody tr').map((row) => row.find('td').text());
@@ -55,11 +60,13 @@ describe('ConfigScenes scene table', () => {
 
   it('lists each scene once across several acts, in act order', async () => {
     const names = await listedScenes(
-      [act(1, 11, 2), act(2, 21)],
-      [scene(21, 2), scene(11, 1, 12), scene(12, 1)]
+      // Listed out of order, so only following next_act from the first act puts act 1 first.
+      [act(3, 31), act(2, 21, 3), act(1, 11, 2)],
+      [scene(31, 3), scene(21, 2), scene(11, 1, 12), scene(12, 1)],
+      1
     );
 
-    expect(names).toEqual(['Scene 11', 'Scene 12', 'Scene 21']);
+    expect(names).toEqual(['Scene 11', 'Scene 12', 'Scene 21', 'Scene 31']);
   });
 
   it('lists a scene once when a chain runs into another act', async () => {
@@ -72,7 +79,17 @@ describe('ConfigScenes scene table', () => {
   });
 
   it('stops when the chain loops back on itself', async () => {
-    const names = await listedScenes([act(1, 11)], [scene(11, 1, 12), scene(12, 1, 11)]);
+    const looped = [scene(11, 1, 12), scene(12, 1, 11)];
+    // A walk which never stops is synchronous, so Vitest's timeout couldn't interrupt it.
+    let reads = 0;
+    Object.defineProperty(looped[0], 'next_scene', {
+      get: () => {
+        if (++reads > 100) throw new Error('the scene chain walk did not stop');
+        return 12;
+      },
+    });
+
+    const names = await listedScenes([act(1, 11)], looped);
 
     expect(names).toEqual(['Scene 11', 'Scene 12']);
   });

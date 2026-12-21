@@ -334,7 +334,7 @@ function getScenesForAct(actId: number): Scene[] {
   // Keyed by scene, so each is listed once. A Set of them keeps the order they were added in.
   const scenes = new Set<Scene>();
   let scene = showStore.sceneById(showStore.actById(actId)?.first_scene ?? null);
-  // Stopping at a scene already seen means a looped chain can't hang the page.
+  // Stopping at a scene already seen means a looped chain can't hang this walk.
   while (scene != null && !scenes.has(scene)) {
     scenes.add(scene);
     scene = showStore.sceneById(scene.next_scene);
