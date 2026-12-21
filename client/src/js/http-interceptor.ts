@@ -1,7 +1,7 @@
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
-import type { useUserStore } from '@/stores/user';
+import type { RefreshResult, useUserStore } from '@/stores/user';
 
 type UserStore = ReturnType<typeof useUserStore>;
 
@@ -30,19 +30,24 @@ export default function setupHttpInterceptor(): void {
   const originalFetch = window.fetch;
   const refreshState = { isRefreshing: false, queue: [] as QueueEntry[] };
 
-  function flushQueue(newToken: string | null): void {
-    const entries = refreshState.queue.splice(0);
-    entries.forEach(({ resolve, reject, resource, options }) => {
-      if (newToken) {
-        originalFetch(resource, {
-          ...options,
-          headers: { ...options.headers, Authorization: `Bearer ${newToken}` },
-        }).then(resolve, reject);
-      } else {
-        resolve(new Response(JSON.stringify({ message: 'Session expired' }), { status: 401 }));
-      }
+  /** Give every request waiting on the refresh the outcome that `settle` produces for it. */
+  function flushQueue(settle: (entry: QueueEntry) => Promise<Response>): void {
+    refreshState.queue.splice(0).forEach((entry) => {
+      settle(entry).then(entry.resolve, entry.reject);
     });
   }
+
+  const sessionExpired = async (): Promise<Response> =>
+    new Response(JSON.stringify({ message: 'Session expired' }), { status: 401 });
+
+  const retryWithToken = (
+    { resource, options }: Pick<QueueEntry, 'resource' | 'options'>,
+    token: string | null
+  ): Promise<Response> =>
+    originalFetch(resource, {
+      ...options,
+      headers: { ...options.headers, Authorization: `Bearer ${token}` },
+    });
 
   async function handle401Response(
     resource: string,
@@ -51,9 +56,10 @@ export default function setupHttpInterceptor(): void {
     isRefreshRequest: boolean,
     response: Response
   ): Promise<Response> {
+    // The one place a rejected refresh ends the session, whoever asked for the refresh
     if (isRefreshRequest) {
       log.warn('Token refresh request received 401, logging out');
-      flushQueue(null);
+      flushQueue(sessionExpired);
       toast.warning('Your session has expired. Please log in again.');
       await userStore.logout();
       return response;
@@ -68,39 +74,41 @@ export default function setupHttpInterceptor(): void {
     log.info('Attempting token refresh');
     if (!userStore.authToken) {
       log.warn('401 received with no token present');
-      flushQueue(null);
+      flushQueue(sessionExpired);
       await userStore.logout();
       return response;
     }
 
+    let result: RefreshResult;
     try {
       refreshState.isRefreshing = true;
-      const refreshSuccess = await userStore.refreshToken();
+      result = await userStore.refreshToken();
+    } catch (error) {
+      result = { status: 'failed', error };
+    } finally {
       refreshState.isRefreshing = false;
+    }
 
-      if (!refreshSuccess) {
-        log.warn('Token refresh failed, logging out');
-        flushQueue(null);
-        toast.warning('Your session has expired. Please log in again.');
-        await userStore.logout();
-        return response;
-      }
-    } catch (refreshError) {
-      refreshState.isRefreshing = false;
-      flushQueue(null);
-      log.error('Error during token refresh:', refreshError);
-      toast.error('Authentication error - please log in again');
-      await userStore.logout();
+    if (result.status === 'unauthorised') {
+      flushQueue(sessionExpired);
       return response;
     }
 
-    // Outside the try: a failure of the retry is the caller's error, not an auth error.
+    if (result.status === 'failed') {
+      // The session may well still be valid, so the requests fail but the user stays logged in
+      const failure = result;
+      const fail = async (): Promise<Response> => {
+        if ('response' in failure) return failure.response.clone();
+        throw failure.error;
+      };
+      flushQueue(fail);
+      return fail();
+    }
+
     log.info('Token refresh successful, retrying original request');
-    flushQueue(userStore.authToken);
-    return originalFetch(resource, {
-      ...newOptions,
-      headers: { ...newOptions.headers, Authorization: `Bearer ${userStore.authToken}` },
-    });
+    const token = userStore.authToken;
+    flushQueue((entry) => retryWithToken(entry, token));
+    return retryWithToken({ resource, options: newOptions }, token);
   }
 
   window.fetch = async (resource, options = {}) => {

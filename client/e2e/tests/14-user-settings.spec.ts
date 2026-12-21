@@ -13,6 +13,7 @@ import {
   waitForModalClosed,
   confirmDialog,
   waitForToastsToClear,
+  expectUnreachableToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -179,6 +180,40 @@ test('a rejected default style save keeps the modal and the entered colour', asy
   await expect(page.locator('#default-bg-colour-input')).toHaveValue('#123456');
 });
 
+test('an unreachable server during a default style save is reported', async () => {
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings',
+    'PATCH',
+    'Unable to update default stage direction style',
+    () => confirmModal(page)
+  );
+  await expect(page.locator('#default-bg-colour-input')).toHaveValue('#123456');
+});
+
+test('a failed token refresh fails the save without logging the user out', async () => {
+  const save = '**/api/v1/user/settings';
+  const refresh = '**/api/v1/auth/refresh-token';
+  await page.route(save, (route) =>
+    route.request().method() === 'PATCH' ? route.fulfill({ status: 401 }) : route.continue()
+  );
+  await page.route(refresh, (route) => route.abort());
+  try {
+    await confirmModal(page);
+    await expect(
+      page.locator('.v-toast__item', { hasText: 'Unable to update default stage direction style' })
+    ).toBeVisible();
+    await expect(page.locator('.v-toast__item', { hasText: 'session has expired' })).toHaveCount(0);
+  } finally {
+    await page.unroute(save);
+    await page.unroute(refresh);
+  }
+  await waitForToastsToClear(page);
+  // Logging out would have left this page
+  await expect(page).toHaveURL(`${UI_BASE}/me`);
+  await expect(page.locator('#default-bg-colour-input')).toHaveValue('#123456');
+});
+
 test('setting a custom background colour saves and updates the card preview', async () => {
   await page.locator('#default-bg-colour-input').fill('#FF0000');
   await confirmModal(page);
@@ -231,6 +266,20 @@ test('text colour override can be enabled and saved', async () => {
   await expect(preview).toHaveCSS('color', 'rgb(255, 255, 255)', { timeout: 5_000 });
 });
 
+test('an unreachable server during a default style reset is reported', async () => {
+  const reset = page.locator(
+    '.card:has-text("Default Stage Direction Style") button:has-text("Reset to Default")'
+  );
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings',
+    'PATCH',
+    'Unable to reset default stage direction style',
+    () => reset.click()
+  );
+  await expect(reset).toBeEnabled();
+});
+
 test('"Reset to Default" disables the Reset button and reverts the preview', async () => {
   await page
     .locator('.card:has-text("Default Stage Direction Style") button:has-text("Reset to Default")')
@@ -275,6 +324,13 @@ test('a rejected new override keeps the modal and the entered values', async () 
   const styleColour = await colourInput.inputValue();
   await colourInput.fill('#123456');
   await submitRejectedSave('/api/v1/user/settings/stage_direction_overrides', 'POST');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings/stage_direction_overrides',
+    'POST',
+    'Unable to add new stage direction style override',
+    () => confirmModal(page)
+  );
   await expect(colourInput).toHaveValue('#123456');
   // The next test saves and screenshots this override, so put the style's own colour back
   await colourInput.fill(styleColour);
@@ -296,6 +352,13 @@ test('a rejected edit of the override keeps the modal and the entered values', a
   const savedColour = await colourInput.inputValue();
   await colourInput.fill('#654321');
   await submitRejectedSave('/api/v1/user/settings/stage_direction_overrides', 'PATCH');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings/stage_direction_overrides',
+    'PATCH',
+    'Unable to edit stage direction style override',
+    () => confirmModal(page)
+  );
   await expect(colourInput).toHaveValue('#654321');
   // Then save for real, so that a successful edit is covered too
   await colourInput.fill(savedColour);
@@ -307,6 +370,18 @@ test('deletes the stage direction override', async () => {
   const row = page.locator('#stage-directions-table tr', {
     has: page.locator('td:has-text("Action")'),
   });
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings/stage_direction_overrides*',
+    'DELETE',
+    'Unable to delete stage direction style override',
+    async () => {
+      await row.locator('button:has-text("Delete")').click();
+      await confirmDialog(page);
+    }
+  );
+  await expect(row).toBeVisible();
+
   await row.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(page.locator('#stage-directions-table td:has-text("Action")')).not.toBeVisible({
@@ -330,6 +405,13 @@ test('creates a cue colour override, which is then listed', async () => {
   await confirmModal(page);
   await expect(page.locator('#new-colour-input')).toBeVisible({ timeout: 5_000 });
   await page.fill('#new-colour-input', '#00ff00');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings/cue_colour_overrides',
+    'POST',
+    'Unable to add new cue colour override',
+    () => confirmModal(page)
+  );
   await confirmModal(page);
   await waitForModalClosed(page);
 
@@ -362,6 +444,13 @@ test('edits the cue colour override', async () => {
   await expect(page.locator('#edit-colour-input')).toHaveValue('#00ff00');
   await page.fill('#edit-colour-input', '#0000ff');
   await submitRejectedSave('/api/v1/user/settings/cue_colour_overrides', 'PATCH');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings/cue_colour_overrides',
+    'PATCH',
+    'Unable to edit cue colour override',
+    () => confirmModal(page)
+  );
   await expect(page.locator('#edit-colour-input')).toHaveValue('#0000ff');
   await confirmModal(page);
   await waitForModalClosed(page);
@@ -372,6 +461,21 @@ test('edits the cue colour override', async () => {
 });
 
 test('deletes the cue colour override', async () => {
+  const deleteOverride = async () => {
+    await page.locator('#cue-colour-table tbody button:has-text("Delete")').click();
+    await waitForModal(page, 'Delete Override');
+    await page.click('.modal.show .modal-footer button:has-text("Delete")');
+    await waitForModalClosed(page);
+  };
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings/cue_colour_overrides*',
+    'DELETE',
+    'Unable to delete cue colour override',
+    deleteOverride
+  );
+  await expect(page.locator('#cue-colour-table tbody .cue-button-example')).toHaveCount(1);
+
   await page.locator('#cue-colour-table tbody button:has-text("Delete")').click();
   await waitForModal(page, 'Delete Override');
   await page.click('.modal.show .modal-footer button:has-text("Delete")');
