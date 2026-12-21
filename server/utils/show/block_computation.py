@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from models.show import Scene, Show
 from models.stage import CrewAssignment, Props, Scenery
+from utils.show.chain import walk_chain
 
 
 @dataclass
@@ -52,16 +53,10 @@ def get_ordered_scenes_by_act(show: Show) -> dict[int, List[Scene]]:
     result: dict[int, List[Scene]] = {}
 
     # Traverse acts in order via linked list
-    act = show.first_act
-    while act:
-        scenes = []
-        scene = act.first_scene
-        while scene:
-            scenes.append(scene)
-            scene = scene.next_scene
+    for act in walk_chain(show.first_act, "next_act"):
+        scenes = list(walk_chain(act.first_scene, "next_scene"))
         if scenes:
             result[act.id] = scenes
-        act = act.next_act
 
     return result
 

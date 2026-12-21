@@ -29,3 +29,7 @@ After adding scenes, they will appear in the scenes overview:
 ![](../../images/config_show/scenes_overview.png)
 
 Scenes can be edited or deleted using the corresponding buttons. The scenes table displays which act each scene belongs to and their ordering within the show.
+
+You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If the new act has no first scene and you leave **Previous Scene** empty, it becomes the first scene.
+
+When upgrading, DigiScript repairs any act whose scene order was broken by a move made in an earlier version. It cannot always tell what the order was, so check the **Previous Scene** column if you have moved scenes between acts.

@@ -1,19 +1,22 @@
 from typing import List
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from tornado import escape
 
 from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
+    ERROR_ACT_NOT_FOUND,
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
-from models.show import Scene, Show
+from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
+from utils.show.chain import forms_loop, parse_optional_id
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -21,6 +24,26 @@ from utils.web.web_decorators import no_live_session, requires_show
 
 @ApiRoute("show/scene", ApiVersion.V1)
 class SceneController(BaseAPIController):
+    @staticmethod
+    def _unlink_from_act(session: Session, scene: Scene):
+        """
+        Close the gap a scene leaves in its act's chain when it moves to another act.
+
+        :param session: Database session
+        :param scene: The scene, still assigned to its old act
+        """
+        successors = session.scalars(
+            select(Scene).where(
+                Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
+            )
+        ).all()
+        for successor in successors:
+            successor.previous_scene_id = scene.previous_scene_id
+
+        old_act: Act = scene.act
+        if old_act and old_act.first_scene_id == scene.id:
+            old_act.first_scene_id = successors[0].id if len(successors) == 1 else None
+
     @requires_show
     def get(self):
         current_show = self.get_current_show()
@@ -52,7 +75,13 @@ class SceneController(BaseAPIController):
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
 
-                act_id: int = data.get("act_id", None)
+                try:
+                    act_id = parse_optional_id(data.get("act_id"))
+                    previous_scene_id = parse_optional_id(data.get("previous_scene_id"))
+                except ValueError:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
                 if not act_id:
                     self.set_status(400)
                     await self.finish({"message": ERROR_ACT_ID_MISSING})
@@ -63,8 +92,6 @@ class SceneController(BaseAPIController):
                     self.set_status(400)
                     await self.finish({"message": ERROR_NAME_MISSING})
                     return
-
-                previous_scene_id = data.get("previous_scene_id", None)
 
                 if previous_scene_id:
                     previous_scene: Scene = session.get(Scene, previous_scene_id)
@@ -169,7 +196,14 @@ class SceneController(BaseAPIController):
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
 
-                scene_id = data.get("scene_id", None)
+                try:
+                    scene_id = parse_optional_id(data.get("scene_id"))
+                    act_id = parse_optional_id(data.get("act_id"))
+                    previous_scene_id = parse_optional_id(data.get("previous_scene_id"))
+                except ValueError:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
                 if not scene_id:
                     self.set_status(400)
                     await self.finish({"message": ERROR_ID_MISSING})
@@ -177,7 +211,6 @@ class SceneController(BaseAPIController):
 
                 entry: Scene = session.get(Scene, scene_id)
                 if entry:
-                    act_id: int = data.get("act_id", None)
                     if not act_id:
                         self.set_status(400)
                         await self.finish({"message": ERROR_ACT_ID_MISSING})
@@ -188,8 +221,6 @@ class SceneController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-
-                    previous_scene_id = data.get("previous_scene_id", None)
 
                     if previous_scene_id:
                         if previous_scene_id == scene_id:
@@ -214,22 +245,26 @@ class SceneController(BaseAPIController):
                             )
                             return
 
-                        scene_indexes = [scene_id]
-                        current_scene: Scene = previous_scene
-                        while (
-                            current_scene is not None
-                            and current_scene.previous_scene is not None
-                        ):
-                            if current_scene.previous_scene.id in scene_indexes:
-                                self.set_status(400)
-                                await self.finish(
-                                    {
-                                        "message": "Previous scene cannot form a circular "
-                                        "dependency between scenes"
-                                    }
-                                )
-                                return
-                            current_scene = current_scene.previous_scene
+                        if forms_loop(entry.id, previous_scene, "previous_scene"):
+                            self.set_status(400)
+                            await self.finish(
+                                {
+                                    "message": "Previous scene cannot form a circular "
+                                    "dependency between scenes"
+                                }
+                            )
+                            return
+
+                    act_changed = act_id != entry.act_id
+                    if act_changed:
+                        new_act: Act = session.get(Act, act_id)
+                        if not new_act or new_act.show_id != show.id:
+                            self.set_status(404)
+                            await self.finish({"message": ERROR_ACT_NOT_FOUND})
+                            return
+                        self._unlink_from_act(session, entry)
+                        if not new_act.first_scene_id and not previous_scene_id:
+                            new_act.first_scene_id = entry.id
 
                     entry.act_id = act_id
                     entry.name = name
@@ -241,6 +276,10 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": "Successfully updated scene"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_SCENE_LIST", {})
+                    if act_changed:
+                        await self.application.ws_send_to_all(
+                            "NOOP", "GET_ACT_LIST", {}
+                        )
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})
