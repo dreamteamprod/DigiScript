@@ -23,8 +23,8 @@ export async function waitForToastsToClear(page: Page): Promise<void> {
 export async function loginAs(page: Page, username: string, password: string): Promise<void> {
   await page.goto(`${UI_BASE}/login`);
   await waitForAppReady(page);
-  await page.fill('#username-input', username);
-  await page.fill('#password-input', password);
+  await page.fill('#login-username-input', username);
+  await page.fill('#login-password-input', password);
   await page.click('button:has-text("Login")');
   await page.waitForURL(`${UI_BASE}/`);
   await waitForAppReady(page);

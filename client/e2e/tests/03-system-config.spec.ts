@@ -169,13 +169,20 @@ test('switches to the Users tab', async () => {
 test('opens New User modal', async () => {
   await page.click('button:has-text("New User")');
   await waitForModal(page, 'Add New User');
-  await expect(page.locator('.modal.show #username-input')).toBeVisible();
+  await expect(page.locator('.modal.show').getByLabel('Username')).toBeVisible();
+  // New User and New Admin both mount CreateUser, so their ids must not collide
+  const duplicateIds = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('[id]'), (el) => el.id);
+    return ids.filter((id, i) => /(username|password)/.test(id) && ids.indexOf(id) !== i);
+  });
+  expect(duplicateIds).toEqual([]);
 });
 
 test('creates a non-admin user', async () => {
-  await page.fill('.modal.show #username-input', 'testuser');
-  await page.fill('.modal.show #password-input', 'testpassword');
-  await page.fill('.modal.show #confirm-password-input', 'testpassword');
+  const modal = page.locator('.modal.show');
+  await modal.getByLabel('Username').fill('testuser');
+  await modal.getByLabel('Password', { exact: true }).fill('testpassword');
+  await modal.getByLabel('Confirm Password').fill('testpassword');
   await page.click('.modal.show button:has-text("Save")');
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("testuser")')).toBeVisible();
@@ -286,8 +293,8 @@ test('logging in as a different user on this tab, without a reload, gives it a n
   await expect(page.locator('.v-toast__item:has-text("Successfully logged out!")')).toBeVisible();
   await expect(page).toHaveURL(`${UI_BASE}/login`);
   await page.unroute('**/api/v1/auth/logout');
-  await page.fill('#username-input', 'testuser');
-  await page.fill('#password-input', 'testpassword');
+  await page.fill('#login-username-input', 'testuser');
+  await page.fill('#login-password-input', 'testpassword');
   await page.click('button:has-text("Login")');
   await expect(page.locator('nav').getByText('testuser')).toBeVisible({ timeout: 10_000 });
 
