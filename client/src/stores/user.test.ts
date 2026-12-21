@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useUserStore } from './user';
+import { useWebSocketStore } from './websocket';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock('@/js/toast', () => ({ toast }));
@@ -155,6 +156,19 @@ describe('user store: refreshToken', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('stores the new token and passes it to the websocket when refreshed', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, { access_token: 'new-token' }));
+    const refreshWsToken = vi
+      .spyOn(useWebSocketStore(), 'refreshWsToken')
+      .mockImplementation(() => {});
+    const store = loggedIn();
+
+    await expect(store.refreshToken()).resolves.toEqual({ status: 'refreshed' });
+    expect(store.authToken).toBe('new-token');
+    expect(localStorage.getItem('digiscript_auth_token')).toBe('new-token');
+    expect(refreshWsToken).toHaveBeenCalled();
+  });
+
   it('reports unauthorised for a 401', async () => {
     fetchMock.mockResolvedValueOnce(response(401, {}));
 
@@ -181,6 +195,7 @@ describe('user store: refreshToken', () => {
 
 describe('user store: the list cannot be reloaded after a save', () => {
   const fetchMock = vi.fn();
+  const warning = 'Your change was saved, but the list could not be refreshed';
 
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -192,15 +207,63 @@ describe('user store: the list cannot be reloaded after a save', () => {
     vi.clearAllMocks();
   });
 
-  it('still reports the save as successful, and warns that the list is stale', async () => {
+  type Store = ReturnType<typeof useUserStore>;
+  const saves: [string, (store: Store) => Promise<unknown>, string][] = [
+    [
+      'addStageDirectionStyleOverride',
+      (s) => s.addStageDirectionStyleOverride({} as never),
+      'Added new stage direction style override!',
+    ],
+    [
+      'updateStageDirectionStyleOverride',
+      (s) => s.updateStageDirectionStyleOverride({} as never),
+      'Updated stage direction style override!',
+    ],
+    [
+      'deleteStageDirectionStyleOverride',
+      (s) => s.deleteStageDirectionStyleOverride(1),
+      'Deleted stage direction style override!',
+    ],
+    ['addCueColourOverride', (s) => s.addCueColourOverride({}), 'Added new cue colour override!'],
+    [
+      'updateCueColourOverride',
+      (s) => s.updateCueColourOverride({}),
+      'Updated cue colour override!',
+    ],
+    [
+      'deleteCueColourOverride',
+      (s) => s.deleteCueColourOverride(1),
+      'Deleted cue colour override!',
+    ],
+  ];
+  const reloadFailures: [string, () => unknown][] = [
+    ['rejects', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['answers with an error', () => response(500, {})],
+  ];
+
+  describe.each(reloadFailures)('when the reload %s', (_, failure) => {
+    it.each(saves)(
+      '%s still succeeds, and warns that the list is stale',
+      async (_n, save, success) => {
+        fetchMock
+          .mockResolvedValueOnce(response(200, {}))
+          .mockImplementationOnce(async () => failure());
+
+        await save(useUserStore());
+
+        expect(toast.success).toHaveBeenCalledWith(success);
+        expect(toast.warning).toHaveBeenCalledWith(warning);
+      }
+    );
+  });
+
+  it('does not claim a 409 saved anything when the reload fails', async () => {
     fetchMock
-      .mockResolvedValueOnce(response(200, {}))
+      .mockResolvedValueOnce(response(409, { message: 'Already exists' }))
       .mockRejectedValueOnce(new TypeError('Failed to fetch'));
 
     await expect(useUserStore().addCueColourOverride({})).resolves.toBe(true);
-    expect(toast.success).toHaveBeenCalledWith('Added new cue colour override!');
-    expect(toast.warning).toHaveBeenCalledWith(
-      'Your change was saved, but the list could not be refreshed'
-    );
+    expect(toast.error).toHaveBeenCalledWith('Already exists');
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 });

@@ -37,7 +37,7 @@ export default function setupHttpInterceptor(): void {
     });
   }
 
-  const sessionExpired = async (): Promise<Response> =>
+  const sessionExpired: () => Promise<Response> = async () =>
     new Response(JSON.stringify({ message: 'Session expired' }), { status: 401 });
 
   const retryWithToken = (
@@ -97,7 +97,7 @@ export default function setupHttpInterceptor(): void {
     if (result.status === 'failed') {
       // The session may well still be valid, so the requests fail but the user stays logged in
       const failure = result;
-      const fail = async (): Promise<Response> => {
+      const fail: () => Promise<Response> = async () => {
         if ('response' in failure) return failure.response.clone();
         throw failure.error;
       };

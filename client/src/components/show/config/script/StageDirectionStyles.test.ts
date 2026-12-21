@@ -38,7 +38,7 @@ describe('StageDirectionStyles importStyle', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
-    vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(undefined);
+    vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(true);
   });
 
   it('sends camelCase field names the server reads', async () => {

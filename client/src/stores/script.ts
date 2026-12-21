@@ -277,14 +277,15 @@ export const useScriptStore = defineStore('script', {
       return false;
     },
 
-    async getStageDirectionStyles(): Promise<void> {
+    async getStageDirectionStyles(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'));
       if (response.ok) {
         const data = await response.json();
         this.stageDirectionStyles = data.styles;
-      } else {
-        log.error('Unable to load stage direction styles');
+        return true;
       }
+      log.error('Unable to load stage direction styles');
+      return false;
     },
 
     async addStageDirectionStyle(style: StageDirectionStylePayload): Promise<boolean> {
