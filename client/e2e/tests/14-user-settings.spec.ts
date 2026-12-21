@@ -12,6 +12,7 @@ import {
   confirmModal,
   waitForModalClosed,
   confirmDialog,
+  waitForToastsToClear,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -24,6 +25,29 @@ let ctx: BrowserContext;
 let page: Page;
 
 const NEW_PASSWORD = 'newpassword123';
+
+/**
+ * Submit the open modal while the server is made to reject the save, then check that the
+ * server's message is shown and the modal stays open. The UI can't produce invalid input.
+ */
+async function submitRejectedSave(url: string, method: string): Promise<void> {
+  const message = `Rejected ${method} for testing`;
+  const pattern = `**${url}`;
+  await page.route(pattern, (route) =>
+    route.request().method() === method
+      ? route.fulfill({ status: 400, json: { message } })
+      : route.continue()
+  );
+  try {
+    await confirmModal(page);
+    await expect(page.locator('.v-toast__item', { hasText: message })).toBeVisible();
+    await expect(page.locator('.modal.show')).toBeVisible();
+  } finally {
+    await page.unroute(pattern);
+  }
+  await waitForToastsToClear(page);
+  await expect(page.locator('.modal.show')).toBeVisible();
+}
 
 test.beforeAll(async ({ browser }) => {
   ctx = await newContext(browser);
@@ -149,6 +173,12 @@ test('"Customise" button opens the default style modal', async () => {
   await expect(page.locator('#default-bg-colour-input')).toBeVisible();
 });
 
+test('a rejected default style save keeps the modal and the entered colour', async () => {
+  await page.locator('#default-bg-colour-input').fill('#123456');
+  await submitRejectedSave('/api/v1/user/settings', 'PATCH');
+  await expect(page.locator('#default-bg-colour-input')).toHaveValue('#123456');
+});
+
 test('setting a custom background colour saves and updates the card preview', async () => {
   await page.locator('#default-bg-colour-input').fill('#FF0000');
   await confirmModal(page);
@@ -240,6 +270,16 @@ test('selecting a style and clicking OK opens the configuration modal', async ()
   await expect(page.locator('#new-text-colour-input')).toBeVisible({ timeout: 5_000 });
 });
 
+test('a rejected new override keeps the modal and the entered values', async () => {
+  const colourInput = page.locator('#new-text-colour-input');
+  const styleColour = await colourInput.inputValue();
+  await colourInput.fill('#123456');
+  await submitRejectedSave('/api/v1/user/settings/stage_direction_overrides', 'POST');
+  await expect(colourInput).toHaveValue('#123456');
+  // The next test saves and screenshots this override, so put the style's own colour back
+  await colourInput.fill(styleColour);
+});
+
 test('submitting the configuration creates the override', async () => {
   await confirmModal(page);
   await waitForModalClosed(page);
@@ -247,6 +287,20 @@ test('submitting the configuration creates the override', async () => {
     timeout: 5_000,
   });
   await docShot(page, 'user_settings/stage_direction_styles_tab');
+});
+
+test('a rejected edit of the override keeps the modal and the entered values', async () => {
+  await page.locator('#stage-directions-table tbody button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit Override');
+  const colourInput = page.locator('#edit-text-colour-input');
+  const savedColour = await colourInput.inputValue();
+  await colourInput.fill('#654321');
+  await submitRejectedSave('/api/v1/user/settings/stage_direction_overrides', 'PATCH');
+  await expect(colourInput).toHaveValue('#654321');
+  // Then save for real, so that a successful edit is covered too
+  await colourInput.fill(savedColour);
+  await confirmModal(page);
+  await waitForModalClosed(page);
 });
 
 test('deletes the stage direction override', async () => {
@@ -265,7 +319,64 @@ test('deletes the stage direction override', async () => {
 test('switches to Cue Colour Preferences tab', async () => {
   await page.click('.nav-link:has-text("Cue Colour Preferences")');
   await expect(page.locator('.tab-pane.active')).toContainText(/cue/i);
+});
+
+test('creates a cue colour override, which is then listed', async () => {
+  // Spec 08 leaves LX as the only cue type of the main show
+  const newButton = page.locator('#cue-colour-table thead button:has-text("New Override")');
+  await newButton.click();
+  await waitForModal(page, 'Add New Cue Colour Override');
+  await page.locator('.modal.show select').selectOption({ index: 1 });
+  await confirmModal(page);
+  await expect(page.locator('#new-colour-input')).toBeVisible({ timeout: 5_000 });
+  await page.fill('#new-colour-input', '#00ff00');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await expect(page.locator('#cue-colour-table tbody .cue-button-example')).toHaveCSS(
+    'background-color',
+    'rgb(0, 255, 0)'
+  );
+  // Nothing is left to override, so another one can't be added
+  await expect(newButton).toBeDisabled();
   await docShot(page, 'user_settings/cue_colour_preferences_tab');
+});
+
+test('the cue colour override is applied to the cue type', async () => {
+  await page.goto(`${UI_BASE}/show-config/cues`);
+  await waitForAppReady(page);
+  await page.getByRole('tab', { name: 'Cue Types' }).click();
+  await expect(page.locator('#cue-types-table .chip')).toHaveCSS(
+    'background-color',
+    'rgb(0, 255, 0)',
+    { timeout: 10_000 }
+  );
+});
+
+test('edits the cue colour override', async () => {
+  await page.goto(`${UI_BASE}/me`);
+  await waitForAppReady(page);
+  await page.click('.nav-link:has-text("Cue Colour Preferences")');
+  await page.locator('#cue-colour-table tbody button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit Cue Colour Override');
+  await expect(page.locator('#edit-colour-input')).toHaveValue('#00ff00');
+  await page.fill('#edit-colour-input', '#0000ff');
+  await submitRejectedSave('/api/v1/user/settings/cue_colour_overrides', 'PATCH');
+  await expect(page.locator('#edit-colour-input')).toHaveValue('#0000ff');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(page.locator('#cue-colour-table tbody .cue-button-example')).toHaveCSS(
+    'background-color',
+    'rgb(0, 0, 255)'
+  );
+});
+
+test('deletes the cue colour override', async () => {
+  await page.locator('#cue-colour-table tbody button:has-text("Delete")').click();
+  await waitForModal(page, 'Delete Override');
+  await page.click('.modal.show .modal-footer button:has-text("Delete")');
+  await waitForModalClosed(page);
+  await expect(page.locator('#cue-colour-table tbody .cue-button-example')).toHaveCount(0);
 });
 
 // ── Change Password ───────────────────────────────────────────────────────

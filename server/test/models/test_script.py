@@ -14,15 +14,8 @@ class TestScriptModels(DigiScriptTestCase):
     def test_stage_direction_style_pre_delete_hook(self):
         """Test that StageDirectionStyle.pre_delete() deletes associated user overrides.
 
-        This tests the query at lines 204-207:
-        session.scalars(
-            select(UserOverrides).where(
-                UserOverrides.settings_type == self.__tablename__
-            )
-        ).all()
-
-        We create a stage direction style, add user overrides for it, then delete
-        the style and verify the overrides are also deleted.
+        We create a stage direction style, add a user override for it, then delete
+        the style and verify the override is also deleted.
         """
         # Create test data
         with self._app.get_db().sessionmaker() as session:
@@ -54,7 +47,7 @@ class TestScriptModels(DigiScriptTestCase):
             override = UserOverrides(
                 user_id=user.id,
                 settings_type="stage_direction_styles",
-                settings='{"bold": false}',
+                settings=f'{{"id": {style_id}, "bold": false}}',
             )
             session.add(override)
             session.commit()

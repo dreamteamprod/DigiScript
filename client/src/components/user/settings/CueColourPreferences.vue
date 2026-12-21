@@ -177,6 +177,7 @@ import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { usePagination } from '@/composables/usePagination';
 import type { CueType } from '@/types/api/cues';
+import type { CueColourOverride } from '@/types/api/user';
 
 const userStore = useUserStore();
 const systemStore = useSystemStore();
@@ -213,15 +214,15 @@ const vNew$ = useVuelidate(vNewRules, newFormState);
 const vEdit$ = useVuelidate(vEditRules, editFormState);
 
 const tableData = computed(() =>
-  userStore.cueColourOverrides.filter((item) =>
-    cueTypes.value.map((t) => t.id).includes(item.cue_type_id ?? -1)
+  userStore.effectiveCueColourOverrides.filter((item) =>
+    cueTypes.value.map((t) => t.id).includes(item.settings.id)
   )
 );
 
 const overrideChoices = computed(() => [
   { value: null, text: 'Please select a cue type', disabled: true },
   ...cueTypes.value
-    .filter((t) => !userStore.cueColourOverrides.map((o) => o.cue_type_id).includes(t.id))
+    .filter((t) => !userStore.cueColourOverrides.map((o) => o.settings.id).includes(t.id))
     .map((t) => ({ value: t.id, text: `${t.prefix} - ${t.description}` })),
 ]);
 
@@ -276,12 +277,14 @@ async function onSubmitNewOverride(): Promise<void> {
 
   isSubmittingNew.value = true;
   try {
-    await userStore.addCueColourOverride({
+    const done = await userStore.addCueColourOverride({
       cueTypeId: newFormState.value.cueTypeId,
       colour: newFormState.value.colour,
     });
-    newModal.value?.hide();
-    resetNewFormState();
+    if (done) {
+      newModal.value?.hide();
+      resetNewFormState();
+    }
   } catch (e) {
     log.error('Error adding cue colour override:', e);
   } finally {
@@ -295,12 +298,14 @@ async function onSubmitEditOverride(): Promise<void> {
 
   isSubmittingEdit.value = true;
   try {
-    await userStore.updateCueColourOverride({
+    const saved = await userStore.updateCueColourOverride({
       id: editFormState.value.id,
       colour: editFormState.value.colour,
     });
-    editModal.value?.hide();
-    resetEditFormState();
+    if (saved) {
+      editModal.value?.hide();
+      resetEditFormState();
+    }
   } catch (e) {
     log.error('Error updating cue colour override:', e);
   } finally {
@@ -308,14 +313,7 @@ async function onSubmitEditOverride(): Promise<void> {
   }
 }
 
-function openEditForm(data: {
-  item: {
-    id: number;
-    cue_type_id: number | null;
-    colour: string | null;
-    settings: { id: number; colour: string };
-  };
-}): void {
+function openEditForm(data: { item: CueColourOverride }): void {
   const { settings, id } = data.item;
   editFormState.value = { id, cueTypeId: settings.id, colour: settings.colour };
   editModal.value?.show();

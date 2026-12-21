@@ -30,7 +30,7 @@ class CueType(db.Model, DeleteMixin):
     )
 
     def pre_delete(self, session):
-        UserOverridesRegistry.cleanup_overrides(session, self.__tablename__)
+        UserOverridesRegistry.cleanup_overrides(session, self.__tablename__, self.id)
 
     def post_delete(self, session):
         pass

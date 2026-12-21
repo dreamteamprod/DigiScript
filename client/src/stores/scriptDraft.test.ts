@@ -8,7 +8,7 @@ import { useWebSocketStore } from './websocket';
 import { bytesToBase64 } from '@/js/yjs/base64';
 import { toast } from '@/js/toast';
 
-const sendObj = vi.fn((_data: object) => true);
+const sendObj = vi.fn((_data: { OP: string; DATA: Record<string, unknown> }) => true);
 vi.mock('@/composables/useWebSocket', () => ({
   useWebSocket: () => ({ sendObj, connect: vi.fn() }),
 }));
@@ -482,7 +482,9 @@ describe('scriptDraft store', () => {
     const store = useScriptDraftStore();
     store.joinScriptRoom();
 
-    store.roomMembers({ members: [{ user_id: 1, username: 'tim', role: 'editor' }] });
+    store.roomMembers({
+      members: [{ user_id: 1, username: 'tim', role: 'editor', client_id: 'client-a' }],
+    });
 
     expect(store.members).toHaveLength(1);
     expect(store.members[0].username).toBe('tim');

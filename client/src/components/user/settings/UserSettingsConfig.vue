@@ -125,7 +125,7 @@
               />
             </BFormGroup>
 
-            <BButtonGroup size="md" style="float: right">
+            <BButtonGroup style="float: right">
               <BButton type="reset" variant="danger" :disabled="!formDirty">Reset</BButton>
               <BButton type="submit" variant="primary" :disabled="!formDirty || v$.$anyError">
                 Submit
@@ -160,7 +160,13 @@ const { validationState } = useFormValidation();
 
 const loaded = ref(false);
 
-const defaultState = (): UserSettings => ({
+// The settings this form edits; the rest of UserSettings is managed elsewhere
+type FormSettings = Omit<
+  UserSettings,
+  'table_page_sizes' | 'default_sd_text_colour' | 'default_sd_background_colour'
+>;
+
+const defaultState = (): FormSettings => ({
   enable_script_auto_save: false,
   script_auto_save_interval: 10,
   cue_position_right: false,
@@ -171,9 +177,9 @@ const defaultState = (): UserSettings => ({
   show_current_cue_footer: true,
 });
 
-const state = ref<UserSettings>(defaultState());
+const state = ref<FormSettings>(defaultState());
 
-const textAlignmentOptions = [
+const textAlignmentOptions: Array<{ value: number; text: string }> = [
   { value: TEXT_ALIGNMENT.LEFT, text: 'Left' },
   { value: TEXT_ALIGNMENT.CENTER, text: 'Center' },
   { value: TEXT_ALIGNMENT.RIGHT, text: 'Right' },
@@ -206,14 +212,14 @@ const rules = computed(() => ({
 }));
 
 const v$ = useVuelidate(rules, state);
-const savedSettings = ref<UserSettings>(defaultState());
+const savedSettings = ref<FormSettings>(defaultState());
 const formDirty = computed(
   () => JSON.stringify(state.value) !== JSON.stringify(savedSettings.value)
 );
 
 function resetForm(): void {
   loaded.value = false;
-  const settings = userStore.userSettings as UserSettings;
+  const settings = userStore.userSettings as FormSettings;
   savedSettings.value = { ...defaultState(), ...settings };
   state.value = { ...defaultState(), ...settings };
   v$.value.$reset();
@@ -223,7 +229,7 @@ function resetForm(): void {
 watch(() => userStore.userSettings, resetForm, { deep: true });
 
 onMounted(() => {
-  const settings = userStore.userSettings as UserSettings;
+  const settings = userStore.userSettings as FormSettings;
   savedSettings.value = { ...defaultState(), ...settings };
   state.value = { ...defaultState(), ...settings };
   loaded.value = true;

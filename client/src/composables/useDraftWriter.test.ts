@@ -6,6 +6,7 @@ import { useScriptDraftStore } from '@/stores/scriptDraft';
 import { useWebSocketStore } from '@/stores/websocket';
 import { DraftWriteError } from '@/js/yjs/draftWriter';
 import { ydocPagesToPlain } from '@/js/yjs/yjsSnapshot';
+import { asLineUid, asPartUid } from '@/js/yjs/testUids';
 
 vi.mock('@/composables/useWebSocket', () => ({
   useWebSocket: () => ({ sendObj: vi.fn((_data: object) => true), connect: vi.fn() }),
@@ -34,7 +35,9 @@ describe('useDraftWriter', () => {
     const writer = useDraftWriter();
 
     expect(() => writer.addLine(1, { lineType: 1 })).toThrow(DraftWriteError);
-    expect(() => writer.setPartText(1, 'a', 'b', 'text')).toThrow(/no open draft/);
+    expect(() => writer.setPartText(1, asLineUid('a'), asPartUid('b'), 'text')).toThrow(
+      /no open draft/
+    );
     try {
       writer.addLine(1, { lineType: 1 });
     } catch (e) {

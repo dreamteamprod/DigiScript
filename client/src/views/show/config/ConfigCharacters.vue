@@ -81,31 +81,32 @@
       id="new-character"
       ref="newCharacterModal"
       title="Add New Character"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || submittingNewCharacter"
       @show="resetNewForm"
       @hide="resetNewForm"
-      @ok="onSubmitNew"
+      @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
-          <BFormInput
-            id="new-name-input"
-            v-model="newFormState.name"
-            :state="newFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
-          <BFormInput id="new-description-input" v-model="newFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Played By" label-for="new-played-by-input" label-cols="4">
-          <BFormSelect
-            id="new-played-by-input"
-            v-model="newFormState.played_by"
-            :options="castOptions"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewCharacter">
+          <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
+            <BFormInput
+              id="new-name-input"
+              v-model="newFormState.name"
+              :state="newFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
+            <BFormInput id="new-description-input" v-model="newFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Played By" label-for="new-played-by-input" label-cols="4">
+            <BFormSelect
+              id="new-played-by-input"
+              v-model="newFormState.played_by"
+              :options="castOptions"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -113,10 +114,9 @@
       id="merge-character"
       ref="mergeCharacterModal"
       :title="`Merge ${mergeSourceCharacter?.name ?? 'Character'}`"
-      size="md"
       :ok-disabled="!mergeDestinationObject || mergingCharacter"
       @hide="resetMergeForm"
-      @ok="onSubmitMerge"
+      @ok.prevent="onSubmitMerge"
     >
       <p>
         Select a destination character. All script lines and group memberships from
@@ -127,6 +127,7 @@
         <VueMultiselect
           id="merge-destination-input"
           v-model="mergeDestinationObject"
+          :disabled="lockedMerge"
           :multiple="false"
           :options="mergeDestinationOptions"
           track-by="id"
@@ -140,30 +141,31 @@
       id="edit-character"
       ref="editCharacterModal"
       title="Edit Character"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditCharacter"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
-          <BFormInput
-            id="edit-name-input"
-            v-model="editFormState.name"
-            :state="editFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
-          <BFormInput id="edit-description-input" v-model="editFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Played By" label-for="edit-played-by-input" label-cols="4">
-          <BFormSelect
-            id="edit-played-by-input"
-            v-model="editFormState.played_by"
-            :options="castOptions"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditCharacter">
+          <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
+            <BFormInput
+              id="edit-name-input"
+              v-model="editFormState.name"
+              :state="editFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
+            <BFormInput id="edit-description-input" v-model="editFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Played By" label-for="edit-played-by-input" label-cols="4">
+            <BFormSelect
+              id="edit-played-by-input"
+              v-model="editFormState.played_by"
+              :options="castOptions"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
@@ -173,10 +175,11 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import VueMultiselect from 'vue-multiselect';
 import 'vue-multiselect/dist/vue-multiselect.css';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
 import { useConfirm } from '@/composables/useConfirm';
@@ -190,15 +193,30 @@ const showStore = useShowStore();
 const { confirm } = useConfirm();
 
 const { perPage, currentPage } = usePagination(15, 'config_characters');
-const submittingNewCharacter = ref(false);
-const submittingEditCharacter = ref(false);
+const {
+  saving: submittingNewCharacter,
+  locked: lockedNewCharacter,
+  save: saveNewCharacter,
+  dismiss: dismissNewCharacter,
+} = useModalSave('new character');
+const {
+  saving: submittingEditCharacter,
+  locked: lockedEditCharacter,
+  save: saveEditCharacter,
+  dismiss: dismissEditCharacter,
+} = useModalSave('character changes');
 const deletingCharacter = ref(false);
 
 const newCharacterModal = ref<InstanceType<typeof BModal>>();
 const editCharacterModal = ref<InstanceType<typeof BModal>>();
 const mergeCharacterModal = ref<InstanceType<typeof BModal>>();
 
-const mergingCharacter = ref(false);
+const {
+  saving: mergingCharacter,
+  locked: lockedMerge,
+  save: saveMerge,
+  dismiss: dismissMerge,
+} = useModalSave('character merge');
 const mergeSourceCharacter = ref<Character | null>(null);
 const mergeDestinationObject = ref<Character | null>(null);
 
@@ -264,15 +282,17 @@ function editFieldState(key: keyof EditCharacterForm): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function resetNewForm(): void {
+function resetNewForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newFormState.value = { name: '', description: '', played_by: null };
-  submittingNewCharacter.value = false;
+  dismissNewCharacter();
   newV$.value.$reset();
 }
 
-function resetEditForm(): void {
+function resetEditForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = { id: null, showID: null, name: '', description: '', played_by: null };
-  submittingEditCharacter.value = false;
+  dismissEditCharacter();
   deletingCharacter.value = false;
   editV$.value.$reset();
 }
@@ -286,42 +306,28 @@ function openEditForm(character: Character): void {
   editCharacterModal.value?.show();
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(): Promise<void> {
   newV$.value.newFormState.$touch();
-  if (newV$.value.newFormState.$invalid || submittingNewCharacter.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingNewCharacter.value = true;
-  try {
-    await showStore.addCharacter(newFormState.value);
-    newCharacterModal.value?.hide();
-    resetNewForm();
-  } catch (error) {
-    log.error('Error submitting new character:', error);
-    event.preventDefault();
-  } finally {
-    submittingNewCharacter.value = false;
-  }
+  if (newV$.value.newFormState.$invalid) return;
+  await saveNewCharacter(
+    () => showStore.addCharacter(newFormState.value),
+    () => {
+      newCharacterModal.value?.hide();
+      resetNewForm();
+    }
+  );
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(): Promise<void> {
   editV$.value.editFormState.$touch();
-  if (editV$.value.editFormState.$invalid || submittingEditCharacter.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingEditCharacter.value = true;
-  try {
-    await showStore.updateCharacter(editFormState.value);
-    editCharacterModal.value?.hide();
-    resetEditForm();
-  } catch (error) {
-    log.error('Error submitting edit character:', error);
-    event.preventDefault();
-  } finally {
-    submittingEditCharacter.value = false;
-  }
+  if (editV$.value.editFormState.$invalid) return;
+  await saveEditCharacter(
+    () => showStore.updateCharacter(editFormState.value),
+    () => {
+      editCharacterModal.value?.hide();
+      resetEditForm();
+    }
+  );
 }
 
 function openMergeForm(character: Character): void {
@@ -330,28 +336,23 @@ function openMergeForm(character: Character): void {
   mergeCharacterModal.value?.show();
 }
 
-function resetMergeForm(): void {
+function resetMergeForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   mergeSourceCharacter.value = null;
   mergeDestinationObject.value = null;
-  mergingCharacter.value = false;
+  dismissMerge();
 }
 
-async function onSubmitMerge(event: Event): Promise<void> {
-  if (!mergeDestinationObject.value || mergingCharacter.value) {
-    event.preventDefault();
-    return;
-  }
-  mergingCharacter.value = true;
-  try {
-    await showStore.mergeCharacter(mergeSourceCharacter.value!.id, mergeDestinationObject.value.id);
-    mergeCharacterModal.value?.hide();
-    resetMergeForm();
-  } catch (error) {
-    log.error('Error merging character:', error);
-    event.preventDefault();
-  } finally {
-    mergingCharacter.value = false;
-  }
+async function onSubmitMerge(): Promise<void> {
+  const destination = mergeDestinationObject.value;
+  if (!destination) return;
+  await saveMerge(
+    () => showStore.mergeCharacter(mergeSourceCharacter.value!.id, destination.id),
+    () => {
+      mergeCharacterModal.value?.hide();
+      resetMergeForm();
+    }
+  );
 }
 
 async function deleteCharacter(character: Character): Promise<void> {

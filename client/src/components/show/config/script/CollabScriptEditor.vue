@@ -112,7 +112,10 @@
         <BCol cols="2">
           <BButtonGroup v-if="systemStore.isScriptEditor">
             <template v-if="scriptConfigStore.cutMode">
-              <BButton variant="warning" @click="stopCutting">Stop Cutting</BButton>
+              <!-- Disabled mid-save: the cuts still read as unsaved until it returns. -->
+              <BButton variant="warning" :disabled="cuttingSaveInProgress" @click="stopCutting">
+                Stop Cutting
+              </BButton>
               <BButton
                 variant="success"
                 :disabled="!cutsChanged || cuttingSaveInProgress"
@@ -355,6 +358,7 @@
 </template>
 
 <script setup lang="ts">
+import type { LineType } from '@/constants/lineTypes';
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import type { BModal } from 'bootstrap-vue-next';
 import { LINE_TYPES } from '@/constants/lineTypes';
@@ -866,7 +870,7 @@ function broadcastOpenLines(): void {
   draftStore.sendOpenLines(Array.from(editingLines.value), currentPage.value);
 }
 
-function beginEditingLine(lineUid: string): void {
+function beginEditingLine(lineUid: LineUid): void {
   editingLines.value.add(lineUid);
   broadcastOpenLines();
   // See ScriptEditor.vue's own beginEditingLine: the hovered checkbox is
@@ -875,7 +879,7 @@ function beginEditingLine(lineUid: string): void {
   hoveredIndex.value = null;
 }
 
-function doneEditingLine(lineUid: string): void {
+function doneEditingLine(lineUid: LineUid): void {
   editingLines.value.delete(lineUid);
   broadcastOpenLines();
 }
@@ -918,7 +922,7 @@ function navigateDown(index: number): void {
  * position, carrying the open-editor bookkeeping across to the new uid. Only ever
  * invoked for an unsaved line — CollabScriptLineEditor.vue disables the control
  * otherwise. */
-function retypeLine(oldUid: string, index: number, newType: number): void {
+function retypeLine(oldUid: LineUid, index: number, newType: LineType): void {
   // Resolved before the delete below, same as addNewLine/insertLineAt — at index 0
   // of page 2+, draftLines.value[index - 1] would be undefined (it only sees the
   // current page), but draftPages.previousLineOf looks back across pages.
@@ -936,7 +940,7 @@ function retypeLine(oldUid: string, index: number, newType: number): void {
   broadcastOpenLines();
 }
 
-function deleteLine(lineUid: string): void {
+function deleteLine(lineUid: LineUid): void {
   writer.deleteLine(currentPage.value, lineUid);
   editingLines.value.delete(lineUid);
   broadcastOpenLines();
@@ -948,7 +952,7 @@ function deleteLine(lineUid: string): void {
 // onMounted seeding (guarded on `line_parts.length === 0`) never runs for it. Seed the
 // character here instead, the same lookup addLinePart() does for a part added later.
 function seedFirstPart(
-  lineType: number,
+  lineType: LineType,
   anchor: DraftScriptLine | null | undefined
 ): { characterId?: number | null; characterGroupId?: number | null } | undefined {
   if (lineType !== LINE_TYPES.DIALOGUE || !anchor) return undefined;
@@ -959,7 +963,7 @@ function seedFirstPart(
   return undefined;
 }
 
-function addNewLine(lineType: number): void {
+function addNewLine(lineType: LineType): void {
   const insertIndex = draftLines.value.length;
   const prev = draftPages.previousLineOf(currentPage.value, insertIndex);
   const { lineUid } = writer.addLine(currentPage.value, {
@@ -972,7 +976,7 @@ function addNewLine(lineType: number): void {
   broadcastOpenLines();
 }
 
-function insertLineAt(index: number, lineType: number): void {
+function insertLineAt(index: number, lineType: LineType): void {
   const anchor: DraftScriptLine | undefined = draftLines.value[index];
   const { lineUid } = writer.addLine(currentPage.value, {
     lineType,
@@ -1012,7 +1016,7 @@ function findMemberLineOnCurrentPage(clientId: string | null): string | null {
   if (!clientId) return null;
   const uids = draftStore.remoteAwareness[clientId]?.openLineUids ?? [];
   if (uids.length === 0) return null;
-  const pageLineUids = new Set(draftLines.value.map((l) => l._uid));
+  const pageLineUids = new Set<string>(draftLines.value.map((l) => l._uid));
   return uids.find((uid) => pageLineUids.has(uid)) ?? null;
 }
 

@@ -19,7 +19,7 @@ import {
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
-import { LINE_TYPES } from '@/constants/lineTypes';
+import { LINE_TYPES, type LineType } from '@/constants/lineTypes';
 import type { Cue } from '@/types/api/cues';
 import type { ScriptLine } from '@/types/api/script';
 import type { ActiveCueCard } from '@/types/cueCard';
@@ -35,7 +35,7 @@ const characters = [
 
 function line(
   id: number,
-  type: string,
+  type: LineType,
   characterId: number | null,
   text: string,
   overrides: Partial<ScriptLine> = {}
@@ -58,12 +58,12 @@ function line(
       },
     ],
     ...overrides,
-  } as ScriptLine;
+  };
 }
 
 function mountEditor(current: ScriptLine, previous: ScriptLine | null, page: ScriptLine[]) {
   const scriptStore = useScriptStore();
-  scriptStore.scriptPages = { 1: page } as never;
+  scriptStore.script = { 1: page };
   return mount(ScriptLineCueEditor, {
     props: {
       line: current,
@@ -123,6 +123,15 @@ describe('ScriptLineCueEditor tagged stage directions (B6)', () => {
     expect(dialogueWrapper.find('.tagged-sd-heading').exists()).toBe(false);
     expect(dialogueWrapper.text()).not.toContain('Alice');
     expect(dialogueWrapper.text()).toContain('Hello there.');
+  });
+
+  it('looks past an untagged direction to the last speaker on the page', () => {
+    const first = line(1, LINE_TYPES.DIALOGUE, 1, 'Hello.');
+    const sd = line(2, LINE_TYPES.STAGE_DIRECTION, null, 'Pause.');
+    const next = line(3, LINE_TYPES.DIALOGUE, 1, 'Again.');
+    const w = mountEditor(next, sd, [first, sd, next]);
+
+    expect(w.text()).not.toContain('Alice');
   });
 
   it('shows the name again when a different speaker follows a tagged direction', () => {
@@ -1292,7 +1301,7 @@ describe('ScriptLineCueEditor cue colours and stage direction styles', () => {
       '1': [cueOn(5, 1, '14'), cueOn(6, 1, '15', { group_id: 9, sort_order: 0 }), cueOn(7, 2, '3')],
     };
     store.cueGroups = [{ id: 9, cue_type_id: 1, label_override: null }];
-    useUserStore().cueColourOverrides = [{ cue_type_id: 1, colour: '#123456' }] as never;
+    useUserStore().cueColourOverrides = [{ id: 7, settings: { id: 1, colour: '#123456' } }];
     const w = mountLine(line(1, LINE_TYPES.DIALOGUE, 1, 'Hello'));
 
     expect(w.find('[data-cue-id="5"]').attributes('style')).toContain(
@@ -1338,8 +1347,11 @@ describe('ScriptLineCueEditor cue colours and stage direction styles', () => {
   it('lets a person\u2019s own version of the style win', () => {
     useScriptStore().stageDirectionStyles = [STYLE] as never;
     useUserStore().stageDirectionStyleOverrides = [
-      { settings: { ...STYLE, bold: false, text_format: 'lower', text_colour: '#0000ff' } },
-    ] as never;
+      {
+        id: 1,
+        settings: { ...STYLE, bold: false, text_format: 'lower', text_colour: '#0000ff' },
+      },
+    ];
     const w = mountLine(
       line(1, LINE_TYPES.STAGE_DIRECTION, null, 'LIGHTS UP', { stage_direction_style_id: 5 })
     );

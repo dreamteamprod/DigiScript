@@ -109,6 +109,17 @@ export async function waitForModal(page: Page, title: string | RegExp): Promise<
     .waitFor({ timeout: 5_000 });
 }
 
+/**
+ * Wait until a modal has taken focus, which BootstrapVueNext does once its open transition ends.
+ * Use before filling a field that is then captured with `docShot()`: filling earlier lets the
+ * modal take focus back, so the field's focus ring is in the screenshot on some runs only.
+ */
+export async function waitForModalFocus(page: Page, title: string | RegExp): Promise<void> {
+  await expect(
+    page.locator('.modal.show', { has: page.locator('.modal-title', { hasText: title }) })
+  ).toBeFocused();
+}
+
 /** Click the OK/confirm button in the currently open Bootstrap modal. */
 export async function confirmModal(page: Page): Promise<void> {
   await page.click('.modal.show .modal-footer button.btn-primary');
@@ -119,8 +130,11 @@ export async function cancelModal(page: Page): Promise<void> {
   await page.click('.modal.show .modal-footer button:has-text("Cancel")');
 }
 
-/** Wait for the currently-open Bootstrap modal to fully close. */
-export async function waitForModalClosed(page: Page, timeout = 5_000): Promise<void> {
+/**
+ * Wait for the currently-open Bootstrap modal to fully close. Modals that save on OK stay open
+ * until the server replies, so this allows for a slow save.
+ */
+export async function waitForModalClosed(page: Page, timeout = 10_000): Promise<void> {
   await page.waitForSelector('.modal.show', { state: 'detached', timeout });
 }
 
@@ -294,6 +308,12 @@ export async function expectCardLineKeyboardNavigation(
     await expect(textInput).toBeFocused({ timeout: 5_000 });
     await expect(card.locator('.keyboard-hint')).toBeVisible();
     await expect(card.locator('.keyboard-hint-row')).toBeHidden();
+    // Losing focus hides the hint without resizing the card, so buttons stay put.
+    const focusedHeight = (await card.boundingBox())!.height;
+    await textInput.blur();
+    await expect(card.locator('.keyboard-hint')).toBeHidden();
+    expect((await card.boundingBox())!.height).toBe(focusedHeight);
+    await textInput.focus();
     // ...and Down comes back to the cue/gap line, focusing its card again.
     await page.keyboard.press('ArrowDown');
     await expect(textInput).toHaveCount(0, { timeout: 5_000 });

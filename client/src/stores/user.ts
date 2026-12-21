@@ -6,13 +6,30 @@ import { toast } from '@/js/toast';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useSystemStore } from '@/stores/system';
 import router from '@/router';
-import type { User, UserSettings, CueColourOverride } from '@/types/api/user';
-import type { StageDirectionStyle } from '@/types/api/script';
+import type {
+  User,
+  UserSettings,
+  CueColourOverride,
+  StageDirectionStyleOverride,
+  StageDirectionStyleOverrideCreate,
+  StageDirectionStyleOverrideUpdate,
+} from '@/types/api/user';
 
 const TOKEN_KEY = 'digiscript_auth_token';
 
 function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
+}
+
+/**
+ * Log a failed request, and return the server's explanation of it, or the fallback if it
+ * didn't send one.
+ */
+async function errorMessage(response: Response, fallback: string): Promise<string> {
+  const body = await response.json().catch(() => null);
+  const message = body?.message || fallback;
+  log.error(`${fallback} (${response.status}): ${message}`);
+  return message;
 }
 
 export const useUserStore = defineStore('user', {
@@ -22,12 +39,25 @@ export const useUserStore = defineStore('user', {
     currentRbac: null as Record<string, [number, number][]> | null,
     users: [] as User[],
     tokenRefreshInterval: null as ReturnType<typeof setInterval> | null,
-    userSettings: {} as UserSettings | Record<string, unknown>,
-    stageDirectionStyleOverrides: [] as StageDirectionStyle[],
+    userSettings: {} as Partial<UserSettings>,
+    stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
   }),
   getters: {
     isAuthenticated: (state): boolean => state.authToken !== null,
+    /**
+     * The cue colour override which applies to each cue type. Older data can hold several
+     * for one type, in which case the newest wins and the others are not shown.
+     */
+    effectiveCueColourOverrides: (state): CueColourOverride[] => {
+      const newest = new Map<number, CueColourOverride>();
+      for (const override of state.cueColourOverrides) {
+        if (override.id > (newest.get(override.settings.id)?.id ?? 0)) {
+          newest.set(override.settings.id, override);
+        }
+      }
+      return [...newest.values()];
+    },
   },
   actions: {
     _setToken(t: string): void {
@@ -107,6 +137,12 @@ export const useUserStore = defineStore('user', {
         pendingAuthentication: true,
       });
 
+      // Leave the page now, not after the server replies: the UI already shows signed
+      // out, so a late redirect would undo wherever the user clicked next (e.g. Login).
+      if (router.currentRoute.value.path !== '/') {
+        router.push('/');
+      }
+
       if (token) {
         try {
           const response = await fetch(makeURL('/api/v1/auth/logout'), {
@@ -126,10 +162,6 @@ export const useUserStore = defineStore('user', {
       }
 
       toast.success('Successfully logged out!');
-
-      if (router.currentRoute.value.path !== '/') {
-        router.push('/');
-      }
     },
 
     async refreshToken(): Promise<boolean> {
@@ -259,8 +291,8 @@ export const useUserStore = defineStore('user', {
     async updateDefaultStageDirectionStyle(
       backgroundColour: string | null,
       textColour: string | null
-    ): Promise<void> {
-      await fetch(makeURL('/api/v1/user/settings'), {
+    ): Promise<boolean> {
+      const response = await fetch(makeURL('/api/v1/user/settings'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -268,10 +300,13 @@ export const useUserStore = defineStore('user', {
           default_sd_text_colour: textColour,
         }),
       });
+      if (response.ok) return true;
+      toast.error(await errorMessage(response, 'Unable to update default stage direction style'));
+      return false;
     },
 
     async updateTablePageSize(tableKey: string, value: number): Promise<void> {
-      const current = (this.userSettings as UserSettings).table_page_sizes ?? {};
+      const current = this.userSettings.table_page_sizes ?? {};
       await fetch(makeURL('/api/v1/user/settings'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -357,7 +392,9 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async addStageDirectionStyleOverride(style: Record<string, unknown>): Promise<void> {
+    async addStageDirectionStyleOverride(
+      style: StageDirectionStyleOverrideCreate
+    ): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -366,13 +403,18 @@ export const useUserStore = defineStore('user', {
       if (response.ok) {
         await this.getStageDirectionStyleOverrides();
         toast.success('Added new stage direction style override!');
+        return true;
       } else {
-        log.error('Unable to add stage direction style override');
-        toast.error('Unable to add new stage direction style override');
+        toast.error(
+          await errorMessage(response, 'Unable to add new stage direction style override')
+        );
+        return false;
       }
     },
 
-    async updateStageDirectionStyleOverride(style: Record<string, unknown>): Promise<void> {
+    async updateStageDirectionStyleOverride(
+      style: StageDirectionStyleOverrideUpdate
+    ): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -381,9 +423,10 @@ export const useUserStore = defineStore('user', {
       if (response.ok) {
         await this.getStageDirectionStyleOverrides();
         toast.success('Updated stage direction style override!');
+        return true;
       } else {
-        log.error('Unable to edit stage direction style override');
-        toast.error('Unable to edit stage direction style override');
+        toast.error(await errorMessage(response, 'Unable to edit stage direction style override'));
+        return false;
       }
     },
 
@@ -396,8 +439,9 @@ export const useUserStore = defineStore('user', {
         await this.getStageDirectionStyleOverrides();
         toast.success('Deleted stage direction style override!');
       } else {
-        log.error('Unable to delete stage direction style override');
-        toast.error('Unable to delete stage direction style override');
+        toast.error(
+          await errorMessage(response, 'Unable to delete stage direction style override')
+        );
       }
     },
 
@@ -411,7 +455,8 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async addCueColourOverride(override: Record<string, unknown>): Promise<void> {
+    /** Resolves to false if the override could not be saved and is worth trying again. */
+    async addCueColourOverride(override: Record<string, unknown>): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/cue_colour_overrides'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -420,13 +465,19 @@ export const useUserStore = defineStore('user', {
       if (response.ok) {
         await this.getCueColourOverrides();
         toast.success('Added new cue colour override!');
-      } else {
-        log.error('Unable to add cue colour override');
-        toast.error('Unable to add new cue colour override');
+        return true;
       }
+      if (response.status === 409) {
+        // Our list is out of date, so reload it to show the override which already exists
+        toast.error(await errorMessage(response, 'Unable to add new cue colour override'));
+        await this.getCueColourOverrides();
+        return true;
+      }
+      toast.error(await errorMessage(response, 'Unable to add new cue colour override'));
+      return false;
     },
 
-    async updateCueColourOverride(override: Record<string, unknown>): Promise<void> {
+    async updateCueColourOverride(override: Record<string, unknown>): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/cue_colour_overrides'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -435,9 +486,10 @@ export const useUserStore = defineStore('user', {
       if (response.ok) {
         await this.getCueColourOverrides();
         toast.success('Updated cue colour override!');
+        return true;
       } else {
-        log.error('Unable to edit cue colour override');
-        toast.error('Unable to edit cue colour override');
+        toast.error(await errorMessage(response, 'Unable to edit cue colour override'));
+        return false;
       }
     },
 
@@ -450,8 +502,7 @@ export const useUserStore = defineStore('user', {
         await this.getCueColourOverrides();
         toast.success('Deleted cue colour override!');
       } else {
-        log.error('Unable to delete cue colour override');
-        toast.error('Unable to delete cue colour override');
+        toast.error(await errorMessage(response, 'Unable to delete cue colour override'));
       }
     },
   },
