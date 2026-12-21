@@ -372,6 +372,21 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
                 400,
                 "background colour",
             ),
+            (
+                "empty_background_colour_when_enabled",
+                {
+                    "styleId": self.style_id,
+                    "bold": True,
+                    "italic": False,
+                    "underline": False,
+                    "textFormat": "default",
+                    "textColour": "#000000",
+                    "enableBackgroundColour": True,
+                    "backgroundColour": "",
+                },
+                400,
+                "background colour",
+            ),
         ]
 
         for name, payload, expected_status, expected_message in test_cases:
