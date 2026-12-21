@@ -283,10 +283,9 @@ export const useScriptStore = defineStore('script', {
         const data = await response.json();
         this.stageDirectionStyles = data.styles;
         return true;
-      } else {
-        log.error('Unable to load stage direction styles');
-        return false;
       }
+      log.error('Unable to load stage direction styles');
+      return false;
     },
 
     async addStageDirectionStyle(

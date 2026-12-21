@@ -899,3 +899,55 @@ describe('script store updateStageDirectionStyle', () => {
     expect(result).toBe(ok);
   });
 });
+
+describe('script store stage direction styles: the list cannot be reloaded after a save', () => {
+  const warning = 'Your change was saved, but the list could not be refreshed';
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  type Store = ReturnType<typeof useScriptStore>;
+  const saves: [string, (store: Store) => Promise<unknown>, string][] = [
+    [
+      'addStageDirectionStyle',
+      (s) => s.addStageDirectionStyle({} as never),
+      'Added new stage direction style!',
+    ],
+    [
+      'updateStageDirectionStyle',
+      (s) => s.updateStageDirectionStyle({ id: 1 } as never),
+      'Updated stage direction style!',
+    ],
+    [
+      'deleteStageDirectionStyle',
+      (s) => s.deleteStageDirectionStyle(1),
+      'Deleted stage direction style!',
+    ],
+  ];
+  const reloadFailures: [string, () => Promise<unknown>][] = [
+    ['rejects', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['answers with an error', async () => ({ ok: false, status: 500 })],
+  ];
+
+  describe.each(reloadFailures)('when the reload %s', (_, failure) => {
+    it.each(saves)(
+      '%s still succeeds, and warns that the list is stale',
+      async (_n, save, success) => {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValueOnce({ ok: true }).mockImplementationOnce(failure)
+        );
+
+        await save(useScriptStore());
+
+        expect(toast.success).toHaveBeenCalledWith(success);
+        expect(toast.warning).toHaveBeenCalledWith(warning);
+      }
+    );
+  });
+});

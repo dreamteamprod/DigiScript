@@ -197,13 +197,19 @@ test('a failed token refresh fails the save without logging the user out', async
   await page.route(save, (route) =>
     route.request().method() === 'PATCH' ? route.fulfill({ status: 401 }) : route.continue()
   );
-  await page.route(refresh, (route) => route.abort());
+  let refreshAttempts = 0;
+  await page.route(refresh, (route) => {
+    refreshAttempts++;
+    return route.abort();
+  });
   try {
     await confirmModal(page);
     await expect(
       page.locator('.v-toast__item', { hasText: 'Unable to update default stage direction style' })
     ).toBeVisible();
     await expect(page.locator('.v-toast__item', { hasText: 'session has expired' })).toHaveCount(0);
+    // The 401 must have been answered by a refresh, not just handed back
+    expect(refreshAttempts).toBeGreaterThan(0);
   } finally {
     await page.unroute(save);
     await page.unroute(refresh);

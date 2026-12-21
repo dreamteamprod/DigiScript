@@ -1,20 +1,21 @@
 import log from 'loglevel';
 import { toast } from '@/js/toast';
 
-const STALE_LIST_WARNING = 'Your change was saved, but the list could not be refreshed';
-
 /**
- * Reload after a change was saved. A failure here must not reach the caller, which would report
- * the save itself as having failed. A reload which resolves to `false`, or rejects, gives one
- * warning however many of them failed.
+ * Reload after a change was saved. The list getters log a failed response and return false
+ * rather than throwing, so both that and a throw leave a list stale. Neither must reach the
+ * caller, which would report the save itself as having failed. One warning is given however
+ * many of the reloads failed.
  */
-export async function reloadAfterSave(...reloads: (() => Promise<unknown>)[]): Promise<void> {
+export async function reloadAfterSave(...reloads: (() => Promise<boolean>)[]): Promise<void> {
+  let reloaded = true;
   try {
-    const results = [];
-    for (const reload of reloads) results.push(await reload());
-    if (results.includes(false)) toast.warning(STALE_LIST_WARNING);
+    for (const reload of reloads) {
+      if (!(await reload())) reloaded = false;
+    }
   } catch (error) {
     log.error('Unable to refresh after saving:', error);
-    toast.warning(STALE_LIST_WARNING);
+    reloaded = false;
   }
+  if (!reloaded) toast.warning('Your change was saved, but the list could not be refreshed');
 }

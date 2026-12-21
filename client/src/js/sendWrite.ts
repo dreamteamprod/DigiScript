@@ -31,7 +31,7 @@ export interface Write {
  */
 export async function sendWrite(
   { url, method, body, success, failure }: Write,
-  ...reloads: (() => Promise<unknown>)[]
+  ...reloads: (() => Promise<boolean>)[]
 ): Promise<boolean> {
   const response = await fetch(url, {
     method,

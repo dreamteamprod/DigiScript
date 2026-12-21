@@ -21,7 +21,7 @@ const TOKEN_KEY = 'digiscript_auth_token';
 
 /**
  * Only `unauthorised` means the session is over. A `failed` refresh says nothing about the
- * token, and carries either the server's response or the error from `fetch`.
+ * token, and carries either the server's response or whatever the attempt threw.
  */
 export type RefreshResult =
   | { status: 'refreshed' }
@@ -184,7 +184,7 @@ export const useUserStore = defineStore('user', {
         if (response.status === 401) return { status: 'unauthorised' };
         return { status: 'failed', response };
       } catch (error) {
-        log.error('Network error during token refresh:', error);
+        log.error('Error during token refresh:', error);
         return { status: 'failed', error };
       }
     },
@@ -384,10 +384,9 @@ export const useUserStore = defineStore('user', {
         const data = await response.json();
         this.stageDirectionStyleOverrides = data.overrides;
         return true;
-      } else {
-        log.error('Unable to load stage direction style overrides');
-        return false;
       }
+      log.error('Unable to load stage direction style overrides');
+      return false;
     },
 
     async addStageDirectionStyleOverride(
@@ -449,10 +448,9 @@ export const useUserStore = defineStore('user', {
         const data = await response.json();
         this.cueColourOverrides = data.overrides;
         return true;
-      } else {
-        log.error('Unable to load cue colour overrides');
-        return false;
       }
+      log.error('Unable to load cue colour overrides');
+      return false;
     },
 
     /** Resolves to false if the override could not be saved and is worth trying again. */
@@ -470,7 +468,12 @@ export const useUserStore = defineStore('user', {
       if (response.status === 409) {
         // Our list is out of date, so reload it to show the override which already exists
         toast.error(await errorMessage(response, 'Unable to add new cue colour override'));
-        await reloadAfterSave(() => this.getCueColourOverrides());
+        // Nothing was saved, so a failed reload is only worth logging
+        try {
+          await this.getCueColourOverrides();
+        } catch (error) {
+          log.error('Unable to reload cue colour overrides:', error);
+        }
         return true;
       }
       toast.error(await errorMessage(response, 'Unable to add new cue colour override'));
