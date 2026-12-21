@@ -171,6 +171,7 @@ test('opens New User modal', async () => {
   await waitForModal(page, 'Add New User');
   await expect(page.locator('.modal.show').getByLabel('Username')).toBeVisible();
   // New User and New Admin both mount CreateUser, so their ids must not collide
+  await expect(page.locator('input[id$="-username-input"]')).toHaveCount(2);
   const duplicateIds = await page.evaluate(() => {
     const ids = Array.from(document.querySelectorAll('[id]'), (el) => el.id);
     return ids.filter((id, i) => /(username|password)/.test(id) && ids.indexOf(id) !== i);
