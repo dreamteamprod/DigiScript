@@ -3,6 +3,7 @@ import log from 'loglevel';
 import { isEmpty } from 'lodash';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { reloadAfterSave } from '@/js/reloadAfterSave';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useSystemStore } from '@/stores/system';
 import router from '@/router';
@@ -40,19 +41,6 @@ async function errorMessage(response: Response, fallback: string): Promise<strin
   const message = body?.message || fallback;
   log.error(`${fallback} (${response.status}): ${message}`);
   return message;
-}
-
-/**
- * Reload a list after a change to it was saved. A failure here must not reach the caller,
- * which would report the save itself as having failed.
- */
-async function reloadAfterSave(reload: () => Promise<void>): Promise<void> {
-  try {
-    await reload();
-  } catch (error) {
-    log.error('Unable to refresh after saving:', error);
-    toast.warning('Your change was saved, but the list could not be refreshed');
-  }
 }
 
 export const useUserStore = defineStore('user', {
