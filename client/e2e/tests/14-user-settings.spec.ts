@@ -411,8 +411,8 @@ test('can log in with the new password', async () => {
 
   // Login with new password
   await page.goto(`${UI_BASE}/login`);
-  await page.fill('#username-input', 'admin');
-  await page.fill('#password-input', NEW_PASSWORD);
+  await page.fill('#login-username-input', 'admin');
+  await page.fill('#login-password-input', NEW_PASSWORD);
   await page.click('button:has-text("Login")');
   await page.waitForURL(`${UI_BASE}/`);
   await waitForAppReady(page);

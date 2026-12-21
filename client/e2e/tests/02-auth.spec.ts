@@ -34,26 +34,26 @@ test('login page renders correctly', async () => {
   await page.goto(`${UI_BASE}/login`);
   await waitForAppReady(page);
   await expect(page.locator('h3')).toHaveText('Login to DigiScript');
-  await expect(page.locator('#username-input')).toBeVisible();
-  await expect(page.locator('#password-input')).toBeVisible();
+  await expect(page.locator('#login-username-input')).toBeVisible();
+  await expect(page.locator('#login-password-input')).toBeVisible();
   await expect(page.locator('button:has-text("Login")')).toBeDisabled();
 });
 
 test('Login button is enabled once both fields are filled', async () => {
-  await page.fill('#username-input', ADMIN_USERNAME);
-  await page.fill('#password-input', ADMIN_PASSWORD);
+  await page.fill('#login-username-input', ADMIN_USERNAME);
+  await page.fill('#login-password-input', ADMIN_PASSWORD);
   await expect(page.locator('button:has-text("Login")')).toBeEnabled();
   await docShot(page, 'getting_started/user_login');
 });
 
 test('shows error message on wrong credentials', async () => {
-  await page.fill('#password-input', 'wrongpassword');
+  await page.fill('#login-password-input', 'wrongpassword');
   await page.click('button:has-text("Login")');
   await expect(page.locator('b:has-text("Login unsuccessful.")')).toBeVisible();
 });
 
 test('successful login redirects to home page', async () => {
-  await page.fill('#password-input', ADMIN_PASSWORD);
+  await page.fill('#login-password-input', ADMIN_PASSWORD);
   await page.click('button:has-text("Login")');
   await page.waitForURL(`${UI_BASE}/`);
   await waitForAppReady(page);

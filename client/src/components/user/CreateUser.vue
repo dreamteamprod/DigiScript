@@ -1,8 +1,8 @@
 <template>
   <BForm @submit.prevent="createUser">
-    <BFormGroup label="Username" label-for="username-input" label-cols="4">
+    <BFormGroup label="Username" :label-for="`${uid}-username-input`" label-cols="4">
       <BFormInput
-        id="username-input"
+        :id="`${uid}-username-input`"
         v-model="state.username"
         name="username-input"
         :state="fieldState('username')"
@@ -11,9 +11,9 @@
       <BFormInvalidFeedback>Required and must be a unique username.</BFormInvalidFeedback>
     </BFormGroup>
 
-    <BFormGroup label="Password" label-for="password-input" label-cols="4">
+    <BFormGroup label="Password" :label-for="`${uid}-password-input`" label-cols="4">
       <BFormInput
-        id="password-input"
+        :id="`${uid}-password-input`"
         v-model="state.password"
         name="password-input"
         type="password"
@@ -22,9 +22,13 @@
       <BFormInvalidFeedback>Required, between 8 and 72 characters.</BFormInvalidFeedback>
     </BFormGroup>
 
-    <BFormGroup label="Confirm Password" label-for="confirm-password-input" label-cols="4">
+    <BFormGroup
+      label="Confirm Password"
+      :label-for="`${uid}-confirm-password-input`"
+      label-cols="4"
+    >
       <BFormInput
-        id="confirm-password-input"
+        :id="`${uid}-confirm-password-input`"
         v-model="state.confirmPassword"
         name="confirm-password-input"
         type="password"
@@ -35,7 +39,7 @@
 
     <BFormGroup v-if="isFirstAdmin" label-cols="4">
       <BFormCheckbox
-        id="telemetry-enabled-input"
+        :id="`${uid}-telemetry-enabled-input`"
         v-model="state.telemetry_enabled"
         :unchecked-value="false"
       >
@@ -58,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, useId } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, minLength, sameAs, helpers } from '@vuelidate/validators';
 import { maxPasswordByteLength } from '@/js/customValidators';
@@ -75,6 +79,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'created_user'): void }>();
 
+// Per instance: the Users tab mounts this form twice (New User and New Admin)
+const uid = useId();
 const userStore = useUserStore();
 const { users } = storeToRefs(userStore);
 
