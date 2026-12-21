@@ -53,36 +53,42 @@
       :ok-disabled="newV$.newFormState.$invalid || isSubmittingNewTag"
       @show="resetNewTagForm"
       @hide="resetNewTagForm"
-      @ok="onSubmitNewTag"
+      @ok.prevent="onSubmitNewTag"
     >
       <BForm @submit.stop.prevent="onSubmitNewTag">
-        <BFormGroup label="Tag Name" label-for="new-tag-name" label-cols="4">
-          <BFormInput id="new-tag-name" v-model="newFormState.tag" :state="newFieldState('tag')" />
-          <BFormInvalidFeedback>
-            This is a required field and must be unique (case-insensitive).
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Colour" label-for="new-tag-colour" label-cols="4">
-          <BFormInput
-            id="new-tag-colour"
-            v-model="newFormState.colour"
-            type="color"
-            style="width: 60px"
-            :state="newFieldState('colour')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Preview" label-cols="4">
-          <span
-            class="tag-pill"
-            :style="{
-              backgroundColor: newFormState.colour,
-              color: contrastColor(newFormState.colour),
-            }"
-          >
-            {{ newFormState.tag || 'Tag Name' }}
-          </span>
-        </BFormGroup>
+        <fieldset :disabled="lockedNewTag">
+          <BFormGroup label="Tag Name" label-for="new-tag-name" label-cols="4">
+            <BFormInput
+              id="new-tag-name"
+              v-model="newFormState.tag"
+              :state="newFieldState('tag')"
+            />
+            <BFormInvalidFeedback>
+              This is a required field and must be unique (case-insensitive).
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Colour" label-for="new-tag-colour" label-cols="4">
+            <BFormInput
+              id="new-tag-colour"
+              v-model="newFormState.colour"
+              type="color"
+              style="width: 60px"
+              :state="newFieldState('colour')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Preview" label-cols="4">
+            <span
+              class="tag-pill"
+              :style="{
+                backgroundColor: newFormState.colour,
+                color: contrastColor(newFormState.colour),
+              }"
+            >
+              {{ newFormState.tag || 'Tag Name' }}
+            </span>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -92,40 +98,42 @@
       title="Edit Session Tag"
       :ok-disabled="editV$.editFormState.$invalid || isSubmittingEditTag"
       @hide="resetEditTagForm"
-      @ok="onSubmitEditTag"
+      @ok.prevent="onSubmitEditTag"
     >
       <BForm @submit.stop.prevent="onSubmitEditTag">
-        <BFormGroup label="Tag Name" label-for="edit-tag-name" label-cols="4">
-          <BFormInput
-            id="edit-tag-name"
-            v-model="editFormState.tag"
-            :state="editFieldState('tag')"
-          />
-          <BFormInvalidFeedback>
-            This is a required field and must be unique (case-insensitive).
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Colour" label-for="edit-tag-colour" label-cols="4">
-          <BFormInput
-            id="edit-tag-colour"
-            v-model="editFormState.colour"
-            type="color"
-            style="width: 60px"
-            :state="editFieldState('colour')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Preview" label-cols="4">
-          <span
-            class="tag-pill"
-            :style="{
-              backgroundColor: editFormState.colour,
-              color: contrastColor(editFormState.colour),
-            }"
-          >
-            {{ editFormState.tag || 'Tag Name' }}
-          </span>
-        </BFormGroup>
+        <fieldset :disabled="lockedEditTag">
+          <BFormGroup label="Tag Name" label-for="edit-tag-name" label-cols="4">
+            <BFormInput
+              id="edit-tag-name"
+              v-model="editFormState.tag"
+              :state="editFieldState('tag')"
+            />
+            <BFormInvalidFeedback>
+              This is a required field and must be unique (case-insensitive).
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Colour" label-for="edit-tag-colour" label-cols="4">
+            <BFormInput
+              id="edit-tag-colour"
+              v-model="editFormState.colour"
+              type="color"
+              style="width: 60px"
+              :state="editFieldState('colour')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Preview" label-cols="4">
+            <span
+              class="tag-pill"
+              :style="{
+                backgroundColor: editFormState.colour,
+                color: contrastColor(editFormState.colour),
+              }"
+            >
+              {{ editFormState.tag || 'Tag Name' }}
+            </span>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -189,6 +197,7 @@ import { ref, computed } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { contrastColor } from '@/js/utils';
 import log from 'loglevel';
 import { useSystemStore } from '@/stores/system';
@@ -202,8 +211,18 @@ const showStore = useShowStore();
 const { confirm } = useConfirm();
 
 const { perPage, currentPage } = usePagination(15, 'config_session_tags');
-const isSubmittingNewTag = ref(false);
-const isSubmittingEditTag = ref(false);
+const {
+  saving: isSubmittingNewTag,
+  locked: lockedNewTag,
+  save: saveNewTag,
+  dismiss: dismissNewTag,
+} = useModalSave('new session tag');
+const {
+  saving: isSubmittingEditTag,
+  locked: lockedEditTag,
+  save: saveEditTag,
+  dismiss: dismissEditTag,
+} = useModalSave('session tag changes');
 const isSubmittingDeleteTag = ref(false);
 
 const newTagModal = ref<InstanceType<typeof BModal>>();
@@ -280,15 +299,17 @@ function tagAlreadyExists(tagName: string): boolean {
   return existingTagNames.value.has(tagName.toLowerCase());
 }
 
-function resetNewTagForm(): void {
+function resetNewTagForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newFormState.value = { tag: '', colour: '#3498DB' };
-  isSubmittingNewTag.value = false;
+  dismissNewTag();
   newV$.value.$reset();
 }
 
-function resetEditTagForm(): void {
+function resetEditTagForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = { id: null, tag: '', colour: '#3498DB' };
-  isSubmittingEditTag.value = false;
+  dismissEditTag();
   editV$.value.$reset();
 }
 
@@ -299,42 +320,28 @@ function openEditTagForm(tag: SessionTag): void {
   editTagModal.value?.show();
 }
 
-async function onSubmitNewTag(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitNewTag(): Promise<void> {
   newV$.value.newFormState.$touch();
-  if (newV$.value.newFormState.$invalid || isSubmittingNewTag.value) {
-    event.preventDefault();
-    return;
-  }
-  isSubmittingNewTag.value = true;
-  try {
-    await showStore.addSessionTag(newFormState.value);
-    newTagModal.value?.hide();
-    resetNewTagForm();
-  } catch (error) {
-    log.error('Error adding session tag:', error);
-    event.preventDefault();
-  } finally {
-    isSubmittingNewTag.value = false;
-  }
+  if (newV$.value.newFormState.$invalid) return;
+  await saveNewTag(
+    () => showStore.addSessionTag(newFormState.value),
+    () => {
+      newTagModal.value?.hide();
+      resetNewTagForm();
+    }
+  );
 }
 
-async function onSubmitEditTag(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitEditTag(): Promise<void> {
   editV$.value.editFormState.$touch();
-  if (editV$.value.editFormState.$invalid || isSubmittingEditTag.value) {
-    event.preventDefault();
-    return;
-  }
-  isSubmittingEditTag.value = true;
-  try {
-    await showStore.updateSessionTag(editFormState.value);
-    editTagModal.value?.hide();
-    resetEditTagForm();
-  } catch (error) {
-    log.error('Error updating session tag:', error);
-    event.preventDefault();
-  } finally {
-    isSubmittingEditTag.value = false;
-  }
+  if (editV$.value.editFormState.$invalid) return;
+  await saveEditTag(
+    () => showStore.updateSessionTag(editFormState.value),
+    () => {
+      editTagModal.value?.hide();
+      resetEditTagForm();
+    }
+  );
 }
 
 async function deleteTag(tag: SessionTag): Promise<void> {

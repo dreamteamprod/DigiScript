@@ -267,11 +267,25 @@ test('logging in as a different user on this tab, without a reload, gives it a n
   const before = await readUUID();
   expect(before).toBeTruthy();
 
+  // Hold the server's reply, so Login is clicked while the logout is still in flight.
+  let releaseLogout = () => {};
+  const logoutHeld = new Promise<void>((resolve) => (releaseLogout = resolve));
+  await page.route('**/api/v1/auth/logout', async (route) => {
+    await logoutHeld;
+    await route.continue();
+  });
+
   await page.locator('nav').getByText(ADMIN_USERNAME).click();
   await page.click('button:has-text("Sign Out")');
   await expect(page.locator('a:has-text("Login")')).toBeVisible({ timeout: 5_000 });
   // No page load: follow the in-app Login link.
   await page.click('a:has-text("Login")');
+  await page.waitForURL(`${UI_BASE}/login`);
+  releaseLogout();
+  // The toast shows once the app has handled the reply, so any late redirect has happened.
+  await expect(page.locator('.v-toast__item:has-text("Successfully logged out!")')).toBeVisible();
+  await expect(page).toHaveURL(`${UI_BASE}/login`);
+  await page.unroute('**/api/v1/auth/logout');
   await page.fill('#username-input', 'testuser');
   await page.fill('#password-input', 'testpassword');
   await page.click('button:has-text("Login")');

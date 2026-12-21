@@ -62,29 +62,32 @@
       :ok-disabled="newV$.newFormState.$invalid || submittingNewGroup"
       @show="resetNewForm"
       @hide="resetNewForm"
-      @ok="onSubmitNew"
+      @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
-          <BFormInput
-            id="new-name-input"
-            v-model="newFormState.name"
-            :state="newFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
-          <BFormInput id="new-description-input" v-model="newFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Characters" label-for="new-characters-input" label-cols="4">
-          <VueMultiselect
-            v-model="newCharacterObjects"
-            :multiple="true"
-            :options="showStore.characterList"
-            track-by="id"
-            label="name"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewGroup">
+          <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
+            <BFormInput
+              id="new-name-input"
+              v-model="newFormState.name"
+              :state="newFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-description-input" label-cols="4">
+            <BFormInput id="new-description-input" v-model="newFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Characters" label-for="new-characters-input" label-cols="4">
+            <VueMultiselect
+              v-model="newCharacterObjects"
+              :disabled="lockedNewGroup"
+              :multiple="true"
+              :options="showStore.characterList"
+              track-by="id"
+              label="name"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -94,29 +97,32 @@
       title="Edit Character Group"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditGroup"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
-          <BFormInput
-            id="edit-name-input"
-            v-model="editFormState.name"
-            :state="editFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
-          <BFormInput id="edit-description-input" v-model="editFormState.description" />
-        </BFormGroup>
-        <BFormGroup label="Characters" label-for="edit-characters-input" label-cols="4">
-          <VueMultiselect
-            v-model="editCharacterObjects"
-            :multiple="true"
-            :options="showStore.characterList"
-            track-by="id"
-            label="name"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditGroup">
+          <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
+            <BFormInput
+              id="edit-name-input"
+              v-model="editFormState.name"
+              :state="editFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-description-input" label-cols="4">
+            <BFormInput id="edit-description-input" v-model="editFormState.description" />
+          </BFormGroup>
+          <BFormGroup label="Characters" label-for="edit-characters-input" label-cols="4">
+            <VueMultiselect
+              v-model="editCharacterObjects"
+              :disabled="lockedEditGroup"
+              :multiple="true"
+              :options="showStore.characterList"
+              track-by="id"
+              label="name"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </span>
@@ -133,6 +139,7 @@ import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import VueMultiselect from 'vue-multiselect';
 import 'vue-multiselect/dist/vue-multiselect.css';
 import log from 'loglevel';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
 import { useConfirm } from '@/composables/useConfirm';
@@ -145,8 +152,18 @@ const { confirm } = useConfirm();
 
 const loading = ref(true);
 const { perPage, currentPage } = usePagination(15, 'config_character_groups');
-const submittingNewGroup = ref(false);
-const submittingEditGroup = ref(false);
+const {
+  saving: submittingNewGroup,
+  locked: lockedNewGroup,
+  save: saveNewGroup,
+  dismiss: dismissNewGroup,
+} = useModalSave('new character group');
+const {
+  saving: submittingEditGroup,
+  locked: lockedEditGroup,
+  save: saveEditGroup,
+  dismiss: dismissEditGroup,
+} = useModalSave('character group changes');
 const deletingGroup = ref(false);
 
 const newGroupModal = ref<InstanceType<typeof BModal>>();
@@ -191,17 +208,19 @@ function editFieldState(key: keyof EditGroupForm): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function resetNewForm(): void {
+function resetNewForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newCharacterObjects.value = [];
   newFormState.value = { name: '', description: '', characters: [] };
-  submittingNewGroup.value = false;
+  dismissNewGroup();
   newV$.value.$reset();
 }
 
-function resetEditForm(): void {
+function resetEditForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editCharacterObjects.value = [];
   editFormState.value = { id: null, name: '', description: '', characters: [] };
-  submittingEditGroup.value = false;
+  dismissEditGroup();
   deletingGroup.value = false;
   editV$.value.$reset();
 }
@@ -217,50 +236,36 @@ function openEditForm(group: CharacterGroup): void {
   editGroupModal.value?.show();
 }
 
-async function onSubmitNew(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitNew(): Promise<void> {
   newV$.value.newFormState.$touch();
-  if (newV$.value.newFormState.$invalid || submittingNewGroup.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingNewGroup.value = true;
-  try {
-    const payload = {
-      ...newFormState.value,
-      characters: newCharacterObjects.value.map((c) => c.id),
-    };
-    await showStore.addCharacterGroup(payload);
-    newGroupModal.value?.hide();
-    resetNewForm();
-  } catch (error) {
-    log.error('Error submitting new character group:', error);
-    event.preventDefault();
-  } finally {
-    submittingNewGroup.value = false;
-  }
+  if (newV$.value.newFormState.$invalid) return;
+  const payload = {
+    ...newFormState.value,
+    characters: newCharacterObjects.value.map((c) => c.id),
+  };
+  await saveNewGroup(
+    () => showStore.addCharacterGroup(payload),
+    () => {
+      newGroupModal.value?.hide();
+      resetNewForm();
+    }
+  );
 }
 
-async function onSubmitEdit(event: BvTriggerableEvent): Promise<void> {
+async function onSubmitEdit(): Promise<void> {
   editV$.value.editFormState.$touch();
-  if (editV$.value.editFormState.$invalid || submittingEditGroup.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingEditGroup.value = true;
-  try {
-    const payload = {
-      ...editFormState.value,
-      characters: editCharacterObjects.value.map((c) => c.id),
-    };
-    await showStore.updateCharacterGroup(payload);
-    editGroupModal.value?.hide();
-    resetEditForm();
-  } catch (error) {
-    log.error('Error submitting edit character group:', error);
-    event.preventDefault();
-  } finally {
-    submittingEditGroup.value = false;
-  }
+  if (editV$.value.editFormState.$invalid) return;
+  const payload = {
+    ...editFormState.value,
+    characters: editCharacterObjects.value.map((c) => c.id),
+  };
+  await saveEditGroup(
+    () => showStore.updateCharacterGroup(payload),
+    () => {
+      editGroupModal.value?.hide();
+      resetEditForm();
+    }
+  );
 }
 
 async function deleteCharacterGroup(group: CharacterGroup): Promise<void> {

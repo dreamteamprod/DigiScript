@@ -2,10 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useUserStore } from './user';
 import { useWebSocketStore } from './websocket';
+import router from '@/router';
 
 // An in-app logout followed by a login (no page reload) must re-authenticate the
 // existing WebSocket, so the server can settle ownership (and, for a different
-// user, move this tab to a fresh client id).
+// user, move this tab to a fresh client id). Logout must also leave the page before
+// the server replies.
 
 vi.mock('@/router', () => ({
   default: { currentRoute: { value: { path: '/' } }, push: vi.fn() },
@@ -14,8 +16,10 @@ vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }));
 
-describe('logout then login re-authenticates the WebSocket', () => {
+describe('logout', () => {
   beforeEach(() => {
+    vi.mocked(router.push).mockClear();
+    router.currentRoute.value.path = '/';
     setActivePinia(createPinia());
     localStorage.clear();
     vi.stubGlobal(
@@ -44,5 +48,28 @@ describe('logout then login re-authenticates the WebSocket', () => {
     localStorage.setItem('digiscript_auth_token', 'new-token');
     wsStore.triggerAuthentication();
     expect(send).toHaveBeenCalledWith({ OP: 'AUTHENTICATE', DATA: { token: 'new-token' } });
+  });
+
+  // Redirecting after the server replied undid any navigation the user made meanwhile.
+  it('leaves a protected page without waiting for the server', async () => {
+    let reply: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        url.includes('/auth/logout')
+          ? new Promise<Response>((resolve) => (reply = resolve))
+          : Promise.resolve(new Response('{}', { status: 200 }))
+      )
+    );
+    router.currentRoute.value.path = '/config';
+    const userStore = useUserStore();
+    userStore._setToken('old-token');
+
+    const loggingOut = userStore.logout();
+    expect(router.push).toHaveBeenCalledWith('/');
+
+    reply(new Response('{}', { status: 200 }));
+    await loggingOut;
+    expect(router.push).toHaveBeenCalledTimes(1);
   });
 });
