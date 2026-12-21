@@ -122,7 +122,7 @@ export default function setupHttpInterceptor(): void {
 
       if (response.status === 401 && !isLogoutRequest && !isLoginRequest) {
         log.warn('Received 401 Unauthorized response');
-        return handle401Response(resource, newOptions, userStore, isRefreshRequest, response);
+        return await handle401Response(resource, newOptions, userStore, isRefreshRequest, response);
       }
 
       return response;
