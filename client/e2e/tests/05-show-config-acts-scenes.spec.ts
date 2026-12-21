@@ -121,6 +121,11 @@ test('creates Scene 2 in Act 1', async () => {
   await confirmModal(page);
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("Scene 2")').first()).toBeVisible();
+  // One row each: Scene 1 starts the act's chain, Scene 2 is not linked to it.
+  await expect(page.locator('#scene-table tbody tr td:first-child')).toHaveText([
+    'Scene 1',
+    'Scene 2',
+  ]);
   await docShot(page, 'config_show/scenes_overview');
 });
 
