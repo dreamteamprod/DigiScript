@@ -62,6 +62,15 @@ describe('ConfigScenes scene table', () => {
     expect(names).toEqual(['Scene 11', 'Scene 12', 'Scene 21']);
   });
 
+  it('lists a scene once when a chain runs into another act', async () => {
+    const names = await listedScenes(
+      [act(1, 11, 2), act(2, 22)],
+      [scene(11, 1, 21), scene(21, 2), scene(22, 2)]
+    );
+
+    expect(names).toEqual(['Scene 11', 'Scene 21', 'Scene 22']);
+  });
+
   it('stops when the chain loops back on itself', async () => {
     const names = await listedScenes([act(1, 11)], [scene(11, 1, 12), scene(12, 1, 11)]);
 

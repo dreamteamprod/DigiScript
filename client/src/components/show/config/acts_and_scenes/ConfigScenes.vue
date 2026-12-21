@@ -345,7 +345,10 @@ function getScenesForAct(actId: number): Scene[] {
   return [...scenes];
 }
 
-const sceneTableItems = computed((): Scene[] => getActOrder().flatMap(getScenesForAct));
+// Deduplicated across acts too, in case a chain runs into another act's scenes.
+const sceneTableItems = computed((): Scene[] => [
+  ...new Set(getActOrder().flatMap(getScenesForAct)),
+]);
 
 const actOptions = computed(() => [
   { value: null, text: 'Please select an option', disabled: true },
