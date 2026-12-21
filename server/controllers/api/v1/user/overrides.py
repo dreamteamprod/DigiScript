@@ -20,6 +20,9 @@ from utils.web.web_decorators import api_authenticated
 
 
 VALID_TEXT_FORMATS = ("default", "upper", "lower")
+# Matches the web client's new override form. Not empty, so that the background
+# can later be enabled without also having to send a colour.
+DEFAULT_BACKGROUND_COLOUR = "#000000"
 
 
 def _is_row_id(value) -> bool:
@@ -30,6 +33,19 @@ def _is_row_id(value) -> bool:
     :returns: True if the value is a positive integer which SQLite can store.
     """
     return type(value) is int and 0 < value < 2**63
+
+
+def _get_flag(data, key):
+    """
+    Read an optional boolean from a request body.
+
+    :param data: The request body
+    :param key: Name of the field
+    :returns: False if the field is missing or null, otherwise the value as sent,
+        so that other types are still rejected.
+    """
+    value = data.get(key)
+    return False if value is None else value
 
 
 def _cue_type_error(changed):
@@ -273,12 +289,14 @@ class StageDirectionOverridesController(BaseAPIController):
             await self.finish({"message": ERROR_TEXT_COLOUR_MISSING})
             return
 
-        enable_background_colour: bool = data.get("enableBackgroundColour", False)
+        enable_background_colour: bool = _get_flag(data, "enableBackgroundColour")
         background_colour: str = data.get("backgroundColour", None)
         if enable_background_colour and not background_colour:
             self.set_status(400)
             await self.finish({"message": ERROR_BACKGROUND_COLOUR_MISSING})
             return
+        if background_colour in (None, ""):
+            background_colour = DEFAULT_BACKGROUND_COLOUR
 
         with self.make_session() as session:
             style_to_override = session.get(StageDirectionStyle, style_id)
@@ -293,9 +311,9 @@ class StageDirectionOverridesController(BaseAPIController):
                     settings_type="stage_direction_styles",
                     settings_data={
                         "id": style_id,
-                        "bold": data.get("bold", False),
-                        "italic": data.get("italic", False),
-                        "underline": data.get("underline", False),
+                        "bold": _get_flag(data, "bold"),
+                        "italic": _get_flag(data, "italic"),
+                        "underline": _get_flag(data, "underline"),
                         "text_format": text_format,
                         "text_colour": text_colour,
                         "enable_background_colour": enable_background_colour,

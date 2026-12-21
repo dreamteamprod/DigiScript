@@ -251,6 +251,52 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
             self.assertEqual(True, settings["enable_background_colour"])
             self.assertEqual("#CCCCCC", settings["background_colour"])
 
+    def test_post_stage_direction_override_disabled_background_colour(self):
+        """Test a disabled background keeps a given colour, else gets the default."""
+        payload = {
+            "styleId": self.style_id,
+            "textFormat": "default",
+            "textColour": "#FF0000",
+            "enableBackgroundColour": False,
+        }
+        for name, extra, expected in (
+            ("omitted", {}, "#000000"),
+            ("null", {"backgroundColour": None}, "#000000"),
+            ("empty", {"backgroundColour": ""}, "#000000"),
+            ("given", {"backgroundColour": "#123456"}, "#123456"),
+        ):
+            with self.subTest(background_colour=name):
+                response = self._send("POST", payload | extra)
+
+                self.assertEqual(200, response.code)
+                self.override_id = tornado.escape.json_decode(response.body)["id"]
+                self.assertEqual(expected, self._stored_settings()["background_colour"])
+
+                # The stored colour must be enough to enable the background later
+                response = self._send(
+                    "PATCH",
+                    {"id": self.override_id, "enable_background_colour": True},
+                )
+                self.assertEqual(200, response.code)
+
+    def test_post_stage_direction_override_null_flags(self):
+        """Test a null flag is stored as False, as if it had been left out."""
+        flags = ("bold", "italic", "underline", "enableBackgroundColour")
+        payload = {
+            "styleId": self.style_id,
+            "textFormat": "default",
+            "textColour": "#000000",
+        }
+
+        response = self._send("POST", payload | dict.fromkeys(flags))
+
+        self.assertEqual(200, response.code)
+        self.override_id = tornado.escape.json_decode(response.body)["id"]
+        settings = self._stored_settings()
+        for field in ("bold", "italic", "underline", "enable_background_colour"):
+            with self.subTest(field=field):
+                self.assertIs(False, settings[field])
+
     def test_post_stage_direction_override_validation_errors(self):
         """Test POST with various invalid payloads returns appropriate errors."""
         token = self._app.jwt_service.create_access_token(
@@ -322,6 +368,21 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
                     "textFormat": "default",
                     "textColour": "#000000",
                     "enableBackgroundColour": True,
+                },
+                400,
+                "background colour",
+            ),
+            (
+                "empty_background_colour_when_enabled",
+                {
+                    "styleId": self.style_id,
+                    "bold": True,
+                    "italic": False,
+                    "underline": False,
+                    "textFormat": "default",
+                    "textColour": "#000000",
+                    "enableBackgroundColour": True,
+                    "backgroundColour": "",
                 },
                 400,
                 "background colour",
@@ -511,7 +572,17 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
             ("styleId", 10**30, "Style ID must be a positive 64-bit integer"),
             ("styleId", -1, "Style ID must be a positive 64-bit integer"),
             ("bold", "yes", "Field bold must be a boolean"),
+            ("underline", "yes", "Field underline must be a boolean"),
+            (
+                "enableBackgroundColour",
+                "yes",
+                "Field enable_background_colour must be a boolean",
+            ),
+            # A falsy value of the wrong type is not treated as null
+            ("italic", 0, "Field italic must be a boolean"),
             ("textColour", 5, "Field text_colour must be a string"),
+            # Only a missing, null or empty colour is defaulted while the background is disabled
+            ("backgroundColour", 0, "Field background_colour must be a string"),
         ):
             with self.subTest(field=field, value=value):
                 response = self._send("POST", {**valid, field: value})
