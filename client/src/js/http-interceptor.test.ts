@@ -80,6 +80,8 @@ describe('token refresh and retry after a 401', () => {
         .mockImplementation(async () => new Response('{}', { status: 200 }));
 
       // The second request gets its 401 while the first one's refresh is still running.
+      // Don't start both at once: their concurrent import() of the store can give one of
+      // them the real module instead of the mock under Vitest.
       const first = window.fetch(url);
       await vi.waitFor(() => expect(userStore.refreshToken).toHaveBeenCalled());
       const second = window.fetch(url);
