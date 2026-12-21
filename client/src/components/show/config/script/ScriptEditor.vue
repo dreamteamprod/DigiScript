@@ -716,28 +716,34 @@ async function saveScript(): Promise<void> {
 
   savingInProgress.value = true;
   saveError.value = false;
-  const maxPageOk = await scriptStore.getMaxPage();
-  if (!maxPageOk) {
-    toast.error('Unable to save script — could not determine page count. Please try again.');
-    savingInProgress.value = false;
-    return;
-  }
-  const tmpPageKeys = Object.keys(scriptConfigStore.tmpScript).map((x) => Number.parseInt(x, 10));
-  const maxPage = Math.max(scriptStore.maxPage, ...tmpPageKeys, 0);
-  totalSavePages.value = maxPage;
-  curSavePage.value = 0;
-  saveModal.value?.show();
-
-  for (let pageNo = 1; pageNo <= maxPage; pageNo++) {
-    curSavePage.value = pageNo;
-    if ((await savePage(pageNo)) === 'failed') {
-      toast.error('Unable to save script. Please try again.');
-      saveError.value = true;
-      break;
+  try {
+    const maxPageOk = await scriptStore.getMaxPage();
+    if (!maxPageOk) {
+      toast.error('Unable to save script — could not determine page count. Please try again.');
+      return;
     }
-  }
+    const tmpPageKeys = Object.keys(scriptConfigStore.tmpScript).map((x) => Number.parseInt(x, 10));
+    const maxPage = Math.max(scriptStore.maxPage, ...tmpPageKeys, 0);
+    totalSavePages.value = maxPage;
+    curSavePage.value = 0;
+    saveModal.value?.show();
 
-  savingInProgress.value = false;
+    for (let pageNo = 1; pageNo <= maxPage; pageNo++) {
+      curSavePage.value = pageNo;
+      if ((await savePage(pageNo)) === 'failed') {
+        toast.error('Unable to save script. Please try again.');
+        saveError.value = true;
+        break;
+      }
+    }
+  } catch (error) {
+    log.error('Error saving the script:', error);
+    toast.error('Unable to save script. Please try again.');
+    saveError.value = true;
+    return;
+  } finally {
+    savingInProgress.value = false;
+  }
   setupAutoSave();
   await scriptStore.getMaxPage();
 }

@@ -155,7 +155,6 @@ const adminUsers = computed(() => users.value.filter((u) => u.is_admin));
 
 function handleUserCreated(modal: InstanceType<typeof BModal> | undefined): void {
   modal?.hide();
-  userStore.getUsers();
 }
 
 function openRbac(userId: number): void {

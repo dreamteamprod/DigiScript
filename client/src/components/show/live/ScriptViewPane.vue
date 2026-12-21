@@ -858,12 +858,13 @@ async function onSubmitNewCue(): Promise<void> {
   if (v$.value.newCueFormState.$invalid || submittingNewCue.value) return;
   submittingNewCue.value = true;
   try {
-    await scriptStore.addNewCue({
+    const added = await scriptStore.addNewCue({
       cueType: newCueFormState.value.cueType!,
       ident: newCueFormState.value.ident!,
       lineId: newCueFormState.value.lineId!,
     });
-    (newCueModal.value as any)?.hide();
+    // The store has already said why, so keep what was typed for another try
+    if (added) (newCueModal.value as any)?.hide();
   } catch (error) {
     log.error('Error submitting new cue:', error);
   } finally {
@@ -876,13 +877,14 @@ async function onSubmitNewCueGroup(): Promise<void> {
   submittingNewCueGroup.value = true;
   try {
     const data = newGroupForm.value.getFormData();
-    await scriptStore.addCueGroup({
+    const added = await scriptStore.addCueGroup({
       cueTypeId: data.cueTypeId!,
       labelOverride: data.labelOverride || undefined,
       lineId: newCueFormState.value.lineId!,
       cues: data.cues.map((c, i) => ({ ident: c.ident, sortOrder: i })),
     });
-    (newCueModal.value as any)?.hide();
+    // The store has already said why, so keep what was typed for another try
+    if (added) (newCueModal.value as any)?.hide();
   } catch (error) {
     log.error('Error submitting new cue group:', error);
   } finally {

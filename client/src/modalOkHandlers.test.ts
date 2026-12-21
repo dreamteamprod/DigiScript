@@ -164,6 +164,20 @@ describe('modal OK handlers', () => {
     ]);
   });
 
+  it('exempts a modal only if its handler says it saves nothing', () => {
+    const fixture = (comment: string) =>
+      [
+        "const x = useModalSave('x');",
+        '<BModal @ok.prevent="onOk"><BFormInput /></BModal>',
+        'function onOk() {',
+        comment,
+        '}',
+      ].join('\n');
+
+    expect(unlockedFields(fixture('  // Saves nothing'))).toEqual([]);
+    expect(unlockedFields(fixture('  show();'))).toEqual(['<BFormInput']);
+  });
+
   it('flags a modal wired to the lock or dismiss of another', () => {
     const modal = (ok: string, hide: string, lock: string) =>
       `<BModal @hide="${hide}" @ok.prevent="${ok}"><fieldset :disabled="${lock}"></fieldset></BModal>`;
