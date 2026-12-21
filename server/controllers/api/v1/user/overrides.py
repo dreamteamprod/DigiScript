@@ -295,7 +295,7 @@ class StageDirectionOverridesController(BaseAPIController):
             self.set_status(400)
             await self.finish({"message": ERROR_BACKGROUND_COLOUR_MISSING})
             return
-        if background_colour is None:
+        if background_colour in (None, ""):
             background_colour = DEFAULT_BACKGROUND_COLOUR
 
         with self.make_session() as session:

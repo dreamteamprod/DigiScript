@@ -256,12 +256,13 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
         payload = {
             "styleId": self.style_id,
             "textFormat": "default",
-            "textColour": "#000000",
+            "textColour": "#FF0000",
             "enableBackgroundColour": False,
         }
         for name, extra, expected in (
             ("omitted", {}, "#000000"),
             ("null", {"backgroundColour": None}, "#000000"),
+            ("empty", {"backgroundColour": ""}, "#000000"),
             ("given", {"backgroundColour": "#123456"}, "#123456"),
         ):
             with self.subTest(background_colour=name):
@@ -556,10 +557,16 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
             ("styleId", 10**30, "Style ID must be a positive 64-bit integer"),
             ("styleId", -1, "Style ID must be a positive 64-bit integer"),
             ("bold", "yes", "Field bold must be a boolean"),
+            ("underline", "yes", "Field underline must be a boolean"),
+            (
+                "enableBackgroundColour",
+                "yes",
+                "Field enable_background_colour must be a boolean",
+            ),
             # A falsy value of the wrong type is not treated as null
             ("italic", 0, "Field italic must be a boolean"),
             ("textColour", 5, "Field text_colour must be a string"),
-            # Only a missing colour is defaulted while the background is disabled
+            # Only a missing, null or empty colour is defaulted while the background is disabled
             ("backgroundColour", 0, "Field background_colour must be a string"),
         ):
             with self.subTest(field=field, value=value):
