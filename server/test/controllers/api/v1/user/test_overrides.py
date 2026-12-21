@@ -251,23 +251,32 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
             self.assertEqual(True, settings["enable_background_colour"])
             self.assertEqual("#CCCCCC", settings["background_colour"])
 
-    def test_post_stage_direction_override_disabled_background_without_colour(self):
-        """Test a disabled background gets the default colour if none is given."""
+    def test_post_stage_direction_override_disabled_background_colour(self):
+        """Test a disabled background keeps a given colour, else gets the default."""
         payload = {
             "styleId": self.style_id,
             "textFormat": "default",
             "textColour": "#000000",
             "enableBackgroundColour": False,
         }
-        for name, extra in (("omitted", {}), ("null", {"backgroundColour": None})):
+        for name, extra, expected in (
+            ("omitted", {}, "#000000"),
+            ("null", {"backgroundColour": None}, "#000000"),
+            ("given", {"backgroundColour": "#123456"}, "#123456"),
+        ):
             with self.subTest(background_colour=name):
                 response = self._send("POST", payload | extra)
 
                 self.assertEqual(200, response.code)
-                override_id = tornado.escape.json_decode(response.body)["id"]
-                with self._app.get_db().sessionmaker() as session:
-                    settings = session.get(UserOverrides, override_id).settings_dict
-                self.assertEqual("#000000", settings["background_colour"])
+                self.override_id = tornado.escape.json_decode(response.body)["id"]
+                self.assertEqual(expected, self._stored_settings()["background_colour"])
+
+                # The stored colour must be enough to enable the background later
+                response = self._send(
+                    "PATCH",
+                    {"id": self.override_id, "enable_background_colour": True},
+                )
+                self.assertEqual(200, response.code)
 
     def test_post_stage_direction_override_validation_errors(self):
         """Test POST with various invalid payloads returns appropriate errors."""
