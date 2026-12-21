@@ -11,6 +11,7 @@ vi.mock('@/js/toast', () => ({
 
 const item = {
   id: 7,
+  script_id: 3,
   description: 'Whisper',
   bold: true,
   italic: false,
@@ -63,4 +64,28 @@ describe('StageDirectionStyles importStyle', () => {
 
     expect(toast.success).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['onSubmitNew', 'addStageDirectionStyle', 'newModal', 'newForm'],
+    ['onSubmitEdit', 'updateStageDirectionStyle', 'editModal', 'editForm'],
+  ] as const)(
+    '%s keeps the modal open when the save fails',
+    async (submit, action, modal, form) => {
+      const save = vi.spyOn(useScriptStore(), action).mockResolvedValue(false);
+      mountComponent();
+      const vm = wrapper!.vm as any;
+      const hide = vi.fn();
+      // Set hide on whatever the template ref holds: replacing the ref is undone by a re-render.
+      vm[modal].hide = hide;
+      vm[form].description = 'Aside';
+
+      await vm[submit]();
+      expect(save).toHaveBeenCalled();
+      expect(hide).not.toHaveBeenCalled();
+
+      save.mockResolvedValue(true);
+      await vm[submit]();
+      expect(hide).toHaveBeenCalled();
+    }
+  );
 });

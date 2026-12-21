@@ -521,7 +521,8 @@ test('deletes the stage direction style', async () => {
 });
 
 // The test show is the only one, so the other show's styles are supplied for the GET.
-// The POST that follows goes to the real server, which is what checks the field names.
+// The POST that follows goes to the real server, which rejects the request if the required
+// format and colour fields are misnamed.
 const OTHER_SHOW_STYLES = {
   style_groups: [
     {
@@ -572,8 +573,15 @@ test('imports a stage direction style from another show', async () => {
     // The route must not outlive this step, even if an assertion above failed.
     await page.unroute(importUrl);
   }
-  // Scope to the tab: the closed import modal keeps its own "Whisper" row in the DOM.
+  // Scope to the tab: the import modal can still hold its own "Whisper" row while closing.
   await expect(stylesTab().locator('td:has-text("Whisper")')).toBeVisible();
+  // The server defaults misnamed optional fields, so check the saved style's preview too.
+  const example = stylesTab()
+    .locator('tr', { has: page.locator('td:has-text("Whisper")') })
+    .locator('.example-stage-direction');
+  await expect(example).toHaveCSS('font-weight', '700');
+  await expect(example).toHaveCSS('text-decoration-line', 'underline');
+  await expect(example).toHaveCSS('background-color', 'rgb(68, 85, 102)');
 });
 
 test('deletes the imported stage direction style', async () => {

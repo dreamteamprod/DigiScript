@@ -148,7 +148,7 @@ import { useSystemStore } from '@/stores/system';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
-import type { StageDirectionStyle } from '@/types/api/script';
+import type { StageDirectionStyle, StageDirectionStylePayload } from '@/types/api/script';
 import { toast } from '@/js/toast';
 
 const scriptStore = useScriptStore();
@@ -242,7 +242,7 @@ function formExampleCss(form: StyleForm): Record<string, string> {
   return style;
 }
 
-function styleToPayload(form: StyleForm): Record<string, unknown> {
+function styleToPayload(form: StyleForm): StageDirectionStylePayload {
   return {
     ...(form.id == null ? {} : { id: form.id }),
     description: form.description,
@@ -273,10 +273,8 @@ async function onSubmitNew(): Promise<void> {
   if (!valid || isSubmittingNew.value) return;
   isSubmittingNew.value = true;
   try {
-    await scriptStore.addStageDirectionStyle(
-      styleToPayload(newForm.value) as Partial<StageDirectionStyle>
-    );
-    newModal.value?.hide();
+    const added = await scriptStore.addStageDirectionStyle(styleToPayload(newForm.value));
+    if (added) newModal.value?.hide();
   } catch (e) {
     log.error('Error adding stage direction style:', e);
   } finally {
@@ -289,10 +287,8 @@ async function onSubmitEdit(): Promise<void> {
   if (!valid || isSubmittingEdit.value) return;
   isSubmittingEdit.value = true;
   try {
-    await scriptStore.updateStageDirectionStyle(
-      styleToPayload(editForm.value) as Partial<StageDirectionStyle>
-    );
-    editModal.value?.hide();
+    const updated = await scriptStore.updateStageDirectionStyle(styleToPayload(editForm.value));
+    if (updated) editModal.value?.hide();
   } catch (e) {
     log.error('Error updating stage direction style:', e);
   } finally {
@@ -363,20 +359,20 @@ function toggleImportShow(showId: number): void {
 }
 
 /** Map an importable style (snake_case API response) to the camelCase POST payload. */
-function importItemToPayload(item: any): Partial<StageDirectionStyle> {
+function importItemToPayload(item: StageDirectionStyle): StageDirectionStylePayload {
   return styleToPayload({
-    description: item.description,
-    bold: item.bold,
-    italic: item.italic,
-    underline: item.underline,
-    textFormat: item.text_format,
-    textColour: item.text_colour,
-    enableBackgroundColour: item.enable_background_colour,
-    backgroundColour: item.background_colour,
-  }) as Partial<StageDirectionStyle>;
+    description: item.description ?? '',
+    bold: item.bold ?? false,
+    italic: item.italic ?? false,
+    underline: item.underline ?? false,
+    textFormat: item.text_format ?? 'default',
+    textColour: item.text_colour ?? '#FFFFFF',
+    enableBackgroundColour: item.enable_background_colour ?? false,
+    backgroundColour: item.background_colour ?? '#000000',
+  });
 }
 
-async function importStyle(item: any): Promise<void> {
+async function importStyle(item: StageDirectionStyle): Promise<void> {
   isImporting.value[item.id] = true;
   try {
     const added = await scriptStore.addStageDirectionStyle(importItemToPayload(item));
