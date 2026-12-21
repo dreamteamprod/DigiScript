@@ -329,30 +329,26 @@ function getActOrder(): number[] {
   return actOrder;
 }
 
-function getScenesForAct(actId: number, alreadyLinked: Set<number>): Scene[] {
-  const scenes: Scene[] = [];
-  const act = showStore.actById(actId);
-  if (act?.first_scene != null) {
-    let scene = showStore.sceneById(act.first_scene);
-    while (scene != null) {
-      scenes.push(scene);
-      scene = showStore.sceneById(scene.next_scene);
-    }
+/** The act's chain in order, followed by any of its scenes which are not part of the chain. */
+function getScenesForAct(actId: number): Scene[] {
+  // Keyed by scene, so each is listed once. A Set of them keeps the order they were added in.
+  const scenes = new Set<Scene>();
+  let scene = showStore.sceneById(showStore.actById(actId)?.first_scene ?? null);
+  // Stopping at a scene already seen means a looped chain can't hang this walk.
+  while (scene != null && !scenes.has(scene)) {
+    scenes.add(scene);
+    scene = showStore.sceneById(scene.next_scene);
   }
-  for (const scene of showStore.sceneList.filter((s) => s.act === actId)) {
-    if (!alreadyLinked.has(scene.id)) scenes.push(scene);
+  for (const unlinked of showStore.sceneList.filter((s) => s.act === actId)) {
+    scenes.add(unlinked);
   }
-  return scenes;
+  return [...scenes];
 }
 
-const sceneTableItems = computed((): Scene[] => {
-  const ret: Scene[] = [];
-  for (const actId of getActOrder()) {
-    const linked = new Set(ret.map((s) => s.id));
-    ret.push(...getScenesForAct(actId, linked));
-  }
-  return ret;
-});
+// Deduplicated across acts too, in case a chain runs into another act's scenes.
+const sceneTableItems = computed((): Scene[] => [
+  ...new Set(getActOrder().flatMap(getScenesForAct)),
+]);
 
 const actOptions = computed(() => [
   { value: null, text: 'Please select an option', disabled: true },
