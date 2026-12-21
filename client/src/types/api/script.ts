@@ -41,6 +41,19 @@ export interface StageDirectionStyle {
   background_colour: string | null;
 }
 
+/** Request body for adding or editing a style. The server reads camelCase, unlike the GET shape. */
+export interface StageDirectionStylePayload {
+  id?: number;
+  description: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  textFormat: string;
+  textColour: string;
+  enableBackgroundColour: boolean;
+  backgroundColour: string;
+}
+
 export type ScriptCut = number; // NOSONAR
 
 export interface CompiledScript {

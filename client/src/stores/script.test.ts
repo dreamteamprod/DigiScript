@@ -827,3 +827,75 @@ describe('script store cue event channel', () => {
     expect(store.cueSyncState).toBe('settled');
   });
 });
+
+describe('script store addStageDirectionStyle', () => {
+  const payload = {
+    description: 'x',
+    bold: false,
+    italic: false,
+    underline: false,
+    textFormat: 'default',
+    textColour: '#FFFFFF',
+    enableBackgroundColour: false,
+    backgroundColour: '#000000',
+  };
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('returns true and refreshes styles when the POST succeeds', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ styles: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const store = useScriptStore();
+
+    expect(await store.addStageDirectionStyle(payload)).toBe(true);
+    // The POST, then the list refresh.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('returns false and shows only an error toast when the POST fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    const store = useScriptStore();
+
+    expect(await store.addStageDirectionStyle(payload)).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith('Unable to add new stage direction style');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe('script store updateStageDirectionStyle', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it.each([true, false])('returns whether the PATCH succeeded (%s)', async (ok) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok, json: async () => ({ styles: [] }) }));
+    const store = useScriptStore();
+
+    const result = await store.updateStageDirectionStyle({
+      id: 1,
+      description: 'x',
+      bold: false,
+      italic: false,
+      underline: false,
+      textFormat: 'default',
+      textColour: '#FFFFFF',
+      enableBackgroundColour: false,
+      backgroundColour: '#000000',
+    });
+
+    expect(result).toBe(ok);
+  });
+});
