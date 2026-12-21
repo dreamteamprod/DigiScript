@@ -60,21 +60,38 @@ function unlockedFields(source: string): string[] {
     });
 }
 
-/** Modals which don't use exactly one lock, or whose lock is also used by another modal. */
-function mismatchedLocks(source: string): string[] {
-  if (!source.includes('useModalSave(')) return [];
-  const used = [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)]
-    .filter(([modal]) => modal.includes('@ok.prevent='))
-    .map(
-      ([modal]) => new Set([...modal.matchAll(/:disabled="(locked\w+)"/g)].map(([, flag]) => flag))
-    );
-  const each = used.flatMap((flags) =>
-    flags.size === 1 ? [] : ['a modal with ' + [...flags].join(',')]
-  );
-  const shared = [...source.matchAll(/locked: (\w+)/g)]
-    .map(([, alias]) => alias)
-    .filter((alias) => used.filter((flags) => flags.has(alias)).length !== 1);
-  return [...each, ...shared.map((alias) => `${alias} is not used by exactly one modal`)];
+/**
+ * Modals whose lock, OK handler and @hide handler don't all belong to the same useModalSave, or
+ * which share one with another modal.
+ */
+function miswiredModals(source: string): string[] {
+  const saves = [...source.matchAll(/const \{([^}]*)\} = useModalSave\(/g)].map(([, names]) => {
+    const alias = (key: string) => new RegExp(`\\b${key}: (\\w+)`).exec(names)?.[1] ?? key;
+    return { save: alias('save'), locked: alias('locked'), dismiss: alias('dismiss') };
+  });
+  if (saves.length === 0) return [];
+  const used: string[] = [];
+  const mistakes = [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)].flatMap(([modal]) => {
+    const ok = /@ok\.prevent="(\w+)"/.exec(modal)?.[1];
+    if (!ok) return [];
+    const own = saves.find(({ save }) => functionBody(source, ok).includes(`${save}(`));
+    if (!own) return [`${ok} saves through no useModalSave`];
+    used.push(own.save);
+    const hide = /@hide="(\w+)"/.exec(modal)?.[1] ?? '';
+    const locks = [...modal.matchAll(/:disabled="(locked\w*)/g)].map(([, flag]) => flag);
+    return [
+      ...(functionBody(source, hide).includes(`${own.dismiss}()`)
+        ? []
+        : [`${ok}: @hide does not call ${own.dismiss}`]),
+      ...(locks.length > 0 && locks.every((flag) => flag === own.locked)
+        ? []
+        : [`${ok}: fields are not locked by ${own.locked}`]),
+    ];
+  });
+  const shared = saves
+    .filter(({ save }) => used.filter((name) => name === save).length !== 1)
+    .map(({ save }) => `${save} is not used by exactly one modal`);
+  return [...mistakes, ...shared];
 }
 
 function offenders(find: (source: string) => string[]): string[] {
@@ -97,8 +114,8 @@ describe('modal OK handlers', () => {
     expect(offenders(unlockedFields)).toEqual([]);
   });
 
-  it('locks each modal with its own flag', () => {
-    expect(offenders(mismatchedLocks)).toEqual([]);
+  it('wires each modal to its own save, lock and dismiss', () => {
+    expect(offenders(miswiredModals)).toEqual([]);
   });
 
   // So that an edit to the scans can't leave them matching nothing.
@@ -138,17 +155,38 @@ describe('modal OK handlers', () => {
     ]);
   });
 
-  it('flags a lock that belongs to a different modal', () => {
-    const fixture = [
-      "const { locked: lockedA } = useModalSave('a');",
-      "const { locked: lockedB } = useModalSave('b');",
-      '<BModal @ok.prevent="a"><fieldset :disabled="lockedA"></fieldset></BModal>',
-      '<BModal @ok.prevent="b"><fieldset :disabled="lockedA"></fieldset></BModal>',
-    ].join('\n');
+  it('flags a modal wired to the lock or dismiss of another', () => {
+    const modal = (ok: string, hide: string, lock: string) =>
+      `<BModal @hide="${hide}" @ok.prevent="${ok}"><fieldset :disabled="${lock}"></fieldset></BModal>`;
+    const script = [
+      "const { locked: lockedA, save: saveA, dismiss: dismissA } = useModalSave('a');",
+      "const { locked: lockedB, save: saveB, dismiss: dismissB } = useModalSave('b');",
+      'function onA() {',
+      '  saveA();',
+      '}',
+      'function onB() {',
+      '  saveB();',
+      '}',
+      'function resetA() {',
+      '  dismissA();',
+      '}',
+      'function resetB() {',
+      '  dismissB();',
+      '}',
+    ];
+    const check = (...modals: string[]) => miswiredModals([...modals, ...script].join('\n'));
 
-    expect(mismatchedLocks(fixture)).toEqual([
-      'lockedA is not used by exactly one modal',
-      'lockedB is not used by exactly one modal',
+    expect(check(modal('onA', 'resetA', 'lockedA'), modal('onB', 'resetB', 'lockedB'))).toEqual([]);
+    expect(check(modal('onA', 'resetA', 'lockedB'), modal('onB', 'resetB', 'lockedA'))).toEqual([
+      'onA: fields are not locked by lockedA',
+      'onB: fields are not locked by lockedB',
+    ]);
+    expect(check(modal('onA', 'resetB', 'lockedA'), modal('onB', 'resetB', 'lockedB'))).toEqual([
+      'onA: @hide does not call dismissA',
+    ]);
+    expect(check(modal('onA', 'resetA', 'lockedA'), modal('onA', 'resetA', 'lockedA'))).toEqual([
+      'saveA is not used by exactly one modal',
+      'saveB is not used by exactly one modal',
     ]);
   });
 

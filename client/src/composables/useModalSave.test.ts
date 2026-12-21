@@ -98,7 +98,7 @@ describe('useModalSave', () => {
 
     try {
       const running = useModalSave('thing').save(write, vi.fn());
-      // What the template does while saving. It drops focus to <body> unless it moved already.
+      // What the template does while saving. A browser then drops focus to <body> (jsdom doesn't).
       button.disabled = true;
       expect(document.activeElement).toBe(modal);
 
