@@ -4,6 +4,7 @@ import { isEmpty } from 'lodash';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
 import { reloadAfterSave } from '@/js/reloadAfterSave';
+import { errorMessage, sendWrite } from '@/js/sendWrite';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useSystemStore } from '@/stores/system';
 import router from '@/router';
@@ -30,17 +31,6 @@ export type RefreshResult =
 
 function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
-}
-
-/**
- * Log a failed request, and return the server's explanation of it, or the fallback if it
- * didn't send one.
- */
-async function errorMessage(response: Response, fallback: string): Promise<string> {
-  const body = await response.json().catch(() => null);
-  const message = body?.message || fallback;
-  log.error(`${fallback} (${response.status}): ${message}`);
-  return message;
 }
 
 export const useUserStore = defineStore('user', {
@@ -228,47 +218,44 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async getUsers(): Promise<void> {
-      if (!this.currentUser?.is_admin) return;
+    async getUsers(): Promise<boolean> {
+      if (!this.currentUser?.is_admin) return true;
       const response = await fetch(makeURL('/api/v2/users'));
       if (response.ok) {
         const data = await response.json();
         this.users = data.users;
+        return true;
       } else {
         log.error('Unable to get users');
         toast.error('Unable to fetch users!');
+        return false;
       }
     },
 
-    async createUser(user: Record<string, unknown>): Promise<void> {
-      const response = await fetch(makeURL('/api/v2/users'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user),
-      });
-      if (response.ok) {
-        await this.getUsers();
-        toast.success('User created!');
-      } else {
-        const body = await response.json();
-        log.error('Unable to create user');
-        toast.error(`Unable to create user: ${body.message || 'Unknown error'}`);
-      }
+    async createUser(user: Record<string, unknown>): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v2/users'),
+          method: 'POST',
+          body: user,
+          success: 'User created!',
+          failure: 'Unable to create user',
+        },
+        () => this.getUsers()
+      );
     },
 
-    async deleteUser(userId: number): Promise<void> {
+    async deleteUser(userId: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(userId) });
-      const response = await fetch(makeURL(`/api/v2/users?${params}`), {
-        method: 'DELETE',
-      });
-      if (response.ok) {
-        await this.getUsers();
-        toast.success('User deleted!');
-      } else {
-        const body = await response.json();
-        log.error('Unable to delete user');
-        toast.error(`Unable to delete user: ${body.message || 'Unknown error'}`);
-      }
+      return sendWrite(
+        {
+          url: makeURL(`/api/v2/users?${params}`),
+          method: 'DELETE',
+          success: 'User deleted!',
+          failure: 'Unable to delete user',
+        },
+        () => this.getUsers()
+      );
     },
 
     async changePassword(newPassword: string, oldPassword?: string): Promise<boolean> {
@@ -377,30 +364,29 @@ export const useUserStore = defineStore('user', {
       return null;
     },
 
-    async editUser(user: { id: number; [key: string]: unknown }): Promise<void> {
+    async editUser(user: { id: number; [key: string]: unknown }): Promise<boolean> {
       const params = new URLSearchParams({ id: String(user.id) });
-      const response = await fetch(makeURL(`/api/v2/users?${params}`), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user),
-      });
-      if (response.ok) {
-        await this.getUsers();
-        toast.success('User updated!');
-      } else {
-        const body = await response.json();
-        log.error('Unable to update user');
-        toast.error(`Unable to update user: ${body.message || 'Unknown error'}`);
-      }
+      return sendWrite(
+        {
+          url: makeURL(`/api/v2/users?${params}`),
+          method: 'PATCH',
+          body: user,
+          success: 'User updated!',
+          failure: 'Unable to update user',
+        },
+        () => this.getUsers()
+      );
     },
 
-    async getStageDirectionStyleOverrides(): Promise<void> {
+    async getStageDirectionStyleOverrides(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'));
       if (response.ok) {
         const data = await response.json();
         this.stageDirectionStyleOverrides = data.overrides;
+        return true;
       } else {
         log.error('Unable to load stage direction style overrides');
+        return false;
       }
     },
 
@@ -457,13 +443,15 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async getCueColourOverrides(): Promise<void> {
+    async getCueColourOverrides(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/cue_colour_overrides'));
       if (response.ok) {
         const data = await response.json();
         this.cueColourOverrides = data.overrides;
+        return true;
       } else {
         log.error('Unable to load cue colour overrides');
+        return false;
       }
     },
 

@@ -139,7 +139,7 @@
       title="Add New Revision"
       :ok-disabled="vNew$.description.$invalid || submittingNewRevision"
       @show="resetNewRevForm"
-      @hidden="resetNewRevForm"
+      @hide="resetNewRevForm"
       @ok.prevent="onSubmitNewRev"
     >
       <BAlert variant="info" :model-value="true">
@@ -147,14 +147,18 @@
         the new current revision.
       </BAlert>
       <BForm @submit.stop.prevent="onSubmitNewRev">
-        <BFormGroup label="Description" label-for="new-rev-description">
-          <BFormInput
-            id="new-rev-description"
-            v-model="newRevForm.description"
-            :state="validationState(vNew$.description)"
-          />
-          <BFormInvalidFeedback>{{ vNew$.description.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
+        <fieldset :disabled="lockedNewRevision">
+          <BFormGroup label="Description" label-for="new-rev-description">
+            <BFormInput
+              id="new-rev-description"
+              v-model="newRevForm.description"
+              :state="validationState(vNew$.description)"
+            />
+            <BFormInvalidFeedback>{{
+              vNew$.description.$errors[0]?.$message
+            }}</BFormInvalidFeedback>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -176,7 +180,7 @@
       title="Create Revision Branch"
       :ok-disabled="vBranch$.description.$invalid || submittingBranch"
       @show="setupBranchForm"
-      @hidden="resetBranchForm"
+      @hide="resetBranchForm"
       @ok.prevent="onSubmitBranch"
     >
       <BAlert :variant="branchForm.isCurrentRevision ? 'info' : 'warning'" :model-value="true">
@@ -190,22 +194,26 @@
         </span>
       </BAlert>
       <BForm @submit.stop.prevent="onSubmitBranch">
-        <BFormGroup label="Description" label-for="branch-description">
-          <BFormInput
-            id="branch-description"
-            v-model="branchForm.description"
-            :state="validationState(vBranch$.description)"
-          />
-          <BFormInvalidFeedback>{{
-            vBranch$.description.$errors[0]?.$message
-          }}</BFormInvalidFeedback>
-        </BFormGroup>
+        <fieldset :disabled="lockedBranch">
+          <BFormGroup label="Description" label-for="branch-description">
+            <BFormInput
+              id="branch-description"
+              v-model="branchForm.description"
+              :state="validationState(vBranch$.description)"
+            />
+            <BFormInvalidFeedback>{{
+              vBranch$.description.$errors[0]?.$message
+            }}</BFormInvalidFeedback>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </div>
 </template>
 
 <script setup lang="ts">
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
+import type { BvTriggerableEvent } from 'bootstrap-vue-next';
 import { ref, computed, watch, onMounted } from 'vue';
 import type { BModal } from 'bootstrap-vue-next';
 import { useVuelidate } from '@vuelidate/core';
@@ -249,8 +257,18 @@ const selectedRevisionId = ref<number | null>(null);
 const selectedRevision = ref<ScriptRevision | null>(null);
 const modalSubmitting = ref<boolean | string>(false);
 
-const submittingNewRevision = ref(false);
-const submittingBranch = ref(false);
+const {
+  saving: submittingNewRevision,
+  locked: lockedNewRevision,
+  save: saveNewRevision,
+  dismiss: dismissNewRevision,
+} = useModalSave('new revision');
+const {
+  saving: submittingBranch,
+  locked: lockedBranch,
+  save: saveBranch,
+  dismiss: dismissBranch,
+} = useModalSave('revision branch');
 const submittingLoadRevision = ref(false);
 const deletingRevision = ref(false);
 const discardingDraft = ref(false);
@@ -308,24 +326,20 @@ function rowLockedReason(item: ScriptRevision): string | null {
   return changeRevisionsDisabledReason.value;
 }
 
-function resetNewRevForm(): void {
+function resetNewRevForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newRevForm.value = { description: '' };
-  submittingNewRevision.value = false;
+  dismissNewRevision();
   vNew$.value.$reset();
 }
 
 async function onSubmitNewRev(): Promise<void> {
   const valid = await vNew$.value.$validate();
-  if (!valid || submittingNewRevision.value) return;
-  submittingNewRevision.value = true;
-  try {
-    await showStore.addScriptRevision({ description: newRevForm.value.description });
-    newRevisionModal.value?.hide();
-  } catch (e) {
-    log.error('Error submitting new revision:', e);
-  } finally {
-    submittingNewRevision.value = false;
-  }
+  if (!valid) return;
+  await saveNewRevision(
+    () => showStore.addScriptRevision({ description: newRevForm.value.description }),
+    () => newRevisionModal.value?.hide()
+  );
 }
 
 async function loadRevision(item: ScriptRevision): Promise<void> {
@@ -407,10 +421,10 @@ async function handleModalLoadRevision(revision: ScriptRevision): Promise<void> 
   if (!ok) return;
   modalSubmitting.value = 'load';
   try {
-    await showStore.loadScriptRevision(revision.id);
-    revisionDetailModal.value?.hide();
+    if (await showStore.loadScriptRevision(revision.id)) revisionDetailModal.value?.hide();
   } catch (e) {
     log.error('Error loading revision from modal:', e);
+    toast.error('Unable to load script revision');
   } finally {
     modalSubmitting.value = false;
   }
@@ -425,39 +439,37 @@ function handleModalCreateFrom(revision: ScriptRevision): void {
 
 function setupBranchForm(): void {
   branchForm.value.description = '';
-  submittingBranch.value = false;
   vBranch$.value.$reset();
 }
 
-function resetBranchForm(): void {
+function resetBranchForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   branchForm.value = {
     description: '',
     sourceRevisionId: null,
     sourceRevision: null,
     isCurrentRevision: false,
   };
-  submittingBranch.value = false;
+  dismissBranch();
   vBranch$.value.$reset();
 }
 
 async function onSubmitBranch(): Promise<void> {
   const valid = await vBranch$.value.$validate();
-  if (!valid || submittingBranch.value) return;
-  submittingBranch.value = true;
-  try {
-    await showStore.addScriptRevision({
-      description: branchForm.value.description,
-      parent_revision_id: branchForm.value.sourceRevisionId,
-      set_as_current: branchForm.value.isCurrentRevision,
-    });
-    branchModal.value?.hide();
-    revisionDetailModal.value?.hide();
-    resetBranchForm();
-  } catch (e) {
-    log.error('Error creating branch:', e);
-  } finally {
-    submittingBranch.value = false;
-  }
+  if (!valid) return;
+  await saveBranch(
+    () =>
+      showStore.addScriptRevision({
+        description: branchForm.value.description,
+        parent_revision_id: branchForm.value.sourceRevisionId,
+        set_as_current: branchForm.value.isCurrentRevision,
+      }),
+    () => {
+      branchModal.value?.hide();
+      revisionDetailModal.value?.hide();
+      resetBranchForm();
+    }
+  );
 }
 
 function handleModalHidden(): void {

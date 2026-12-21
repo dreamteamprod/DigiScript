@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
-import { reloadAfterSave } from '@/js/reloadAfterSave';
+import { sendWrite } from '@/js/sendWrite';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import type {
   ScriptLine,
@@ -277,60 +277,60 @@ export const useScriptStore = defineStore('script', {
       return false;
     },
 
-    async getStageDirectionStyles(): Promise<void> {
+    async getStageDirectionStyles(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'));
       if (response.ok) {
         const data = await response.json();
         this.stageDirectionStyles = data.styles;
+        return true;
       } else {
         log.error('Unable to load stage direction styles');
+        return false;
       }
     },
 
-    async addStageDirectionStyle(style: StageDirectionStylePayload): Promise<boolean> {
-      const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(style),
-      });
-      if (response.ok) {
-        await reloadAfterSave(() => this.getStageDirectionStyles());
-        toast.success('Added new stage direction style!');
-        return true;
-      }
-      toast.error('Unable to add new stage direction style');
-      return false;
+    async addStageDirectionStyle(
+      style: StageDirectionStylePayload,
+      success = 'Added new stage direction style!'
+    ): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/stage_direction_styles'),
+          method: 'POST',
+          body: style,
+          success,
+          failure: 'Unable to add new stage direction style',
+        },
+        () => this.getStageDirectionStyles()
+      );
     },
 
     async updateStageDirectionStyle(
       style: StageDirectionStylePayload & { id: number }
     ): Promise<boolean> {
-      const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(style),
-      });
-      if (response.ok) {
-        await reloadAfterSave(() => this.getStageDirectionStyles());
-        toast.success('Updated stage direction style!');
-        return true;
-      }
-      toast.error('Unable to edit stage direction style');
-      return false;
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/stage_direction_styles'),
+          method: 'PATCH',
+          body: style,
+          success: 'Updated stage direction style!',
+          failure: 'Unable to edit stage direction style',
+        },
+        () => this.getStageDirectionStyles()
+      );
     },
 
-    async deleteStageDirectionStyle(id: number): Promise<void> {
+    async deleteStageDirectionStyle(id: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(
-        `${makeURL('/api/v1/show/script/stage_direction_styles')}?${params}`,
-        { method: 'DELETE' }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/script/stage_direction_styles')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted stage direction style!',
+          failure: 'Unable to delete stage direction style',
+        },
+        () => this.getStageDirectionStyles()
       );
-      if (response.ok) {
-        await reloadAfterSave(() => this.getStageDirectionStyles());
-        toast.success('Deleted stage direction style!');
-      } else {
-        toast.error('Unable to delete stage direction style');
-      }
     },
 
     async getImportableStyles(): Promise<unknown> {

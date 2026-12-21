@@ -381,8 +381,10 @@ function importItemToPayload(item: StageDirectionStyle): StageDirectionStylePayl
 async function importStyle(item: StageDirectionStyle): Promise<void> {
   isImporting.value[item.id] = true;
   try {
-    const added = await scriptStore.addStageDirectionStyle(importItemToPayload(item));
-    if (added) toast.success(`Imported "${item.description}"`);
+    await scriptStore.addStageDirectionStyle(
+      importItemToPayload(item),
+      `Imported "${item.description}"`
+    );
   } catch (e) {
     log.error('Error importing style:', e);
     toast.error(`Failed to import "${item.description}"`);

@@ -82,15 +82,18 @@
       ref="editUserModal"
       title="Edit User"
       size="sm"
-      @ok="submitEditUser"
-      @hidden="clearEditUser"
+      :ok-disabled="submittingEditUser"
+      @ok.prevent="submitEditUser"
+      @hide="clearEditUser"
     >
       <BForm v-if="editFormState">
-        <BFormGroup label="User Type">
-          <BFormCheckbox v-model="editFormState.is_admin" :unchecked-value="false" switch>
-            {{ editFormState.is_admin ? 'Admin' : 'Standard User' }}
-          </BFormCheckbox>
-        </BFormGroup>
+        <fieldset :disabled="lockedEditUser">
+          <BFormGroup label="User Type">
+            <BFormCheckbox v-model="editFormState.is_admin" :unchecked-value="false" switch>
+              {{ editFormState.is_admin ? 'Admin' : 'Standard User' }}
+            </BFormCheckbox>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -111,7 +114,8 @@
 import type { User } from '@/types/api/user';
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { storeToRefs } from 'pinia';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useUserStore } from '@/stores/user';
 import { useConfirm } from '@/composables/useConfirm';
 import CreateUser from '@/components/user/CreateUser.vue';
@@ -121,6 +125,12 @@ import ResetPassword from '@/components/user/ResetPassword.vue';
 const userStore = useUserStore();
 const { confirm } = useConfirm();
 const { users, currentUser } = storeToRefs(userStore);
+const {
+  saving: submittingEditUser,
+  locked: lockedEditUser,
+  save: saveEditUser,
+  dismiss: dismissEditUser,
+} = useModalSave('user changes');
 
 const newUserModal = ref<InstanceType<typeof BModal>>();
 const newAdminModal = ref<InstanceType<typeof BModal>>();
@@ -163,14 +173,19 @@ function openEditUser(user: User): void {
   editUserModal.value?.show();
 }
 
-function clearEditUser(): void {
+function clearEditUser(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = null;
+  dismissEditUser();
 }
 
 async function submitEditUser(): Promise<void> {
-  if (editFormState.value) {
-    await userStore.editUser({ ...editFormState.value });
-  }
+  const user = editFormState.value;
+  if (!user) return;
+  await saveEditUser(
+    () => userStore.editUser({ ...user }),
+    () => editUserModal.value?.hide()
+  );
 }
 
 async function deleteUser(item: User): Promise<void> {

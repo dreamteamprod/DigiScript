@@ -25,12 +25,24 @@ function lateHidingHandlers(source: string): string[] {
     });
 }
 
+/**
+ * The modals which bind @ok.prevent to a handler that saves. One that only changes what is on
+ * screen has nothing to wait for, so the rules for saving don't apply to it.
+ */
+function savingModals(source: string): string[] {
+  return [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)]
+    .map(([modal]) => modal)
+    .filter((modal) => {
+      const ok = /@ok\.prevent="(\w+)"/.exec(modal)?.[1];
+      return ok !== undefined && !/\/\/ Saves nothing/.test(functionBody(source, ok));
+    });
+}
+
 /** @hide handlers of useModalSave modals which would reset the form as soon as OK is pressed. */
 function unguardedResets(source: string): string[] {
   if (!source.includes('useModalSave(')) return [];
-  return [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)]
-    .filter(([modal]) => modal.includes('@ok.prevent='))
-    .flatMap(([modal]) => [...modal.matchAll(/@hide="(\w+)"/g)].map(([, name]) => name))
+  return savingModals(source)
+    .flatMap((modal) => [...modal.matchAll(/@hide="(\w+)"/g)].map(([, name]) => name))
     .filter((name) => {
       // The guard only helps as the first thing the handler does.
       return !/^function \w+\([^)]*\)[^{]*\{\s*if \(isPreventedOk\(\w+\)\) return;/.test(
@@ -42,22 +54,20 @@ function unguardedResets(source: string): string[] {
 /** Fields of a useModalSave modal which stay editable after their data has been sent. */
 function unlockedFields(source: string): string[] {
   if (!source.includes('useModalSave(')) return [];
-  return [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)]
-    .filter(([modal]) => modal.includes('@ok.prevent='))
-    .flatMap(([modal]) => {
-      const outsideFieldsets = modal.replace(
-        /<fieldset :disabled="locked\w+"[\s\S]*?<\/fieldset>/g,
-        ''
-      );
-      return [
-        ...(outsideFieldsets.match(
-          /<(BForm(?!Group\b|InvalidFeedback\b|ValidFeedback\b|Text\b|Row\b)\w+|input|select|textarea)\b/g
-        ) ?? []),
-        ...[...modal.matchAll(/<VueMultiselect\b[\s\S]*?\/>/g)]
-          .filter(([select]) => !select.includes(':disabled="locked'))
-          .map(() => '<VueMultiselect'),
-      ];
-    });
+  return savingModals(source).flatMap((modal) => {
+    const outsideFieldsets = modal.replace(
+      /<fieldset :disabled="locked\w+"[\s\S]*?<\/fieldset>/g,
+      ''
+    );
+    return [
+      ...(outsideFieldsets.match(
+        /<(BForm(?!Group\b|InvalidFeedback\b|ValidFeedback\b|Text\b|Row\b)\w+|input|select|textarea)\b/g
+      ) ?? []),
+      ...[...modal.matchAll(/<VueMultiselect\b[\s\S]*?\/>/g)]
+        .filter(([select]) => !select.includes(':disabled="locked'))
+        .map(() => '<VueMultiselect'),
+    ];
+  });
 }
 
 /**
@@ -71,9 +81,8 @@ function miswiredModals(source: string): string[] {
   });
   if (saves.length === 0) return [];
   const used: string[] = [];
-  const mistakes = [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)].flatMap(([modal]) => {
-    const ok = /@ok\.prevent="(\w+)"/.exec(modal)?.[1];
-    if (!ok) return [];
+  const mistakes = savingModals(source).flatMap((modal) => {
+    const ok = /@ok\.prevent="(\w+)"/.exec(modal)![1];
     const own = saves.find(({ save }) => functionBody(source, ok).includes(`${save}(`));
     if (!own) return [`${ok} saves through no useModalSave`];
     used.push(own.save);

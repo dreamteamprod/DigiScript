@@ -861,7 +861,7 @@ describe('script store addStageDirectionStyle', () => {
   });
 
   it('returns false and shows only an error toast when the POST fails', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 500 })));
     const store = useScriptStore();
 
     expect(await store.addStageDirectionStyle(payload)).toBe(false);

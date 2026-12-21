@@ -894,14 +894,20 @@ async function onSubmitNewCueGroup(): Promise<void> {
 
 async function stopShow(): Promise<void> {
   stoppingSession.value = true;
-  const response = await fetch(makeURL('/api/v1/show/sessions/stop'), { method: 'POST' });
-  if (response.ok) {
-    toast.success('Stopped show session');
-  } else {
-    log.error('Unable to stop show session');
+  try {
+    const response = await fetch(makeURL('/api/v1/show/sessions/stop'), { method: 'POST' });
+    if (response.ok) {
+      toast.success('Stopped show session');
+    } else {
+      log.error('Unable to stop show session');
+      toast.error('Unable to stop show session');
+    }
+  } catch (error) {
+    log.error('Unable to stop show session', error);
     toast.error('Unable to stop show session');
+  } finally {
+    stoppingSession.value = false;
   }
-  stoppingSession.value = false;
 }
 
 // --- Lifecycle ---

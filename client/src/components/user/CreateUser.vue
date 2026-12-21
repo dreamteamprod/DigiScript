@@ -54,7 +54,7 @@
     </BFormGroup>
 
     <BButtonGroup>
-      <BButton variant="success" :disabled="v$.$invalid" @click.stop.prevent="createUser">
+      <BButton variant="success" :disabled="v$.$invalid || saving" @click.stop.prevent="createUser">
         Save
       </BButton>
     </BButtonGroup>
@@ -68,6 +68,8 @@ import { required, minLength, sameAs, helpers } from '@vuelidate/validators';
 import { maxPasswordByteLength } from '@/js/customValidators';
 import { storeToRefs } from 'pinia';
 import { useUserStore } from '@/stores/user';
+import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const props = withDefaults(
   defineProps<{
@@ -82,6 +84,7 @@ const emit = defineEmits<{ (e: 'created_user'): void }>();
 // Per instance: the Users tab mounts this form twice (New User and New Admin)
 const uid = useId();
 const userStore = useUserStore();
+const saving = ref(false);
 const { users } = storeToRefs(userStore);
 
 const state = ref({
@@ -119,7 +122,21 @@ async function createUser(): Promise<void> {
   const valid = await v$.value.$validate();
   if (!valid) return;
 
-  await userStore.createUser({
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    // The parent closes the form on this event, so only send it for a user who was created.
+    if (await userStore.createUser(newUser())) emit('created_user');
+  } catch (error) {
+    log.error('Error creating user:', error);
+    toast.error('Unable to create user');
+  } finally {
+    saving.value = false;
+  }
+}
+
+function newUser(): Record<string, unknown> {
+  return {
     username: state.value.username,
     password: state.value.password,
     is_admin: state.value.is_admin,
@@ -127,8 +144,6 @@ async function createUser(): Promise<void> {
     // omitted otherwise so it can never be mistaken for changing an existing install's
     // telemetry setting via the regular "add user" form.
     ...(props.isFirstAdmin ? { telemetry_enabled: state.value.telemetry_enabled } : {}),
-  });
-
-  emit('created_user');
+  };
 }
 </script>
