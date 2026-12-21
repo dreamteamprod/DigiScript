@@ -251,6 +251,24 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
             self.assertEqual(True, settings["enable_background_colour"])
             self.assertEqual("#CCCCCC", settings["background_colour"])
 
+    def test_post_stage_direction_override_disabled_background_without_colour(self):
+        """Test a disabled background gets the default colour if none is given."""
+        payload = {
+            "styleId": self.style_id,
+            "textFormat": "default",
+            "textColour": "#000000",
+            "enableBackgroundColour": False,
+        }
+        for name, extra in (("omitted", {}), ("null", {"backgroundColour": None})):
+            with self.subTest(background_colour=name):
+                response = self._send("POST", payload | extra)
+
+                self.assertEqual(200, response.code)
+                override_id = tornado.escape.json_decode(response.body)["id"]
+                with self._app.get_db().sessionmaker() as session:
+                    settings = session.get(UserOverrides, override_id).settings_dict
+                self.assertEqual("#000000", settings["background_colour"])
+
     def test_post_stage_direction_override_validation_errors(self):
         """Test POST with various invalid payloads returns appropriate errors."""
         token = self._app.jwt_service.create_access_token(
@@ -512,6 +530,8 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
             ("styleId", -1, "Style ID must be a positive 64-bit integer"),
             ("bold", "yes", "Field bold must be a boolean"),
             ("textColour", 5, "Field text_colour must be a string"),
+            # Only a missing colour is defaulted while the background is disabled
+            ("backgroundColour", 0, "Field background_colour must be a string"),
         ):
             with self.subTest(field=field, value=value):
                 response = self._send("POST", {**valid, field: value})

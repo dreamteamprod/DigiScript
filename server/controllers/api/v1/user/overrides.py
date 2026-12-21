@@ -20,6 +20,9 @@ from utils.web.web_decorators import api_authenticated
 
 
 VALID_TEXT_FORMATS = ("default", "upper", "lower")
+# Matches the web client's new override form. Not empty, so that the background
+# can later be enabled without also having to send a colour.
+DEFAULT_BACKGROUND_COLOUR = "#000000"
 
 
 def _is_row_id(value) -> bool:
@@ -279,6 +282,8 @@ class StageDirectionOverridesController(BaseAPIController):
             self.set_status(400)
             await self.finish({"message": ERROR_BACKGROUND_COLOUR_MISSING})
             return
+        if background_colour is None:
+            background_colour = DEFAULT_BACKGROUND_COLOUR
 
         with self.make_session() as session:
             style_to_override = session.get(StageDirectionStyle, style_id)
