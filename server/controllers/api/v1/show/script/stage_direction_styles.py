@@ -245,7 +245,7 @@ class StageDirectionStylesImportController(BaseAPIController):
         """
         Return all stage direction styles from all other shows, grouped by show.
 
-        :returns: JSON with a ``shows`` key containing a list of show objects,
+        :returns: JSON with a ``style_groups`` key containing a list of show objects,
             each with ``id``, ``name``, and ``styles`` fields.
         """
         current_show_id = self.get_current_show()["id"]
