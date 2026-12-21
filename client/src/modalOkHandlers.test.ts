@@ -77,7 +77,7 @@ function miswiredModals(source: string): string[] {
     const own = saves.find(({ save }) => functionBody(source, ok).includes(`${save}(`));
     if (!own) return [`${ok} saves through no useModalSave`];
     used.push(own.save);
-    const hide = /@hide="(\w+)"/.exec(modal)?.[1] ?? '';
+    const hide = /@hide="(\w+)"/.exec(modal)?.[1] ?? 'noHideHandler';
     const locks = [...modal.matchAll(/:disabled="(locked\w*)/g)].map(([, flag]) => flag);
     return [
       ...(functionBody(source, hide).includes(`${own.dismiss}()`)
