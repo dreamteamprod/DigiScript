@@ -301,7 +301,9 @@ export const useScriptStore = defineStore('script', {
       return false;
     },
 
-    async updateStageDirectionStyle(style: StageDirectionStylePayload): Promise<boolean> {
+    async updateStageDirectionStyle(
+      style: StageDirectionStylePayload & { id: number }
+    ): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },

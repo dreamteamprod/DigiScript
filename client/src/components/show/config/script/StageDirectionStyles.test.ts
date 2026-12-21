@@ -14,7 +14,7 @@ const item = {
   script_id: 3,
   description: 'Whisper',
   bold: true,
-  italic: false,
+  italic: true,
   underline: true,
   text_format: 'upper',
   text_colour: '#112233',
@@ -48,7 +48,7 @@ describe('StageDirectionStyles importStyle', () => {
     expect(add).toHaveBeenCalledWith({
       description: 'Whisper',
       bold: true,
-      italic: false,
+      italic: true,
       underline: true,
       textFormat: 'upper',
       textColour: '#112233',

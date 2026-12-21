@@ -287,7 +287,10 @@ async function onSubmitEdit(): Promise<void> {
   if (!valid || isSubmittingEdit.value) return;
   isSubmittingEdit.value = true;
   try {
-    const updated = await scriptStore.updateStageDirectionStyle(styleToPayload(editForm.value));
+    const updated = await scriptStore.updateStageDirectionStyle({
+      ...styleToPayload(editForm.value),
+      id: editForm.value.id!, // Always set by openEditForm
+    });
     if (updated) editModal.value?.hide();
   } catch (e) {
     log.error('Error updating stage direction style:', e);

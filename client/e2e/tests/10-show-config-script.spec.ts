@@ -534,7 +534,7 @@ const OTHER_SHOW_STYLES = {
           script_id: 101,
           description: 'Whisper',
           bold: true,
-          italic: false,
+          italic: true,
           underline: true,
           text_format: 'upper',
           text_colour: '#112233',
@@ -580,6 +580,7 @@ test('imports a stage direction style from another show', async () => {
     .locator('tr', { has: page.locator('td:has-text("Whisper")') })
     .locator('.example-stage-direction');
   await expect(example).toHaveCSS('font-weight', '700');
+  await expect(example).toHaveCSS('font-style', 'italic');
   await expect(example).toHaveCSS('text-decoration-line', 'underline');
   await expect(example).toHaveCSS('background-color', 'rgb(68, 85, 102)');
 });
