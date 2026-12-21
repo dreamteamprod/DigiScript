@@ -85,13 +85,6 @@ export default function setupHttpInterceptor(): void {
         await userStore.logout();
         return response;
       }
-
-      log.info('Token refresh successful, retrying original request');
-      flushQueue(userStore.authToken);
-      return await originalFetch(resource, {
-        ...newOptions,
-        headers: { ...newOptions.headers, Authorization: `Bearer ${userStore.authToken}` },
-      });
     } catch (refreshError) {
       refreshState.isRefreshing = false;
       flushQueue(null);
@@ -100,6 +93,14 @@ export default function setupHttpInterceptor(): void {
       await userStore.logout();
       return response;
     }
+
+    // Outside the try: a failure of the retry is the caller's error, not an auth error.
+    log.info('Token refresh successful, retrying original request');
+    flushQueue(userStore.authToken);
+    return originalFetch(resource, {
+      ...newOptions,
+      headers: { ...newOptions.headers, Authorization: `Bearer ${userStore.authToken}` },
+    });
   }
 
   window.fetch = async (resource, options = {}) => {
