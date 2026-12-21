@@ -11,8 +11,10 @@ could belong to another act.
 
 The order before the move cannot always be recovered, because the move
 overwrote the moved scene's own previous scene. A scene is therefore only
-re-attached when there is one possible place for it. Otherwise it is detached,
-logged, and left for the user to order on the Acts & Scenes page.
+re-attached when there is one possible place for it: it is the only scene
+following another act's scene, and the act has no other unlinked scene.
+Otherwise it is detached, logged, and left for the user to order on the Acts &
+Scenes page.
 """
 
 import logging
@@ -89,24 +91,32 @@ def upgrade() -> None:
         if not strays and not foreign_first:
             continue
 
-        if len(strays) == 1 and (foreign_first or first_id == strays[0]):
-            _set_previous(conn, strays[0], None)
-            _set_first(conn, act_id, strays[0])
-            continue
-
-        tail = _find_tail(first_id, scenes)
-        if len(strays) == 1 and tail is not None:
-            _set_previous(conn, strays[0], tail)
-            continue
+        # A scene with nothing before it, other than the act's first scene, means
+        # there is more than one place a stray could belong
+        loose = [
+            sid
+            for sid, previous in scenes.items()
+            if previous is None and sid != first_id
+        ]
+        if len(strays) == 1:
+            stray = strays[0]
+            if stray == first_id or (foreign_first and not loose):
+                _set_previous(conn, stray, None)
+                _set_first(conn, act_id, stray)
+                continue
+            tail = _find_tail(first_id, scenes)
+            if tail is not None and not loose:
+                _set_previous(conn, stray, tail)
+                continue
 
         for stray in strays:
             _set_previous(conn, stray, None)
         if foreign_first:
             _set_first(conn, act_id, None)
-        if strays:
+        if scenes:
             logger.warning(
-                "Could not work out the scene order of act %s: detached scene(s) %s. "
-                "Set their order on the Acts & Scenes page.",
+                "Could not work out the scene order of act %s (detached scenes: %s). "
+                "Set its first scene and scene order on the Acts & Scenes page.",
                 act_id,
                 strays,
             )

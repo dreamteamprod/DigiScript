@@ -94,6 +94,21 @@ class TestRepairCrossActSceneChainsMigration(TestCase):
         self.assertEqual((1, None), scenes[3])
         self.assertEqual((1, None), scenes[5])
 
+    def test_second_unlinked_scene_is_not_guessed_past(self):
+        # 1 -> 2 -> 3 -> 4, 1 moved to act 2, 2 unlinked, then 3 moved to act 2
+        with self.assertLogs("alembic.runtime.migration", "WARNING"):
+            acts, scenes = self._upgrade(
+                {1: 1, 2: None},
+                {1: (2, None), 2: (1, None), 3: (2, None), 4: (1, 3)},
+            )
+        self.assertIsNone(acts[1])
+        self.assertEqual((1, None), scenes[4])
+
+    def test_cleared_first_scene_with_scenes_left_is_logged(self):
+        with self.assertLogs("alembic.runtime.migration", "WARNING"):
+            acts, _ = self._upgrade({1: 1, 2: None}, {1: (2, None), 2: (1, None)})
+        self.assertIsNone(acts[1])
+
     def test_valid_chains_are_untouched(self):
         first = {1: 1, 2: 3}
         data = {1: (1, None), 2: (1, 1), 3: (2, None), 4: (2, None)}

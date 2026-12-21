@@ -1,0 +1,52 @@
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import ConfigActs from './ConfigActs.vue';
+import { useShowStore } from '@/stores/show';
+import type { Act } from '@/types/api/show';
+
+enableAutoUnmount(afterEach);
+
+const act = (id: number): Act => ({
+  id,
+  show_id: 1,
+  name: `Act ${id}`,
+  interval_after: false,
+  first_scene: null,
+  next_act: null,
+  previous_act: null,
+});
+
+describe('ConfigActs previous act validator', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('rejects a chain which loops without reaching the edited act', async () => {
+    const showStore = useShowStore();
+    let reads = 0;
+    const looped = [act(11), act(12)];
+    looped.forEach((entry, index) =>
+      // A walk which never stops is synchronous, so Vitest's timeout couldn't interrupt it.
+      Object.defineProperty(entry, 'previous_act', {
+        get: () => {
+          if (++reads > 100) throw new Error('the act chain walk did not stop');
+          return looped[1 - index].id;
+        },
+      })
+    );
+    showStore.actList = [...looped, act(13)];
+    vi.spyOn(showStore, 'getActList').mockResolvedValue(true);
+    const wrapper = mount(ConfigActs);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      editFormState: { id: number; previous_act_id: number };
+      editV$: { editFormState: { previous_act_id: { $invalid: boolean } } };
+    };
+
+    vm.editFormState.id = 13;
+    vm.editFormState.previous_act_id = 11;
+
+    expect(vm.editV$.editFormState.previous_act_id.$invalid).toBe(true);
+  });
+});
