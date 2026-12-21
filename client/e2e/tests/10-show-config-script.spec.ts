@@ -14,6 +14,7 @@ import {
   confirmDialog,
   selectLines,
   expectCardLineKeyboardNavigation,
+  expectUnreachableToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -508,13 +509,49 @@ test('creates a stage direction style', async () => {
   await page.click('button:has-text("New Style")');
   await waitForModal(page, 'Add New Style');
   await page.fill('.modal.show input[type="text"]', 'Action');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles',
+    'POST',
+    'Unable to add new stage direction style',
+    () => confirmModal(page)
+  );
   await confirmModal(page);
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("Action")')).toBeVisible();
 });
 
+test('an unreachable server during a style edit is reported', async () => {
+  const row = page.locator('tr', { has: page.locator('td:has-text("Action")') });
+  await row.locator('button:has-text("Edit")').click();
+  const dialog = page.locator('.modal.show');
+  await expect(dialog.locator('input[type="text"]')).toHaveValue('Action');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles',
+    'PATCH',
+    'Unable to edit stage direction style',
+    () => confirmModal(page)
+  );
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await waitForModalClosed(page);
+});
+
 test('deletes the stage direction style', async () => {
   const row = page.locator('tr', { has: page.locator('td:has-text("Action")') });
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles*',
+    'DELETE',
+    'Unable to delete stage direction style',
+    async () => {
+      await row.locator('button:has-text("Delete")').click();
+      await confirmDialog(page);
+    }
+  );
+  await expect(row).toBeVisible();
+
   await row.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(page.locator('td:has-text("Action")')).not.toBeVisible({ timeout: 5_000 });

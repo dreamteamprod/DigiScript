@@ -310,6 +310,7 @@ import type { BModal } from 'bootstrap-vue-next';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { makeURL } from '@/js/utils';
 import { useUserStore } from '@/stores/user';
 import { useSystemStore } from '@/stores/system';
@@ -490,6 +491,7 @@ async function onSubmitDefaultStyle(): Promise<void> {
     if (saved) defaultModal.value?.hide();
   } catch (e) {
     log.error('Error updating default stage direction style:', e);
+    toast.error('Unable to update default stage direction style');
   } finally {
     isSubmittingDefault.value = false;
   }
@@ -502,6 +504,7 @@ async function resetDefaultStyle(): Promise<void> {
     await userStore.updateDefaultStageDirectionStyle(null, null);
   } catch (e) {
     log.error('Error resetting default stage direction style:', e);
+    toast.error('Unable to reset default stage direction style');
   } finally {
     isSubmittingDefault.value = false;
   }
@@ -596,6 +599,7 @@ async function onSubmitNewOverride(): Promise<void> {
     }
   } catch (e) {
     log.error('Error adding stage direction style override:', e);
+    toast.error('Unable to add new stage direction style override');
   } finally {
     isSubmittingNew.value = false;
   }
@@ -629,6 +633,7 @@ async function onSubmitEditOverride(): Promise<void> {
     }
   } catch (e) {
     log.error('Error updating stage direction style override:', e);
+    toast.error('Unable to edit stage direction style override');
   } finally {
     isSubmittingEdit.value = false;
   }
@@ -664,6 +669,7 @@ async function confirmDelete(): Promise<void> {
     await userStore.deleteStageDirectionStyleOverride(pendingDeleteId.value);
   } catch (e) {
     log.error('Error deleting stage direction style override:', e);
+    toast.error('Unable to delete stage direction style override');
   } finally {
     isDeleting.value = false;
     pendingDeleteId.value = null;

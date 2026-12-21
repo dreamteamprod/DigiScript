@@ -22,7 +22,7 @@ export function mockCommonScriptStores(): void {
   ] as const) {
     vi.spyOn(useShowStore(), m).mockResolvedValue();
   }
-  vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue();
+  vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(true);
   vi.spyOn(useScriptStore(), 'getCuts').mockResolvedValue();
   vi.spyOn(useScriptStore(), 'loadScriptPage').mockResolvedValue(true);
   vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue();

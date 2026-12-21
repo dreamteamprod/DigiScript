@@ -332,3 +332,28 @@ export async function expectCardLineKeyboardNavigation(
     });
   }
 }
+
+/**
+ * Run `submit` while requests with this method to `url` fail as if the server could not be
+ * reached, check that the user is told, and wait for that toast to clear.
+ */
+export async function expectUnreachableToast(
+  page: Page,
+  url: string,
+  method: string,
+  message: string,
+  submit: () => Promise<void>
+): Promise<void> {
+  const pattern = `**${url}`;
+  await waitForToastsToClear(page);
+  await page.route(pattern, (route) =>
+    route.request().method() === method ? route.abort() : route.continue()
+  );
+  try {
+    await submit();
+    await expect(page.locator('.v-toast__item', { hasText: message })).toBeVisible();
+  } finally {
+    await page.unroute(pattern);
+  }
+  await waitForToastsToClear(page);
+}

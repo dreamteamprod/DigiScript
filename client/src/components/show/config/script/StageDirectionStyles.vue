@@ -277,6 +277,7 @@ async function onSubmitNew(): Promise<void> {
     if (added) newModal.value?.hide();
   } catch (e) {
     log.error('Error adding stage direction style:', e);
+    toast.error('Unable to add new stage direction style');
   } finally {
     isSubmittingNew.value = false;
   }
@@ -294,6 +295,7 @@ async function onSubmitEdit(): Promise<void> {
     if (updated) editModal.value?.hide();
   } catch (e) {
     log.error('Error updating stage direction style:', e);
+    toast.error('Unable to edit stage direction style');
   } finally {
     isSubmittingEdit.value = false;
   }
@@ -326,6 +328,7 @@ async function deleteStyle(item: StageDirectionStyle): Promise<void> {
     await scriptStore.deleteStageDirectionStyle(item.id);
   } catch (e) {
     log.error('Error deleting stage direction style:', e);
+    toast.error('Unable to delete stage direction style');
   } finally {
     isDeleting.value = false;
   }

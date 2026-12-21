@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { reloadAfterSave } from '@/js/reloadAfterSave';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import type {
   ScriptLine,
@@ -276,14 +277,15 @@ export const useScriptStore = defineStore('script', {
       return false;
     },
 
-    async getStageDirectionStyles(): Promise<void> {
+    async getStageDirectionStyles(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'));
       if (response.ok) {
         const data = await response.json();
         this.stageDirectionStyles = data.styles;
-      } else {
-        log.error('Unable to load stage direction styles');
+        return true;
       }
+      log.error('Unable to load stage direction styles');
+      return false;
     },
 
     async addStageDirectionStyle(style: StageDirectionStylePayload): Promise<boolean> {
@@ -293,7 +295,7 @@ export const useScriptStore = defineStore('script', {
         body: JSON.stringify(style),
       });
       if (response.ok) {
-        await this.getStageDirectionStyles();
+        await reloadAfterSave(() => this.getStageDirectionStyles());
         toast.success('Added new stage direction style!');
         return true;
       }
@@ -310,7 +312,7 @@ export const useScriptStore = defineStore('script', {
         body: JSON.stringify(style),
       });
       if (response.ok) {
-        await this.getStageDirectionStyles();
+        await reloadAfterSave(() => this.getStageDirectionStyles());
         toast.success('Updated stage direction style!');
         return true;
       }
@@ -325,7 +327,7 @@ export const useScriptStore = defineStore('script', {
         { method: 'DELETE' }
       );
       if (response.ok) {
-        await this.getStageDirectionStyles();
+        await reloadAfterSave(() => this.getStageDirectionStyles());
         toast.success('Deleted stage direction style!');
       } else {
         toast.error('Unable to delete stage direction style');

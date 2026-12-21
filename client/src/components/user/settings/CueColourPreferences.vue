@@ -172,6 +172,7 @@ import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { contrastColor, makeURL } from '@/js/utils';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { useUserStore } from '@/stores/user';
 import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
@@ -287,6 +288,7 @@ async function onSubmitNewOverride(): Promise<void> {
     }
   } catch (e) {
     log.error('Error adding cue colour override:', e);
+    toast.error('Unable to add new cue colour override');
   } finally {
     isSubmittingNew.value = false;
   }
@@ -308,6 +310,7 @@ async function onSubmitEditOverride(): Promise<void> {
     }
   } catch (e) {
     log.error('Error updating cue colour override:', e);
+    toast.error('Unable to edit cue colour override');
   } finally {
     isSubmittingEdit.value = false;
   }
@@ -331,6 +334,7 @@ async function confirmDelete(): Promise<void> {
     await userStore.deleteCueColourOverride(pendingDeleteId.value);
   } catch (e) {
     log.error('Error deleting cue colour override:', e);
+    toast.error('Unable to delete cue colour override');
   } finally {
     isDeleting.value = false;
     pendingDeleteId.value = null;
