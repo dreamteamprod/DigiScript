@@ -216,7 +216,7 @@ let loadTimer: ReturnType<typeof setTimeout> | null = null;
 onMounted(async () => {
   try {
     if (userStore.authToken) {
-      await userStore.setupTokenRefresh(await userStore.refreshToken());
+      userStore.setupTokenRefresh(await userStore.refreshToken());
     }
 
     await systemStore.getSettings();
@@ -247,13 +247,12 @@ async function loadShowDataAndNavigate(): Promise<void> {
 }
 
 async function awaitWSConnect(): Promise<void> {
-  if (!websocketHealthy.value) {
-    loadTimer = setTimeout(awaitWSConnect, 150);
-    return;
-  }
-  if (loadTimer) {
-    clearTimeout(loadTimer);
-    loadTimer = null;
+  // Awaited rather than rescheduled, so that a failed load below reaches the caller's catch.
+  // Unmounting clears the timer, which leaves this waiting for good.
+  while (!websocketHealthy.value) {
+    await new Promise<void>((resolve) => {
+      loadTimer = setTimeout(resolve, 150);
+    });
   }
   await systemStore.getRbacRoles();
   await loadInitialUserData();
@@ -265,7 +264,7 @@ async function retryStartup(): Promise<void> {
   startupError.value = false;
   try {
     if (userStore.authToken) {
-      await userStore.setupTokenRefresh(await userStore.refreshToken());
+      userStore.setupTokenRefresh(await userStore.refreshToken());
     }
     await systemStore.getSettings();
     connect();

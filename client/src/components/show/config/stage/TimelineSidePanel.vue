@@ -292,6 +292,7 @@ async function addSetAssignment(): Promise<void> {
     if (success) newSetCrewId.value = null;
   } catch (e) {
     log.error('Error adding set assignment:', e);
+    toast.error('Unable to add crew assignment');
   } finally {
     saving.value = false;
   }
@@ -315,6 +316,7 @@ async function addStrikeAssignment(): Promise<void> {
     if (success) newStrikeCrewId.value = null;
   } catch (e) {
     log.error('Error adding strike assignment:', e);
+    toast.error('Unable to add crew assignment');
   } finally {
     saving.value = false;
   }

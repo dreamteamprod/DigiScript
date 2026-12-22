@@ -81,15 +81,22 @@ export const useUserStore = defineStore('user', {
     async login(username: string, password: string): Promise<boolean> {
       const wsStore = useWebSocketStore();
 
-      const response = await fetch(makeURL('/api/v1/auth/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username,
-          password,
-          session_id: wsStore.internalUUID,
-        }),
-      });
+      let response: Response;
+      try {
+        response = await fetch(makeURL('/api/v1/auth/login'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username,
+            password,
+            session_id: wsStore.internalUUID,
+          }),
+        });
+      } catch (error) {
+        log.error('Unable to log in:', error);
+        toast.error('Unable to log in! The server could not be reached.');
+        return false;
+      }
 
       if (response.ok) {
         const data = await response.json();
@@ -102,7 +109,7 @@ export const useUserStore = defineStore('user', {
           await this.getCurrentUser();
           await this.getCurrentRbac();
           await this.getUserSettings();
-          await this.setupTokenRefresh();
+          this.setupTokenRefresh();
         } catch (e) {
           log.error('Error loading user data after login:', e);
           this._clearToken();
@@ -232,23 +239,27 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async getCurrentUser(): Promise<void> {
+    async getCurrentUser(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/auth'));
       if (response.ok) {
         const user = await response.json();
         this.currentUser = isEmpty(user) ? null : user;
+        return true;
       } else {
         log.error('Unable to get current user');
+        return response.status < 500;
       }
     },
 
-    async getCurrentRbac(): Promise<void> {
+    async getCurrentRbac(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/rbac/user/roles'));
       if (response.ok) {
         const data = await response.json();
         this.currentRbac = data.roles;
+        return true;
       } else {
         log.error("Unable to get current user's RBAC roles");
+        return response.status < 500;
       }
     },
 
@@ -294,6 +305,7 @@ export const useUserStore = defineStore('user', {
     async changePassword(newPassword: string, oldPassword?: string): Promise<boolean> {
       const body: Record<string, string> = { new_password: newPassword };
       if (oldPassword) body.old_password = oldPassword;
+      const session = this.sessionNumber;
       let response: Response;
       try {
         response = await fetch(makeURL('/api/v1/auth/change-password'), {
@@ -311,6 +323,11 @@ export const useUserStore = defineStore('user', {
         return false;
       }
       const data = await response.json();
+      // Signed out or in again since: the new token belongs to a session which has ended
+      if (this.sessionNumber !== session) {
+        toast.success('Password changed successfully!');
+        return true;
+      }
       if (data.access_token) this._setToken(data.access_token);
       // The router sends a user who still has this flag back to the password form, so clear
       // it here in case the reload below fails
@@ -363,13 +380,18 @@ export const useUserStore = defineStore('user', {
      * Keep the token fresh. Pass the result of a refresh which has just been attempted, so
      * that a failed one is retried soon rather than a whole interval later.
      */
-    async setupTokenRefresh(lastResult?: RefreshResult): Promise<void> {
+    setupTokenRefresh(lastResult?: RefreshResult): void {
       this._stopTokenRefresh();
       if (this.authToken) this._scheduleTokenRefresh(lastResult);
     },
 
     _scheduleTokenRefresh(lastResult?: RefreshResult): void {
-      const delay = lastResult?.status === 'failed' ? REFRESH_RETRY_MS : REFRESH_INTERVAL_MS;
+      // Only an unreachable or failing server is likely to have recovered a minute later. A
+      // refusal, such as while a password change is required, will just be repeated.
+      const transient =
+        lastResult?.status === 'failed' &&
+        ('error' in lastResult || lastResult.response.status >= 500);
+      const delay = transient ? REFRESH_RETRY_MS : REFRESH_INTERVAL_MS;
       const timer = window.setTimeout(async () => {
         const result = await this.refreshToken();
         // A logout or a new timer while the refresh was in flight replaces this one

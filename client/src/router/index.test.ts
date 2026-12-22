@@ -1,33 +1,47 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import router from './index';
-import { useSystemStore } from '@/stores/system';
-import { useUserStore } from '@/stores/user';
 import type { User } from '@/types/api/user';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock('@/js/toast', () => ({ toast }));
 
 describe('router: the user cannot be loaded', () => {
-  beforeEach(async () => {
-    setActivePinia(createPinia());
+  beforeEach(() => {
+    // The router remembers a failed load, so each test needs its own
+    vi.resetModules();
     vi.clearAllMocks();
+    window.history.replaceState({}, '', '/');
   });
 
-  it('lets the navigation happen, and loads the user on the next one', async () => {
+  async function setUp() {
+    const { setActivePinia: activate, createPinia: create } = await import('pinia');
+    activate(create());
+    const { useSystemStore } = await import('@/stores/system');
+    const { useUserStore } = await import('@/stores/user');
+    const { default: router } = await import('./index');
     const systemStore = useSystemStore();
     const userStore = useUserStore();
+    userStore.authToken = 'a-token';
     vi.spyOn(systemStore, 'getRbacRoles').mockImplementation(async () => {
       systemStore.rbacRoles = [{ key: 'READ', value: 1 }];
+      return true;
     });
-    vi.spyOn(systemStore, 'getSettings').mockResolvedValue();
-    const getCurrentUser = vi
-      .spyOn(userStore, 'getCurrentUser')
-      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-      .mockImplementation(async () => {
-        userStore.currentUser = { id: 1 } as User;
-      });
-    vi.spyOn(userStore, 'getCurrentRbac').mockResolvedValue();
+    vi.spyOn(systemStore, 'getSettings').mockResolvedValue(true);
+    const loadUser = async () => {
+      userStore.currentUser = { id: 1 } as User;
+      return true;
+    };
+    const getCurrentUser = vi.spyOn(userStore, 'getCurrentUser').mockImplementation(loadUser);
+    vi.spyOn(userStore, 'getCurrentRbac').mockResolvedValue(true);
+    return { router, userStore, getCurrentUser };
+  }
+
+  it.each([
+    ['the request is rejected', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['the server answers with an error', () => Promise.resolve(false)],
+  ])('lets the navigation happen when %s, and retries on the next', async (_, failure) => {
+    const { router, userStore, getCurrentUser } = await setUp();
+    getCurrentUser.mockImplementationOnce(failure);
 
     await router.push('/me');
 
@@ -35,8 +49,29 @@ describe('router: the user cannot be loaded', () => {
     expect(toast.error).not.toHaveBeenCalled();
 
     await router.push('/about');
-
-    expect(getCurrentUser).toHaveBeenCalledTimes(2);
     expect(userStore.currentUser).toEqual({ id: 1 });
+
+    // Once loaded, it is left alone
+    await router.push('/me');
+    expect(getCurrentUser).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a visitor with no token to the login page', async () => {
+    const { router, userStore, getCurrentUser } = await setUp();
+    userStore.authToken = null;
+    getCurrentUser.mockResolvedValue(false);
+
+    await router.push('/me');
+
+    expect(router.currentRoute.value.path).toBe('/login');
+  });
+
+  it('does not open the live view', async () => {
+    const { router, getCurrentUser } = await setUp();
+    getCurrentUser.mockResolvedValueOnce(false);
+
+    await router.push('/live');
+
+    expect(router.currentRoute.value.path).toBe('/');
   });
 });

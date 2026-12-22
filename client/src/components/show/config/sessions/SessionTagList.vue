@@ -394,6 +394,7 @@ async function importTag(tag: SessionTag): Promise<void> {
     await showStore.addSessionTag({ tag: tag.tag, colour: tag.colour });
   } catch (error) {
     log.error('Error importing session tag:', error);
+    toast.error('Unable to import session tag');
   } finally {
     isImporting.value[tag.id] = false;
   }

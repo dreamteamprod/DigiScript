@@ -271,6 +271,8 @@ describe('user store: the list cannot be reloaded after a save', () => {
   });
 });
 
+type Held = ((response: Response) => void) & { fail: (error: unknown) => void };
+
 describe('user store: a refresh which overlaps other changes', () => {
   const fetchMock = vi.fn<typeof fetch>();
   const realFetch = window.fetch;
@@ -296,10 +298,19 @@ describe('user store: a refresh which overlaps other changes', () => {
   }
 
   /** Hold the next request open, and return the function which answers it. */
-  function holdRequest(): (response: Response) => void {
+  function holdRequest(): Held {
     let answer: (response: Response) => void = () => {};
-    fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    return (response) => answer(response);
+    let reject: (error: unknown) => void = () => {};
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve, fail) => {
+          answer = resolve;
+          reject = fail;
+        })
+    );
+    return Object.assign((response: Response) => answer(response), {
+      fail: (error: unknown) => reject(error),
+    });
   }
 
   it('sends one request however many callers ask at once', async () => {
@@ -341,6 +352,36 @@ describe('user store: a refresh which overlaps other changes', () => {
     expect(logout).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a session opened by logging in alone when an older refresh is refused', async () => {
+    const answer = holdRequest();
+    fetchMock.mockImplementation(
+      async () => new Response(JSON.stringify({ access_token: 'login-token', roles: [] }))
+    );
+    const store = loggedIn();
+
+    const result = store.refreshToken();
+    await store.login('sam', 'password');
+    answer(refused());
+
+    await expect(result).resolves.toEqual({ status: 'unauthorised' });
+    expect(store.authToken).toBe('login-token');
+    store._stopTokenRefresh();
+  });
+
+  it('does not share a refresh of another token', async () => {
+    const answer = holdRequest();
+    fetchMock.mockImplementationOnce(async () => refreshed());
+    const store = loggedIn();
+
+    const first = store.refreshToken();
+    store._setToken('other-token');
+    await store.refreshToken();
+    answer(refreshed());
+    await first;
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('discards a token which arrives after logging out', async () => {
     const answer = holdRequest();
     const store = loggedIn();
@@ -355,8 +396,9 @@ describe('user store: a refresh which overlaps other changes', () => {
   });
 
   it.each([
-    ['succeeds', refreshed],
-    ['is refused', refused],
+    ['succeeds', (held: Held) => held(refreshed())],
+    ['is refused', (held: Held) => held(refused())],
+    ['cannot reach the server', (held: Held) => held.fail(new TypeError('offline'))],
   ])('leaves a new login alone when the old refresh %s', async (_, outcome) => {
     setupHttpInterceptor();
     const answer = holdRequest();
@@ -367,7 +409,7 @@ describe('user store: a refresh which overlaps other changes', () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     store._clearToken();
     store._setToken('next-login-token');
-    answer(outcome());
+    outcome(answer);
 
     await expect(result).resolves.toEqual({ status: 'unauthorised' });
     expect(store.authToken).toBe('next-login-token');
@@ -376,8 +418,9 @@ describe('user store: a refresh which overlaps other changes', () => {
   });
 
   it.each([
-    ['succeeds', refreshed],
-    ['is refused', refused],
+    ['succeeds', (held: Held) => held(refreshed())],
+    ['is refused', (held: Held) => held(refused())],
+    ['cannot reach the server', (held: Held) => held.fail(new TypeError('offline'))],
   ])('keeps a token pushed by the server when the refresh %s', async (_, outcome) => {
     setupHttpInterceptor();
     const answer = holdRequest();
@@ -387,7 +430,7 @@ describe('user store: a refresh which overlaps other changes', () => {
     const result = store.refreshToken();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await store.tokenRefreshFromServer('pushed-token');
-    answer(outcome());
+    outcome(answer);
 
     await expect(result).resolves.toEqual({ status: 'refreshed' });
     expect(store.authToken).toBe('pushed-token');
@@ -404,7 +447,7 @@ describe('user store: a refresh which overlaps other changes', () => {
       fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
       fetchMock.mockImplementation(async () => refreshed());
       const store = loggedIn();
-      await store.setupTokenRefresh();
+      store.setupTokenRefresh();
 
       await vi.advanceTimersByTimeAsync(30 * minute);
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -419,16 +462,43 @@ describe('user store: a refresh which overlaps other changes', () => {
     it('retries after a minute when the refresh passed to it failed', async () => {
       fetchMock.mockImplementation(async () => refreshed());
 
-      await loggedIn().setupTokenRefresh({ status: 'failed', error: new Error('offline') });
+      loggedIn().setupTokenRefresh({ status: 'failed', error: new Error('offline') });
       await vi.advanceTimersByTimeAsync(minute);
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
+    it('leaves a newer timer in place when an older refresh finishes', async () => {
+      const answer = holdRequest();
+      const store = loggedIn();
+      store.setupTokenRefresh();
+      await vi.advanceTimersByTimeAsync(30 * minute);
+
+      store.setupTokenRefresh();
+      const newer = store.tokenRefreshTimer;
+      answer(refreshed());
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(store.tokenRefreshTimer).toBe(newer);
+      expect(vi.getTimerCount()).toBe(1);
+    });
+
+    it('does not retry a refusal early', async () => {
+      fetchMock.mockImplementation(async () => refreshed());
+
+      loggedIn().setupTokenRefresh({
+        status: 'failed',
+        response: new Response('{}', { status: 403 }),
+      });
+      await vi.advanceTimersByTimeAsync(29 * minute);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it('does not start again after a logout during a refresh', async () => {
       const answer = holdRequest();
       const store = loggedIn();
-      await store.setupTokenRefresh();
+      store.setupTokenRefresh();
       await vi.advanceTimersByTimeAsync(30 * minute);
 
       store._stopTokenRefresh();
@@ -475,5 +545,38 @@ describe('user store: changePassword', () => {
     await expect(useUserStore().changePassword('a-new-password')).resolves.toBe(false);
 
     expect(toast.error).toHaveBeenCalledWith('Failed to change password');
+  });
+
+  it('stays signed out when the reply arrives after logging out', async () => {
+    const store = useUserStore();
+    store.authToken = 'old-token';
+    fetchMock.mockImplementationOnce(async () => {
+      store._clearToken();
+      return response(200, { access_token: 'new-token' });
+    });
+
+    await expect(store.changePassword('a-new-password')).resolves.toBe(true);
+
+    expect(store.authToken).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('user store: whether the server answered', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [200, true],
+    [401, true],
+    [403, true],
+    [500, false],
+    [502, false],
+  ])('getCurrentUser after a %i resolves to %s', async (status, answered) => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(status, {})));
+
+    await expect(useUserStore().getCurrentUser()).resolves.toBe(answered);
   });
 });

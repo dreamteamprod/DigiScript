@@ -168,13 +168,15 @@ export const useSystemStore = defineStore('system', {
         log.error('Unable to get raw settings');
       }
     },
-    async getSettings() {
+    async getSettings(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/settings'));
       if (response.ok) {
         const data = await response.json();
         await this.updateSettings(data);
+        return true;
       } else {
         log.error('Unable to fetch settings');
+        return response.status < 500;
       }
     },
     async updateSettings(payload: SystemSettings) {
@@ -224,13 +226,15 @@ export const useSystemStore = defineStore('system', {
         () => this.getShowDetails()
       );
     },
-    async getRbacRoles() {
+    async getRbacRoles(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/rbac/roles'));
       if (response.ok) {
         const data = await response.json();
         this.rbacRoles = data.roles;
+        return true;
       } else {
         log.error('Unable to fetch RBAC roles');
+        return response.status < 500;
       }
     },
     async getSettingsCategories() {

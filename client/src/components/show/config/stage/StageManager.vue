@@ -873,6 +873,9 @@ async function addCrewAssignment(
     }
     const success = await stageStore.addCrewAssignment(assignment);
     if (success) newCrewSelections.value[key] = null;
+  } catch (e) {
+    log.error('Error adding crew assignment:', e);
+    toast.error('Unable to add crew assignment');
   } finally {
     savingAssignment.value = false;
   }
