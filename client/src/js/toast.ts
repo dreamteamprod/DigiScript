@@ -12,7 +12,9 @@ const escaped =
   (message: string, options?: ToastProps) => {
     // The library merges options over the message, so set it there too
     const text = escape(message);
-    return show(text, Object.assign({}, options, { message: text }));
+    // Spread into a variable first: an inline literal with `message` fails type-checking
+    const withMessage = { ...options, message: text };
+    return show(text, withMessage);
   };
 
 export const toast: Pick<ToastPluginApi, 'success' | 'error' | 'info' | 'warning' | 'clear'> = {
