@@ -313,6 +313,13 @@ describe('user store: a refresh which overlaps other changes', () => {
     });
   }
 
+  /** Each way a held refresh can end. */
+  const outcomes: [string, (held: Held) => void][] = [
+    ['succeeds', (held) => held(refreshed())],
+    ['is refused', (held) => held(refused())],
+    ['cannot reach the server', (held) => held.fail(new TypeError('offline'))],
+  ];
+
   it('sends one request however many callers ask at once', async () => {
     const answer = holdRequest();
     const store = loggedIn();
@@ -395,11 +402,7 @@ describe('user store: a refresh which overlaps other changes', () => {
     expect(localStorage.getItem('digiscript_auth_token')).toBeNull();
   });
 
-  it.each([
-    ['succeeds', (held: Held) => held(refreshed())],
-    ['is refused', (held: Held) => held(refused())],
-    ['cannot reach the server', (held: Held) => held.fail(new TypeError('offline'))],
-  ])('leaves a new login alone when the old refresh %s', async (_, outcome) => {
+  it.each(outcomes)('leaves a new login alone when the old refresh %s', async (_, outcome) => {
     setupHttpInterceptor();
     const answer = holdRequest();
     const store = loggedIn();
@@ -417,25 +420,24 @@ describe('user store: a refresh which overlaps other changes', () => {
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['succeeds', (held: Held) => held(refreshed())],
-    ['is refused', (held: Held) => held(refused())],
-    ['cannot reach the server', (held: Held) => held.fail(new TypeError('offline'))],
-  ])('keeps a token pushed by the server when the refresh %s', async (_, outcome) => {
-    setupHttpInterceptor();
-    const answer = holdRequest();
-    const store = loggedIn();
-    const logout = vi.spyOn(store, 'logout').mockResolvedValue();
+  it.each(outcomes)(
+    'keeps a token pushed by the server when the refresh %s',
+    async (_, outcome) => {
+      setupHttpInterceptor();
+      const answer = holdRequest();
+      const store = loggedIn();
+      const logout = vi.spyOn(store, 'logout').mockResolvedValue();
 
-    const result = store.refreshToken();
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    await store.tokenRefreshFromServer('pushed-token');
-    outcome(answer);
+      const result = store.refreshToken();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await store.tokenRefreshFromServer('pushed-token');
+      outcome(answer);
 
-    await expect(result).resolves.toEqual({ status: 'refreshed' });
-    expect(store.authToken).toBe('pushed-token');
-    expect(logout).not.toHaveBeenCalled();
-  });
+      await expect(result).resolves.toEqual({ status: 'refreshed' });
+      expect(store.authToken).toBe('pushed-token');
+      expect(logout).not.toHaveBeenCalled();
+    }
+  );
 
   describe('on the timer', () => {
     const minute = 60 * 1000;
