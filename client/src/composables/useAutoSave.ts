@@ -29,6 +29,7 @@ export function autoSaveSettings(userSettings: unknown): {
  */
 export function useAutoSave(onTick: () => void | Promise<void>) {
   let timer: ReturnType<typeof setInterval> | null = null;
+  let unmounted = false;
 
   function stop(): void {
     if (timer !== null) {
@@ -41,16 +42,20 @@ export function useAutoSave(onTick: () => void | Promise<void>) {
    * (Re)start the timer at `intervalMinutes` (clamped to a 1-minute floor), or stop it
    * if `enabled` is false. Always clears any previous timer first, so it's safe to call
    * on every relevant change (editor status, settings) rather than tracking what
-   * changed.
+   * changed. Does nothing once the component has unmounted: callers re-arm after
+   * awaiting a save or load, which can outlast it, and nothing would stop that timer.
    */
   function restart(enabled: boolean, intervalMinutes: number): void {
     stop();
-    if (!enabled) return;
+    if (!enabled || unmounted) return;
     const ms = Math.max(intervalMinutes, 1) * 60_000;
     timer = setInterval(() => void onTick(), ms);
   }
 
-  onUnmounted(stop);
+  onUnmounted(() => {
+    unmounted = true;
+    stop();
+  });
 
   return { restart, stop };
 }

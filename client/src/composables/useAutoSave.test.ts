@@ -111,4 +111,21 @@ describe('useAutoSave', () => {
 
     expect(onTick).not.toHaveBeenCalled();
   });
+
+  // Callers re-arm the timer after awaiting a save or load, which can outlast the component
+  it.each([
+    ['running', true],
+    ['not yet started', false],
+  ])('cannot be restarted after unmount, with the timer %s', (_, started) => {
+    const onTick = vi.fn();
+    const autoSave = mountWith(onTick);
+    if (started) autoSave.restart(true, 5);
+
+    wrapper!.unmount();
+    wrapper = null;
+    autoSave.restart(true, 5);
+    vi.advanceTimersByTime(10 * 60_000);
+
+    expect(onTick).not.toHaveBeenCalled();
+  });
 });
