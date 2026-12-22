@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock, patch
 
 import tornado.escape
+from sqlalchemy import select
 
 from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
@@ -282,4 +283,47 @@ class TestSceneChains(DigiScriptTestCase):
             {"act_id": self.act_1, "scene_id": self.scenes["D"]},
         )
         self.assertEqual(400, response.code)
+        self.assertEqual(["A", "B", "C"], self._chain(self.act_1))
+
+    def test_new_scene_cannot_fork_chain(self):
+        body = {"act_id": self.act_1, "name": "E"}
+        response = self._request(
+            "POST",
+            "/api/v1/show/scene",
+            {**body, "previous_scene_id": self.scenes["A"]},
+        )
+        self.assertEqual(400, response.code)
+        self.assertIn(b"already followed", response.body)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(4, len(session.scalars(select(Scene)).all()))
+
+        response = self._request(
+            "POST",
+            "/api/v1/show/scene",
+            {**body, "previous_scene_id": self.scenes["C"]},
+        )
+        self.assertEqual(200, response.code)
+        self.assertEqual(["A", "B", "C", "E"], self._chain(self.act_1))
+
+    def test_edit_cannot_fork_chain(self):
+        response = self._edit("C", self.act_1, "A")
+        self.assertEqual(400, response.code)
+        self.assertIn(b"already followed", response.body)
+        self.assertEqual(["A", "B", "C"], self._chain(self.act_1))
+
+    def test_move_to_followed_scene_changes_nothing(self):
+        self.assertEqual(200, self._edit("C", self.act_2, "D").code)
+        self.assertEqual(400, self._edit("B", self.act_2, "D").code)
+        self.assertEqual(["A", "B"], self._chain(self.act_1))
+        self.assertEqual(["D", "C"], self._chain(self.act_2))
+
+    def test_forked_scene_can_still_be_edited(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["C"]).previous_scene_id = self.scenes["A"]
+            session.commit()
+
+        for name in ("B", "C"):
+            with self.subTest(name=name):
+                self.assertEqual(200, self._edit(name, self.act_1, "A").code)
+        self.assertEqual(200, self._edit("C", self.act_1, "B").code)
         self.assertEqual(["A", "B", "C"], self._chain(self.act_1))

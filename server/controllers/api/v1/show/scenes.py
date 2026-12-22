@@ -10,6 +10,7 @@ from controllers.api.constants import (
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
+    ERROR_PREVIOUS_SCENE_FOLLOWED,
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
@@ -20,6 +21,7 @@ from schemas.schemas import SceneSchema
 from utils.show.chain import (
     forms_loop,
     get_in_show,
+    has_successor,
     parse_optional_id,
     walk_chain,
 )
@@ -131,6 +133,13 @@ class SceneController(BaseAPIController):
                                 "message": "Previous scene must be in the same act as new scene"
                             }
                         )
+                        return
+
+                    if has_successor(
+                        session, Scene.previous_scene_id, previous_scene_id
+                    ):
+                        self.set_status(400)
+                        await self.finish({"message": ERROR_PREVIOUS_SCENE_FOLLOWED})
                         return
 
                 new_scene = Scene(
@@ -276,6 +285,20 @@ class SceneController(BaseAPIController):
                                     "message": "Previous scene cannot form a circular "
                                     "dependency between scenes"
                                 }
+                            )
+                            return
+
+                        # Only for a new link, so an already forked scene can
+                        # still be edited
+                        if (
+                            previous_scene_id != entry.previous_scene_id
+                            and has_successor(
+                                session, Scene.previous_scene_id, previous_scene_id
+                            )
+                        ):
+                            self.set_status(400)
+                            await self.finish(
+                                {"message": ERROR_PREVIOUS_SCENE_FOLLOWED}
                             )
                             return
 

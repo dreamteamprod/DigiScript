@@ -4,7 +4,8 @@ Helpers for the linked lists which order acts and scenes.
 
 from typing import Any, Iterator
 
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 
 # SQLite integers are signed 64-bit, and binding anything larger raises
@@ -42,6 +43,22 @@ def get_in_show(session: Session, model: type, entry_id: int, show_id: int) -> A
     """
     entry = session.get(model, entry_id)
     return entry if entry and entry.show_id == show_id else None
+
+
+def has_successor(session: Session, link: InstrumentedAttribute, entry_id: int) -> bool:
+    """
+    Check whether an act or scene already follows the given one.
+
+    Queries the column, as the ``next_act`` and ``next_scene`` relationships hold
+    only one entry and so can't be relied on if a chain has already forked.
+
+    :param session: Database session
+    :param link: Previous-entry column, e.g. ``Scene.previous_scene_id``
+    :param entry_id: ID of the act or scene which would be followed
+    :returns: True if any entry has it as its previous entry
+    """
+    query = select(link).where(link == entry_id).limit(1)
+    return session.scalar(query) is not None
 
 
 def walk_chain(start: Any, link: str) -> Iterator[Any]:

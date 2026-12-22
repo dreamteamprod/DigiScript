@@ -9,6 +9,7 @@ from controllers.api.constants import (
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
+    ERROR_PREVIOUS_ACT_FOLLOWED,
     ERROR_SCENE_ID_MISSING,
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
@@ -16,7 +17,12 @@ from controllers.api.constants import (
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
-from utils.show.chain import forms_loop, get_in_show, parse_optional_id
+from utils.show.chain import (
+    forms_loop,
+    get_in_show,
+    has_successor,
+    parse_optional_id,
+)
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -78,6 +84,10 @@ class ActController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": "Previous act not found"})
                         return
+                    if has_successor(session, Act.previous_act_id, previous_act_id):
+                        self.set_status(400)
+                        await self.finish({"message": ERROR_PREVIOUS_ACT_FOLLOWED})
+                        return
 
                 new_act = Act(
                     show_id=show.id,
@@ -134,14 +144,12 @@ class ActController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-                    entry.name = name
 
                     interval_after: bool = data.get("interval_after", None)
                     if interval_after is None:
                         self.set_status(400)
                         await self.finish({"message": "Interval after missing"})
                         return
-                    entry.interval_after = interval_after
 
                     if previous_act_id:
                         if previous_act_id == act_id:
@@ -169,6 +177,17 @@ class ActController(BaseAPIController):
                             )
                             return
 
+                        # Only for a new link, so an already forked act can still
+                        # be edited
+                        if previous_act_id != entry.previous_act_id and has_successor(
+                            session, Act.previous_act_id, previous_act_id
+                        ):
+                            self.set_status(400)
+                            await self.finish({"message": ERROR_PREVIOUS_ACT_FOLLOWED})
+                            return
+
+                    entry.name = name
+                    entry.interval_after = interval_after
                     entry.previous_act_id = previous_act_id
 
                     session.commit()
