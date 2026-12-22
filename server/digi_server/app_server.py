@@ -1,4 +1,5 @@
 import glob
+import logging
 import os
 import secrets
 import shutil
@@ -57,6 +58,17 @@ from utils.web.route import Route
 from utils.web.security_headers import SecureStaticFileHandler
 
 
+class _RecordCollector(logging.Handler):
+    """Keep the messages of log records, to be logged again later."""
+
+    def __init__(self, level: int):
+        super().__init__(level)
+        self.messages: List[str] = []
+
+    def emit(self, record: logging.LogRecord):
+        self.messages.append(record.getMessage())
+
+
 class DigiScriptServer(PrometheusMixIn, Application):
     def __init__(
         self,
@@ -88,6 +100,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
 
         self._db: DigiSQLAlchemy = models.db
         self.jwt_service: JWTService = None
+        self._migration_warnings: List[str] = []
         self.room_manager: Optional[RoomManager] = None
         self.version_checker: Optional[VersionChecker] = None
         self.telemetry_service: Optional[TelemetryService] = None
@@ -502,8 +515,16 @@ class DigiScriptServer(PrometheusMixIn, Application):
                 get_logger().warning(
                     "Database connection does not appear to be a file, cannot create backup!"
                 )
-            # Run the upgrade on the database
-            command.upgrade(self._alembic_config, "head")
+            # Run the upgrade on the database. Log files aren't set up yet, so keep
+            # any warnings to be logged again once they are
+            migration_logger = logging.getLogger("alembic.runtime.migration")
+            collector = _RecordCollector(logging.WARNING)
+            migration_logger.addHandler(collector)
+            try:
+                command.upgrade(self._alembic_config, "head")
+            finally:
+                migration_logger.removeHandler(collector)
+                self._migration_warnings.extend(collector.messages)
         else:
             get_logger().info("No database migrations to perform")
 
@@ -522,6 +543,11 @@ class DigiScriptServer(PrometheusMixIn, Application):
         await self._configure_logging()
         await self.start_version_checker()
         await self.start_telemetry_service()
+
+    def _replay_migration_warnings(self):
+        for message in self._migration_warnings:
+            get_logger().warning(f"Database migration: {message}")
+        self._migration_warnings.clear()
 
     async def _configure_logging(self):
         get_logger().info("Reconfiguring logging!")
@@ -572,6 +598,8 @@ class DigiScriptServer(PrometheusMixIn, Application):
             log_level=log_level,
             enable_db_logging=use_db_logging,
         )
+
+        self._replay_migration_warnings()
 
     def _configure_rbac(self):
         self._db.register_delete_hook(self.rbac.rbac_db.check_object_deletion)
