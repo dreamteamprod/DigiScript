@@ -37,6 +37,25 @@ test.afterAll(async () => {
   await ctx.close();
 });
 
+/** Add 'Temp Act', leaving the Acts sub-tab open. */
+async function createTempAct() {
+  await page.getByRole('tab', { name: 'Acts' }).click();
+  await page.click('button:has-text("New Act")');
+  await waitForModal(page, 'New Act');
+  await page.fill('.modal.show input[type="text"]', 'Temp Act');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+}
+
+/** Delete 'Temp Act', so later specs see only Act 1. */
+async function deleteTempAct() {
+  await page.getByRole('tab', { name: 'Acts' }).click();
+  const actRow = page.locator('tr', { has: page.locator('td:text-is("Temp Act")') });
+  await actRow.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(actRow).toHaveCount(0);
+}
+
 // ── Acts ───────────────────────────────────────────────────────────────────
 
 test('Acts tab is visible', async () => {
@@ -210,7 +229,6 @@ test('deletes Scene 2', async () => {
 });
 
 test('moving a scene to another act leaves the old act in order', async () => {
-  const actsTab = page.getByRole('tab', { name: 'Acts' });
   const scenesTab = page.getByRole('tab', { name: 'Scenes' });
   const sceneRow = (name: string) =>
     page.locator('#scene-table tbody tr', {
@@ -219,12 +237,7 @@ test('moving a scene to another act leaves the old act in order', async () => {
   const firstSceneRow = (act: string) => page.locator('#first-scenes-table tr', { hasText: act });
 
   // A temporary act and scene, removed at the end so later specs see only Act 1 and Scene 1
-  await actsTab.click();
-  await page.click('button:has-text("New Act")');
-  await waitForModal(page, 'New Act');
-  await page.fill('.modal.show input[type="text"]', 'Temp Act');
-  await confirmModal(page);
-  await waitForModalClosed(page);
+  await createTempAct();
 
   await scenesTab.click();
   await page.click('button:has-text("New Scene")');
@@ -250,9 +263,48 @@ test('moving a scene to another act leaves the old act in order', async () => {
   await confirmDialog(page);
   await expect(sceneRow('Temp Scene')).toHaveCount(0);
 
-  await actsTab.click();
-  const actRow = page.locator('tr', { has: page.locator('td:text-is("Temp Act")') });
-  await actRow.locator('button:has-text("Delete")').click();
+  await deleteTempAct();
+});
+
+test("deleting an act's first scene promotes the next one", async () => {
+  const scenesTab = page.getByRole('tab', { name: 'Scenes' });
+  const sceneRow = (name: string) =>
+    page.locator('#scene-table tbody tr', {
+      has: page.locator(`td:first-child:text-is("${name}")`),
+    });
+  const firstSceneRow = page.locator('#first-scenes-table tr', { hasText: 'Temp Act' });
+
+  // A temporary act with two linked scenes, removed at the end
+  await createTempAct();
+
+  await scenesTab.click();
+  for (const [name, previous] of [
+    ['Temp Scene 1', null],
+    ['Temp Scene 2', 'Temp Act: Temp Scene 1'],
+  ]) {
+    await page.click('button:has-text("New Scene")');
+    await waitForModal(page, 'New Scene');
+    await page.selectOption('#new-act-input', { label: 'Temp Act' });
+    if (previous) {
+      await page.selectOption('#new-previous-scene-input', { label: previous });
+    }
+    await page.fill('.modal.show input[type="text"]', name!);
+    await confirmModal(page);
+    await waitForModalClosed(page);
+    await expect(sceneRow(name!)).toHaveCount(1);
+  }
+  await expect(firstSceneRow).toContainText('Temp Scene 1');
+  await waitForToastsToClear(page);
+
+  await sceneRow('Temp Scene 1').locator('button:has-text("Delete")').click();
   await confirmDialog(page);
-  await expect(actRow).toHaveCount(0);
+  await expect(sceneRow('Temp Scene 1')).toHaveCount(0);
+  await expect(firstSceneRow).toContainText('Temp Scene 2');
+  await waitForToastsToClear(page);
+
+  await sceneRow('Temp Scene 2').locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(sceneRow('Temp Scene 2')).toHaveCount(0);
+
+  await deleteTempAct();
 });
