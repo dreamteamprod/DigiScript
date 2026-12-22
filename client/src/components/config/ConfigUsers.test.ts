@@ -9,6 +9,9 @@ import { useUserStore } from '@/stores/user';
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock('@/js/toast', () => ({ toast }));
 
+const confirmMock = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm: confirmMock }) }));
+
 const hide = vi.fn();
 const ModalStub = defineComponent({
   emits: ['hidden'],
@@ -86,5 +89,18 @@ describe('ConfigUsers', () => {
 
     mounted.findComponent(CreateUser).vm.$emit('created_user');
     expect(hide).toHaveBeenCalledOnce();
+  });
+
+  it('tells the user when a delete cannot reach the server', async () => {
+    const userStore = useUserStore();
+    vi.spyOn(userStore, 'getUsers').mockResolvedValue(true);
+    vi.spyOn(userStore, 'deleteUser').mockRejectedValue(new TypeError('offline'));
+    confirmMock.mockResolvedValue(true);
+    const mounted = await mountUsers();
+    const vm = mounted.vm as unknown as { deleteUser: (user: object) => Promise<void> };
+
+    await expect(vm.deleteUser({ id: 2, username: 'sam' })).resolves.toBeUndefined();
+
+    expect(toast.error).toHaveBeenCalledWith('Unable to delete user');
   });
 });

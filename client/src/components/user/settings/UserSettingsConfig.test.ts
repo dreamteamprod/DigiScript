@@ -4,6 +4,9 @@ import { createPinia, setActivePinia } from 'pinia';
 import UserSettingsConfig from './UserSettingsConfig.vue';
 import { useUserStore } from '@/stores/user';
 
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+vi.mock('@/js/toast', () => ({ toast }));
+
 // The backend's EDITABLE_USER_SETTINGS allowlist silently drops any field it
 // doesn't recognise (logged, not errored) — a stray or re-added field such as
 // the retired `preferred_ui` would be dropped there with nothing failing here.
@@ -52,6 +55,19 @@ describe('UserSettingsConfig', () => {
     expect(Object.keys(sentBody).sort()).toEqual(Object.keys(userStore.userSettings).sort());
     expect(sentBody.preferred_ui).toBeUndefined();
 
+    vi.unstubAllGlobals();
+  });
+
+  it('says so when the server cannot be reached', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    useUserStore().userSettings = { script_auto_save_interval: 15 };
+    const wrapper = mount(UserSettingsConfig);
+    await flushPromises();
+
+    await wrapper.find('bform').trigger('submit');
+    await flushPromises();
+
+    expect(toast.error).toHaveBeenCalledWith('Unable to save settings');
     vi.unstubAllGlobals();
   });
 });

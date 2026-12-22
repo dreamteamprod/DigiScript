@@ -373,6 +373,7 @@ async function deleteRevision(item: ScriptRevision): Promise<void> {
     await showStore.deleteScriptRevision(item.id);
   } catch (e) {
     log.error('Error deleting revision:', e);
+    toast.error('Unable to delete script revision');
   } finally {
     deletingRevision.value = false;
   }

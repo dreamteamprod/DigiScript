@@ -225,6 +225,7 @@ import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
 import type { PropType, Props } from '@/types/api/stage';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const stageStore = useStageStore();
 const systemStore = useSystemStore();
@@ -426,6 +427,7 @@ async function confirmDeletePropType(type: PropType): Promise<void> {
     await stageStore.deletePropType(type.id);
   } catch (e) {
     log.error('Error deleting prop type:', e);
+    toast.error('Unable to delete prop type');
   }
 }
 
@@ -440,6 +442,7 @@ async function confirmDeleteProp(prop: Props): Promise<void> {
     await stageStore.deleteProp(prop.id);
   } catch (e) {
     log.error('Error deleting prop:', e);
+    toast.error('Unable to delete prop');
   }
 }
 

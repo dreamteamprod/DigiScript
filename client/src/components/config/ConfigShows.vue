@@ -123,6 +123,7 @@ import { required, maxLength, helpers } from '@vuelidate/validators';
 import { storeToRefs } from 'pinia';
 import { BModal } from 'bootstrap-vue-next';
 import log from 'loglevel';
+import { reloadAfterSave } from '@/js/reloadAfterSave';
 import { makeURL } from '@/js/utils';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -222,7 +223,7 @@ async function submit(load: boolean): Promise<void> {
       body: JSON.stringify(formState.value),
     });
     if (response.ok) {
-      await systemStore.getAvailableShows();
+      await reloadAfterSave(() => systemStore.getAvailableShows());
       toast.success('Created new show!');
       newShowModal.value?.hide();
       resetForm();
@@ -249,7 +250,7 @@ async function loadShow(show: Show): Promise<void> {
     });
     if (response.ok) {
       toast.success('Loaded show!');
-      await systemStore.getAvailableShows();
+      await reloadAfterSave(() => systemStore.getAvailableShows());
     } else {
       log.error('Unable to load show');
       toast.error('Unable to load show');
@@ -275,7 +276,7 @@ async function deleteShow(show: Show): Promise<void> {
     const params = new URLSearchParams({ id: String(show.id) });
     const response = await fetch(`${makeURL('/api/v1/show')}?${params}`, { method: 'DELETE' });
     if (response.ok) {
-      await systemStore.getAvailableShows();
+      await reloadAfterSave(() => systemStore.getAvailableShows());
       toast.success('Deleted show!');
     } else {
       log.error('Unable to delete show');

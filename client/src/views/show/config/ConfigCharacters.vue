@@ -177,6 +177,7 @@ import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import VueMultiselect from 'vue-multiselect';
 import 'vue-multiselect/dist/vue-multiselect.css';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
@@ -364,6 +365,7 @@ async function deleteCharacter(character: Character): Promise<void> {
       await showStore.deleteCharacter(character.id);
     } catch (error) {
       log.error('Error deleting character:', error);
+      toast.error('Unable to delete character');
     } finally {
       deletingCharacter.value = false;
     }

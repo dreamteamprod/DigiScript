@@ -112,6 +112,7 @@ import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
 import type { Crew } from '@/types/api/stage';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const stageStore = useStageStore();
 const systemStore = useSystemStore();
@@ -206,6 +207,7 @@ async function confirmDelete(crew: Crew): Promise<void> {
     await stageStore.deleteCrewMember(crew.id);
   } catch (e) {
     log.error('Error deleting crew member:', e);
+    toast.error('Unable to delete crew member');
   }
 }
 

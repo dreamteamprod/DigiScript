@@ -58,6 +58,10 @@ export default function setupHttpInterceptor(): void {
   ): Promise<Response> {
     // The one place a rejected refresh ends the session, whoever asked for the refresh
     if (isRefreshRequest) {
+      // A refusal of a token which has since gone says nothing about the current session.
+      // Whoever asked for this refresh decides what becomes of the requests waiting on it.
+      if (newOptions.headers.Authorization !== `Bearer ${userStore.authToken}`) return response;
+
       log.warn('Token refresh request received 401, logging out');
       flushQueue(sessionExpired);
       toast.warning('Your session has expired. Please log in again.');

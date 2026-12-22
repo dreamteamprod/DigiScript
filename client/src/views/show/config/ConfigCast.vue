@@ -125,6 +125,7 @@ import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -250,6 +251,7 @@ async function deleteCastMember(cast: Cast): Promise<void> {
       await showStore.deleteCastMember(cast.id);
     } catch (error) {
       log.error('Error deleting cast member:', error);
+      toast.error('Unable to delete cast member');
     } finally {
       deletingCast.value = false;
     }

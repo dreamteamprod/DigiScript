@@ -975,3 +975,30 @@ describe('script store stage direction styles: the list cannot be reloaded after
     );
   });
 });
+
+describe('script store compiled scripts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(toast.success).mockClear();
+    vi.mocked(toast.warning).mockClear();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  it.each(['generateCompiledScript', 'deleteCompiledScript'] as const)(
+    '%s reports success when only the reload fails',
+    async (action) => {
+      setActivePinia(createPinia());
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}'))
+        .mockRejectedValueOnce(new TypeError('offline'));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await expect(useScriptStore()[action](1)).resolves.toBe(true);
+
+      expect(toast.success).toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    }
+  );
+});

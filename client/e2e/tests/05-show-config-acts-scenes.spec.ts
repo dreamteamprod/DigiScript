@@ -12,6 +12,7 @@ import {
   waitForModalClosed,
   confirmDialog,
   expectRejectedToast,
+  expectUnreachableToast,
   waitForToastsToClear,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
@@ -89,6 +90,21 @@ test('edits Act 2 name', async () => {
   await confirmModal(page);
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("Act 2 (Edited)")').first()).toBeVisible();
+});
+
+test('a delete which cannot reach the server says so', async () => {
+  const actRow = page.locator('tr', { has: page.locator('td:has-text("Act 2 (Edited)")') });
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/act?*', // the id is in the query string
+    'DELETE',
+    'Unable to delete act',
+    async () => {
+      await actRow.locator('button:has-text("Delete")').click();
+      await confirmDialog(page);
+    }
+  );
+  await expect(actRow.first()).toBeVisible();
 });
 
 test('deletes Act 2', async () => {
