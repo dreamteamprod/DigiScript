@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 import tornado.escape
 from sqlalchemy import select
 
+from digi_server.logger import get_logger
 from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
@@ -154,6 +155,103 @@ class TestSceneChains(DigiScriptTestCase):
         self.assertEqual(200, self._edit("D", self.act_1, "C").code)
         self.assertEqual([], self._chain(self.act_2))
         self.assertEqual(["A", "B", "C", "D"], self._chain(self.act_1))
+
+    def _delete(self, name):
+        return self.fetch(
+            f"/api/v1/show/scene?id={self.scenes[name]}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def test_delete_first_scene_promotes_next(self):
+        self.assertEqual(200, self._delete("A").code)
+        self.assertEqual(["B", "C"], self._chain(self.act_1))
+
+    def test_delete_middle_scene_closes_gap(self):
+        self.assertEqual(200, self._delete("B").code)
+        self.assertEqual(["A", "C"], self._chain(self.act_1))
+
+    def test_delete_last_scene(self):
+        self.assertEqual(200, self._delete("C").code)
+        self.assertEqual(["A", "B"], self._chain(self.act_1))
+
+    def test_delete_only_scene_clears_first_scene(self):
+        self.assertEqual(200, self._delete("D").code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Act, self.act_2).first_scene_id)
+
+    def test_delete_forked_first_scene_promotes_neither(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["C"]).previous_scene_id = self.scenes["A"]
+            session.commit()
+
+        self.assertEqual(200, self._delete("A").code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Act, self.act_1).first_scene_id)
+
+    def test_delete_forked_middle_scene_relinks_all_successors(self):
+        with self._app.get_db().sessionmaker() as session:
+            extra = Scene(
+                show_id=session.get(Scene, self.scenes["A"]).show_id,
+                act_id=self.act_1,
+                name="X",
+                previous_scene_id=self.scenes["B"],
+            )
+            session.add(extra)
+            session.commit()
+            extra_id = extra.id
+
+        with patch.object(get_logger(), "warning") as warning:
+            self.assertEqual(200, self._delete("B").code)
+
+        warning.assert_called_once()
+        with self._app.get_db().sessionmaker() as session:
+            for scene_id in (self.scenes["C"], extra_id):
+                self.assertEqual(
+                    self.scenes["A"], session.get(Scene, scene_id).previous_scene_id
+                )
+
+    def test_delete_from_stored_loop_does_not_link_a_scene_to_itself(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["A"]).previous_scene_id = self.scenes["B"]
+            session.commit()
+
+        self.assertEqual(200, self._delete("A").code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Scene, self.scenes["B"]).previous_scene_id)
+        self.assertEqual(["B", "C"], self._chain(self.act_1))
+        self.assertEqual(200, self._delete("B").code)
+
+    def _self_link(self, name):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes[name]).previous_scene_id = self.scenes[name]
+            session.commit()
+
+    def test_delete_self_linked_first_scene(self):
+        self._self_link("D")
+        self.assertEqual(200, self._delete("D").code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Act, self.act_2).first_scene_id)
+
+    def test_delete_self_linked_first_scene_promotes_follower(self):
+        self._self_link("A")
+        self.assertEqual(200, self._delete("A").code)
+        self.assertEqual(["B", "C"], self._chain(self.act_1))
+
+    def test_move_self_linked_first_scene_leaves_old_act(self):
+        self._self_link("D")
+        self.assertEqual(200, self._edit("D", self.act_1, "C").code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Act, self.act_2).first_scene_id)
+
+    def test_delete_sends_scene_and_act_lists(self):
+        with patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send:
+            self.assertEqual(200, self._delete("A").code)
+        sent = [call.args[1] for call in send.await_args_list]
+        self.assertEqual(
+            ["GET_SCENE_LIST", "GET_ACT_LIST"],
+            [a for a in sent if a != "SHOW_CHANGED"],
+        )
 
     def test_move_without_previous_goes_to_end_of_act(self):
         for previous in ((None, "B"), (None, "C")):
