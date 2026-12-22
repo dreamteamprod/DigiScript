@@ -68,7 +68,7 @@ let cueLoadsIssued = 0;
 let cueLoadApplied = 0;
 
 // Outlives the editor which started the save. Not state: nothing renders from it.
-let pendingCutSave: Promise<unknown> = Promise.resolve();
+let pendingCutSave: Promise<unknown> | null = null;
 
 export const useScriptStore = defineStore('script', {
   state: () => ({
@@ -399,7 +399,16 @@ export const useScriptStore = defineStore('script', {
     async saveCuts(cuts: ScriptCut[]): Promise<boolean> {
       const save = this.sendCuts(cuts);
       pendingCutSave = save;
-      return save;
+      try {
+        return await save;
+      } finally {
+        if (pendingCutSave === save) pendingCutSave = null;
+      }
+    },
+
+    // An action, as a getter would cache a value read from outside the state
+    isCutSavePending(): boolean {
+      return pendingCutSave !== null;
     },
 
     /** Resolves once any cut save in flight has finished, whether or not it succeeded. */

@@ -173,6 +173,30 @@ describe('useCutEditing', () => {
     vi.unstubAllGlobals();
   });
 
+  it('does not hold up the display while a save is running, and updates afterwards', async () => {
+    useScriptConfigStore().setCutMode(false);
+    let finishPut: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => (finishPut = resolve)))
+    );
+    useScriptStore().cuts = [1];
+    const save = useScriptStore().saveCuts([1, 2]);
+    const cuts = setup();
+
+    await cuts.loadForDisplay();
+    expect(cuts.linePartCuts.value).toEqual([1]);
+
+    serverCuts = [1, 2];
+    finishPut(new Response(null, { status: 200 }));
+    await save;
+    await flushPromises();
+
+    expect(cuts.linePartCuts.value).toEqual([1, 2]);
+    expect(useScriptStore().isCutSavePending()).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it('tells the user when the cuts cannot be loaded for display', async () => {
     useScriptConfigStore().setCutMode(false);
     vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);

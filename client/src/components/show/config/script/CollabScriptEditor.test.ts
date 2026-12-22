@@ -2166,6 +2166,19 @@ describe('CollabScriptEditor', () => {
       expect(button(w, 'Cuts')?.attributes('title')).toBeUndefined();
     });
 
+    it('releases the lock, without a confirm, when the cuts cannot be loaded', async () => {
+      const w = await mountEditor();
+      vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+      confirmMock.mockClear();
+
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+
+      expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+      expect(useScriptConfigStore().cutMode).toBe(false);
+      expect(confirmMock).not.toHaveBeenCalled();
+    });
+
     it('clicking Cuts sends REQUEST_SCRIPT_CUTS and switches to the cutting controls', async () => {
       const w = await mountEditor();
 

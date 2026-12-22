@@ -23,6 +23,7 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unkno
   const cutsReady = ref(false);
   // Bumped whenever the lock changes hands, so a slow load cannot apply to a later session
   let generation = 0;
+  let disposed = false;
 
   const cutsChanged = computed(
     () => cutsReady.value && !sameCuts(linePartCuts.value, scriptStore.cuts)
@@ -52,14 +53,32 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unkno
     cutsReady.value = true;
   }
 
-  /** The load made when an editor mounts, to show the cuts. It does not allow editing them. */
-  async function loadForDisplay(): Promise<void> {
+  function showStoredCuts(): void {
+    if (!cutsReady.value) linePartCuts.value = [...scriptStore.cuts];
+  }
+
+  async function refreshForDisplay(): Promise<void> {
     const loaded = await fetchCuts();
+    if (disposed) return;
     // In cut mode the lock's own load reports failure and owns the list
     if (!loaded && !scriptConfigStore.cutMode) {
       toast.error('Could not load cuts — try refreshing the page');
     }
-    if (!cutsReady.value) linePartCuts.value = [...scriptStore.cuts];
+    showStoredCuts();
+  }
+
+  /**
+   * The load made when an editor mounts, to show the cuts. It does not allow editing them.
+   * While a save is still running it returns at once, so that the script can be shown, and
+   * updates the cuts after the save.
+   */
+  async function loadForDisplay(): Promise<void> {
+    if (scriptStore.isCutSavePending()) {
+      showStoredCuts();
+      void refreshForDisplay();
+      return;
+    }
+    await refreshForDisplay();
   }
 
   function cutLinePart(linePartId: number): void {
@@ -98,6 +117,7 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unkno
   );
 
   onScopeDispose(() => {
+    disposed = true;
     generation += 1;
   });
 

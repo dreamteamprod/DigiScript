@@ -584,6 +584,10 @@ test('blocks cut editing while an earlier save is still running', async () => {
   await expect(save).toHaveCount(0);
   await page.locator('.sticky-nav').getByText('Script', { exact: true }).click();
   await expect(page).toHaveURL(/show-config\/script$/);
+  // The script is shown with the old cuts, but cannot be cut until the save finishes
+  await expect(
+    page.locator('.viewable-line').filter({ hasText: 'To be or not to be' })
+  ).toBeVisible({ timeout: 10_000 });
   await expect(line).toHaveCount(0);
   release();
 
