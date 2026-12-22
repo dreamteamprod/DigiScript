@@ -229,6 +229,7 @@ import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
 import type { SceneryType, Scenery } from '@/types/api/stage';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const stageStore = useStageStore();
 const systemStore = useSystemStore();
@@ -437,6 +438,7 @@ async function confirmDeleteSceneryType(type: SceneryType): Promise<void> {
     await stageStore.deleteSceneryType(type.id);
   } catch (e) {
     log.error('Error deleting scenery type:', e);
+    toast.error('Unable to delete scenery type');
   }
 }
 
@@ -451,6 +453,7 @@ async function confirmDeleteScenery(scenery: Scenery): Promise<void> {
     await stageStore.deleteScenery(scenery.id);
   } catch (e) {
     log.error('Error deleting scenery:', e);
+    toast.error('Unable to delete scenery');
   }
 }
 

@@ -231,3 +231,22 @@ describe('show store cue types', () => {
     });
   });
 });
+
+describe('show store: updateSessionTags', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('says so, and rejects, when the server cannot be reached', async () => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => ({ dismiss: () => {} }));
+
+    await expect(useShowStore().updateSessionTags({ sessionId: 1, tagIds: [] })).rejects.toThrow(
+      'offline'
+    );
+
+    expect(error).toHaveBeenCalledWith('Unable to update session tags');
+    error.mockRestore();
+  });
+});

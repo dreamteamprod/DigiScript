@@ -200,6 +200,7 @@ import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { contrastColor } from '@/js/utils';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
 import { useConfirm } from '@/composables/useConfirm';
@@ -358,6 +359,7 @@ async function deleteTag(tag: SessionTag): Promise<void> {
       await showStore.deleteSessionTag(tag.id);
     } catch (error) {
       log.error('Error deleting session tag:', error);
+      toast.error('Unable to delete session tag');
     } finally {
       isSubmittingDeleteTag.value = false;
     }
@@ -392,6 +394,7 @@ async function importTag(tag: SessionTag): Promise<void> {
     await showStore.addSessionTag({ tag: tag.tag, colour: tag.colour });
   } catch (error) {
     log.error('Error importing session tag:', error);
+    toast.error('Unable to import session tag');
   } finally {
     isImporting.value[tag.id] = false;
   }

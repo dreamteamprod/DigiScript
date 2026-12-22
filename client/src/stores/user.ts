@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia';
+import { toRaw } from 'vue';
 import log from 'loglevel';
 import { isEmpty } from 'lodash';
 import { makeURL } from '@/js/utils';
@@ -18,6 +19,8 @@ import type {
 } from '@/types/api/user';
 
 const TOKEN_KEY = 'digiscript_auth_token';
+const REFRESH_INTERVAL_MS = 1000 * 60 * 30;
+const REFRESH_RETRY_MS = 1000 * 60;
 
 /**
  * Only `unauthorised` means the session is over. A `failed` refresh says nothing about the
@@ -33,13 +36,18 @@ function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
+/** The refresh in flight, so that callers holding the same token share one request. */
+let pendingRefresh: { token: string; promise: Promise<RefreshResult> } | null = null;
+
 export const useUserStore = defineStore('user', {
   state: () => ({
     authToken: getToken(),
     currentUser: null as User | null,
     currentRbac: null as Record<string, [number, number][]> | null,
     users: [] as User[],
-    tokenRefreshInterval: null as ReturnType<typeof setInterval> | null,
+    tokenRefreshTimer: null as number | null,
+    /** Changes at each login and logout, unlike the token, which each refresh replaces. */
+    sessionNumber: 0,
     userSettings: {} as Partial<UserSettings>,
     stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
@@ -68,34 +76,45 @@ export const useUserStore = defineStore('user', {
     _clearToken(): void {
       localStorage.removeItem(TOKEN_KEY);
       this.authToken = null;
+      this.sessionNumber += 1;
     },
     async login(username: string, password: string): Promise<boolean> {
       const wsStore = useWebSocketStore();
 
-      const response = await fetch(makeURL('/api/v1/auth/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username,
-          password,
-          session_id: wsStore.internalUUID,
-        }),
-      });
+      let response: Response;
+      try {
+        response = await fetch(makeURL('/api/v1/auth/login'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username,
+            password,
+            session_id: wsStore.internalUUID,
+          }),
+        });
+      } catch (error) {
+        log.error('Unable to log in:', error);
+        toast.error('Unable to log in! The server could not be reached.');
+        return false;
+      }
 
       if (response.ok) {
         const data = await response.json();
+        this.sessionNumber += 1;
         if (data.access_token) this._setToken(data.access_token);
 
         try {
-          await useSystemStore().getRbacRoles();
+          const answered = [await useSystemStore().getRbacRoles()];
           await useSystemStore().getRawSettings();
-          await this.getCurrentUser();
-          await this.getCurrentRbac();
+          answered.push(await this.getCurrentUser(), await this.getCurrentRbac());
+          if (answered.includes(false)) throw new Error('The server failed to answer');
           await this.getUserSettings();
-          await this.setupTokenRefresh();
+          this.setupTokenRefresh();
         } catch (e) {
           log.error('Error loading user data after login:', e);
           this._clearToken();
+          this.currentUser = null;
+          this.currentRbac = null;
           toast.error('Login failed — unable to load user data. Please try again.');
           return false;
         }
@@ -107,17 +126,15 @@ export const useUserStore = defineStore('user', {
         return true;
       }
 
-      const responseBody = await response.json();
       log.error('Unable to log in');
-      toast.error(`Unable to log in! ${responseBody.message}.`);
+      // A proxy can answer with a page rather than JSON
+      const reason = await errorMessage(response, 'The server returned an error');
+      toast.error(`Unable to log in! ${reason}.`);
       return false;
     },
 
     async logout(): Promise<void> {
-      if (this.tokenRefreshInterval) {
-        clearInterval(this.tokenRefreshInterval);
-        this.tokenRefreshInterval = null;
-      }
+      this._stopTokenRefresh();
 
       const token = this.authToken;
       this._clearToken();
@@ -166,15 +183,42 @@ export const useUserStore = defineStore('user', {
     },
 
     async refreshToken(): Promise<RefreshResult> {
-      if (!this.authToken) return { status: 'unauthorised' };
+      const token = this.authToken;
+      if (!token) return { status: 'unauthorised' };
+      if (pendingRefresh?.token === token) return pendingRefresh.promise;
+
+      const promise = this._requestRefresh(token);
+      pendingRefresh = { token, promise };
+      try {
+        return await promise;
+      } finally {
+        if (pendingRefresh?.promise === promise) pendingRefresh = null;
+      }
+    },
+
+    async _requestRefresh(token: string): Promise<RefreshResult> {
+      const session = this.sessionNumber;
+      // The answer can arrive after the token it was asked about has gone. It must then
+      // neither replace the current token nor end the current session.
+      const superseded = (): RefreshResult | null => {
+        // Logged out or in again: whoever asked must not carry on under the new session
+        if (this.sessionNumber !== session) return { status: 'unauthorised' };
+        // The server pushed a newer token for this session
+        if (this.authToken !== token) return { status: 'refreshed' };
+        return null;
+      };
+
       try {
         const response = await fetch(makeURL('/api/v1/auth/refresh-token'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({}),
         });
+        const data = response.ok ? await response.json() : null;
+        const outdated = superseded();
+        if (outdated) return outdated;
+
         if (response.ok) {
-          const data = await response.json();
           this._setToken(data.access_token);
           useWebSocketStore().refreshWsToken();
           log.debug('Token refreshed successfully');
@@ -185,7 +229,7 @@ export const useUserStore = defineStore('user', {
         return { status: 'failed', response };
       } catch (error) {
         log.error('Error during token refresh:', error);
-        return { status: 'failed', error };
+        return superseded() ?? { status: 'failed', error };
       }
     },
 
@@ -198,23 +242,27 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async getCurrentUser(): Promise<void> {
+    async getCurrentUser(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/auth'));
       if (response.ok) {
         const user = await response.json();
         this.currentUser = isEmpty(user) ? null : user;
+        return true;
       } else {
         log.error('Unable to get current user');
+        return response.status < 500;
       }
     },
 
-    async getCurrentRbac(): Promise<void> {
+    async getCurrentRbac(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/rbac/user/roles'));
       if (response.ok) {
         const data = await response.json();
         this.currentRbac = data.roles;
+        return true;
       } else {
         log.error("Unable to get current user's RBAC roles");
+        return response.status < 500;
       }
     },
 
@@ -260,21 +308,40 @@ export const useUserStore = defineStore('user', {
     async changePassword(newPassword: string, oldPassword?: string): Promise<boolean> {
       const body: Record<string, string> = { new_password: newPassword };
       if (oldPassword) body.old_password = oldPassword;
-      const response = await fetch(makeURL('/api/v1/auth/change-password'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (response.ok) {
-        const data = await response.json();
-        if (data.access_token) this._setToken(data.access_token);
-        await this.getCurrentUser();
+      const session = this.sessionNumber;
+      let response: Response;
+      try {
+        response = await fetch(makeURL('/api/v1/auth/change-password'), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      } catch (error) {
+        log.error('Unable to change password:', error);
+        toast.error('Failed to change password');
+        return false;
+      }
+      if (!response.ok) {
+        toast.error(await errorMessage(response, 'Failed to change password'));
+        return false;
+      }
+      const data = await response.json();
+      // Signed out or in again since: the new token belongs to a session which has ended
+      if (this.sessionNumber !== session) {
         toast.success('Password changed successfully!');
         return true;
       }
-      const error = await response.json();
-      toast.error(error.message || 'Failed to change password');
-      return false;
+      if (data.access_token) this._setToken(data.access_token);
+      // The router sends a user who still has this flag back to the password form, so clear
+      // it here in case the reload below fails
+      if (this.currentUser) this.currentUser.requires_password_change = false;
+      try {
+        await this.getCurrentUser();
+      } catch (error) {
+        log.error('Unable to reload the current user:', error);
+      }
+      toast.success('Password changed successfully!');
+      return true;
     },
 
     async getUserSettings(): Promise<void> {
@@ -312,20 +379,37 @@ export const useUserStore = defineStore('user', {
       });
     },
 
-    async setupTokenRefresh(): Promise<void> {
-      if (this.tokenRefreshInterval) clearInterval(this.tokenRefreshInterval);
-      const refreshInterval = setInterval(
-        async () => {
-          if (this.authToken) {
-            await this.refreshToken();
-          } else {
-            clearInterval(refreshInterval);
-            this.tokenRefreshInterval = null;
-          }
-        },
-        1000 * 60 * 30
-      );
-      this.tokenRefreshInterval = refreshInterval;
+    /**
+     * Keep the token fresh. Pass the result of a refresh which has just been attempted, so
+     * that one which failed because the server was unreachable or returned a 5xx is retried
+     * soon rather than a whole interval later.
+     */
+    setupTokenRefresh(lastResult?: RefreshResult): void {
+      this._stopTokenRefresh();
+      if (this.authToken) this._scheduleTokenRefresh(lastResult);
+    },
+
+    _scheduleTokenRefresh(lastResult?: RefreshResult): void {
+      // Only an unreachable or failing server is likely to have recovered a minute later. A
+      // refusal, such as while a password change is required, will just be repeated.
+      const transient =
+        lastResult?.status === 'failed' &&
+        ('error' in lastResult || lastResult.response.status >= 500);
+      const delay = transient ? REFRESH_RETRY_MS : REFRESH_INTERVAL_MS;
+      const timer = window.setTimeout(async () => {
+        const result = await this.refreshToken();
+        // A logout or a new timer while the refresh was in flight replaces this one
+        // toRaw, as the handle is not a plain number everywhere and state would proxy it
+        if (toRaw(this.tokenRefreshTimer) !== timer) return;
+        if (result.status === 'unauthorised') this.tokenRefreshTimer = null;
+        else this._scheduleTokenRefresh(result);
+      }, delay);
+      this.tokenRefreshTimer = timer;
+    },
+
+    _stopTokenRefresh(): void {
+      if (this.tokenRefreshTimer !== null) window.clearTimeout(this.tokenRefreshTimer);
+      this.tokenRefreshTimer = null;
     },
 
     async generateApiToken(): Promise<Record<string, unknown> | null> {

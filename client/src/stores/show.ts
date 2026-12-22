@@ -771,11 +771,17 @@ export const useShowStore = defineStore('show', {
       sessionId: number;
       tagIds: number[];
     }): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/sessions/assign-tags'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionId, tag_ids: tagIds }),
-      });
+      let response: Response;
+      try {
+        response = await fetch(makeURL('/api/v1/show/sessions/assign-tags'), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId, tag_ids: tagIds }),
+        });
+      } catch (error) {
+        toast.error('Unable to update session tags');
+        throw error;
+      }
       if (response.ok) {
         await reloadAfterSave(() => this.getShowSessionData());
         toast.success('Updated session tags!');

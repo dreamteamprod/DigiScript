@@ -221,11 +221,18 @@ async function handleSubmit(): Promise<void> {
   const valid = await v$.value.$validate();
   if (!valid) return;
 
-  const response = await fetch(makeURL('/api/v1/settings'), {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(editSettings.value),
-  });
+  let response: Response;
+  try {
+    response = await fetch(makeURL('/api/v1/settings'), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(editSettings.value),
+    });
+  } catch (error) {
+    log.error('Unable to save settings', error);
+    toast.error('Unable to save settings');
+    return;
+  }
   if (response.ok) {
     toast.success('Saved settings');
     v$.value.$reset();

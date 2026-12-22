@@ -139,6 +139,7 @@ import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import VueMultiselect from 'vue-multiselect';
 import 'vue-multiselect/dist/vue-multiselect.css';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -277,6 +278,7 @@ async function deleteCharacterGroup(group: CharacterGroup): Promise<void> {
       await showStore.deleteCharacterGroup(group.id);
     } catch (error) {
       log.error('Error deleting character group:', error);
+      toast.error('Unable to delete character group');
     } finally {
       deletingGroup.value = false;
     }

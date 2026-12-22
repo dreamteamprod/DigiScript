@@ -205,7 +205,12 @@ async function deleteUser(item: User): Promise<void> {
     okTitle: 'Delete',
   });
   if (!confirmed) return;
-  await userStore.deleteUser(item.id);
+  try {
+    await userStore.deleteUser(item.id);
+  } catch (error) {
+    log.error('Error deleting user:', error);
+    toast.error('Unable to delete user');
+  }
 }
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;

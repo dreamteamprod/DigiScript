@@ -444,6 +444,7 @@ import { useFormValidation } from '@/composables/useFormValidation';
 import { findOrphanedAssignments } from '@/js/blockOrphanUtils';
 import type { SceneryAllocation, PropsAllocation, CrewAssignment, Crew } from '@/types/api/stage';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const stageStore = useStageStore();
 const showStore = useShowStore();
@@ -821,6 +822,7 @@ async function deleteSceneryAllocation(allocation: SceneryAllocation): Promise<v
     await stageStore.deleteSceneryAllocation(allocation.id);
   } catch (e) {
     log.error('Error deleting scenery allocation:', e);
+    toast.error('Unable to delete scenery allocation');
   }
 }
 
@@ -845,6 +847,7 @@ async function deletePropAllocation(allocation: PropsAllocation): Promise<void> 
     await stageStore.deletePropsAllocation(allocation.id);
   } catch (e) {
     log.error('Error deleting prop allocation:', e);
+    toast.error('Unable to delete prop allocation');
   }
 }
 
@@ -870,6 +873,9 @@ async function addCrewAssignment(
     }
     const success = await stageStore.addCrewAssignment(assignment);
     if (success) newCrewSelections.value[key] = null;
+  } catch (e) {
+    log.error('Error adding crew assignment:', e);
+    toast.error('Unable to add crew assignment');
   } finally {
     savingAssignment.value = false;
   }
@@ -888,6 +894,7 @@ async function removeCrewAssignment(assignment: CrewAssignment): Promise<void> {
     await stageStore.deleteCrewAssignment(assignment.id);
   } catch (e) {
     log.error('Error removing crew assignment:', e);
+    toast.error('Unable to delete crew assignment');
   } finally {
     savingAssignment.value = false;
   }

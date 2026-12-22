@@ -216,11 +216,10 @@ let loadTimer: ReturnType<typeof setTimeout> | null = null;
 onMounted(async () => {
   try {
     if (userStore.authToken) {
-      await userStore.refreshToken();
-      await userStore.setupTokenRefresh();
+      userStore.setupTokenRefresh(await userStore.refreshToken());
     }
 
-    await systemStore.getSettings();
+    await loadSettings();
     connect();
     await awaitWSConnect();
   } catch (e) {
@@ -233,10 +232,23 @@ onBeforeUnmount(() => {
   if (loadTimer) clearTimeout(loadTimer);
 });
 
+/** The getters log a server error and resolve to false. Startup needs to stop and offer Retry. */
+function requireAnswer(...answered: boolean[]): void {
+  if (answered.includes(false)) throw new Error('The server failed to answer');
+}
+
+async function loadSettings(): Promise<void> {
+  requireAnswer(await systemStore.getSettings());
+}
+
 async function loadInitialUserData(): Promise<void> {
   if (!userStore.authToken) return;
-  await userStore.getCurrentUser();
-  await Promise.all([userStore.getCurrentRbac(), userStore.getUserSettings()]);
+  requireAnswer(await userStore.getCurrentUser());
+  const [rbacAnswered] = await Promise.all([
+    userStore.getCurrentRbac(),
+    userStore.getUserSettings(),
+  ]);
+  requireAnswer(rbacAnswered);
 }
 
 async function loadShowDataAndNavigate(): Promise<void> {
@@ -248,15 +260,14 @@ async function loadShowDataAndNavigate(): Promise<void> {
 }
 
 async function awaitWSConnect(): Promise<void> {
-  if (!websocketHealthy.value) {
-    loadTimer = setTimeout(awaitWSConnect, 150);
-    return;
+  // Awaited rather than rescheduled, so that a failed load below reaches the caller's catch.
+  // Unmounting clears the timer, which leaves this waiting for good.
+  while (!websocketHealthy.value) {
+    await new Promise<void>((resolve) => {
+      loadTimer = setTimeout(resolve, 150);
+    });
   }
-  if (loadTimer) {
-    clearTimeout(loadTimer);
-    loadTimer = null;
-  }
-  await systemStore.getRbacRoles();
+  requireAnswer(await systemStore.getRbacRoles());
   await loadInitialUserData();
   await loadShowDataAndNavigate();
   loaded.value = true;
@@ -266,10 +277,9 @@ async function retryStartup(): Promise<void> {
   startupError.value = false;
   try {
     if (userStore.authToken) {
-      await userStore.refreshToken();
-      await userStore.setupTokenRefresh();
+      userStore.setupTokenRefresh(await userStore.refreshToken());
     }
-    await systemStore.getSettings();
+    await loadSettings();
     connect();
     await awaitWSConnect();
   } catch (e) {
