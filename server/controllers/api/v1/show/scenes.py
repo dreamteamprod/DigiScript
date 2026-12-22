@@ -32,7 +32,7 @@ class SceneController(BaseAPIController):
     @staticmethod
     def _unlink_from_act(session: Session, scene: Scene):
         """
-        Close the gap a scene leaves in its act's chain when it moves to another act.
+        Close the gap a scene leaves in its act's chain when it is moved or deleted.
 
         :param session: Database session
         :param scene: The scene, still assigned to its old act
@@ -183,15 +183,11 @@ class SceneController(BaseAPIController):
 
                 entry: Scene = session.get(Scene, scene_id)
                 if entry:
-                    if entry.previous_scene and entry.next_scene:
-                        entry.next_scene.previous_scene = entry.previous_scene
-                    elif entry.previous_scene:
-                        entry.previous_scene.next_scene = None
-                    elif entry.next_scene:
-                        entry.next_scene.previous_scene = None
-
-                    if entry.act.first_scene_id == entry.id:
-                        entry.act.first_scene = None
+                    self._unlink_from_act(session, entry)
+                    # Deleting nulls previous_scene_id on the loaded next_scene, which
+                    # must be re-read now that the successors have been re-linked
+                    session.flush()
+                    session.expire(entry, ["next_scene"])
 
                     session.delete(entry)
                     session.commit()
@@ -200,6 +196,7 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": "Successfully deleted scene"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_SCENE_LIST", {})
+                    await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})
