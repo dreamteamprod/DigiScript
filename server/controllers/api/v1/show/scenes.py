@@ -40,6 +40,11 @@ class SceneController(BaseAPIController):
         :param session: Database session
         :param scene: The scene, still assigned to its old act
         """
+        # A stored self-link would otherwise make the scene its own successor
+        if scene.previous_scene_id == scene.id:
+            scene.previous_scene_id = None
+            session.flush()
+
         successors = session.scalars(
             select(Scene).where(
                 Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
@@ -48,8 +53,8 @@ class SceneController(BaseAPIController):
         if len(successors) > 1:
             get_logger().warning(
                 f"Removing scene {scene.id} from act {scene.act_id}, where scenes "
-                f"{[s.id for s in successors]} all follow it, so the scene order "
-                "stays broken"
+                f"{[s.id for s in successors]} all followed it; check the scene "
+                "order of that act"
             )
         for successor in successors:
             # In a stored loop the successor can also be the previous scene, and
