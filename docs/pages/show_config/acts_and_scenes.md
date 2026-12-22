@@ -30,7 +30,7 @@ After adding scenes, they will appear in the scenes overview:
 
 Scenes can be edited or deleted using the corresponding buttons. The scenes table displays which act each scene belongs to and their ordering within the show.
 
-When you delete a scene, the scenes on either side of it are joined up. If it was its act's first scene, the next one takes its place.
+When you delete a scene, the scenes on either side of it are joined up. If it was its act's first scene, the next one takes its place. If the order is broken and two scenes follow the deleted one, set the act's first scene yourself in the **First Scene** table.
 
 You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If you leave **Previous Scene** empty, it goes at the end of the new act, or becomes its first scene if the act has none.
 

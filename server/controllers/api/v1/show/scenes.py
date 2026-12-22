@@ -33,7 +33,9 @@ class SceneController(BaseAPIController):
     @staticmethod
     def _unlink_from_act(session: Session, scene: Scene):
         """
-        Close the gap a scene leaves in its act's chain when it is moved or deleted.
+        Close the gap a scene leaves in its act's chain when it moves to another act
+        or is deleted. If it was the first scene, its only successor takes over; with
+        none or several, the act's first scene is cleared.
 
         :param session: Database session
         :param scene: The scene, still assigned to its old act
@@ -43,8 +45,20 @@ class SceneController(BaseAPIController):
                 Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
             )
         ).all()
+        if len(successors) > 1:
+            get_logger().warning(
+                f"Removing scene {scene.id} from act {scene.act_id}, where scenes "
+                f"{[s.id for s in successors]} all follow it, so the scene order "
+                "stays broken"
+            )
         for successor in successors:
-            successor.previous_scene_id = scene.previous_scene_id
+            # In a stored loop the successor can also be the previous scene, and
+            # must not be linked to itself
+            successor.previous_scene_id = (
+                scene.previous_scene_id
+                if scene.previous_scene_id != successor.id
+                else None
+            )
 
         old_act: Act = scene.act
         if old_act and old_act.first_scene_id == scene.id:
@@ -185,8 +199,8 @@ class SceneController(BaseAPIController):
                 entry: Scene = get_in_show(session, Scene, scene_id, show.id)
                 if entry:
                     self._unlink_from_act(session, entry)
-                    # Deleting nulls previous_scene_id on the loaded next_scene, which
-                    # must be re-read now that the successors have been re-linked
+                    # Defensive: had next_scene been loaded before the re-link,
+                    # deleting would null that scene's previous_scene_id
                     session.flush()
                     session.expire(entry, ["next_scene"])
 

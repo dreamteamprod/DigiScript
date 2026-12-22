@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock, patch
 
 import tornado.escape
 
+from digi_server.logger import get_logger
 from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
@@ -186,6 +187,39 @@ class TestSceneChains(DigiScriptTestCase):
         self.assertEqual(200, self._delete("A").code)
         with self._app.get_db().sessionmaker() as session:
             self.assertIsNone(session.get(Act, self.act_1).first_scene_id)
+
+    def test_delete_forked_middle_scene_relinks_all_successors(self):
+        with self._app.get_db().sessionmaker() as session:
+            extra = Scene(
+                show_id=session.get(Scene, self.scenes["A"]).show_id,
+                act_id=self.act_1,
+                name="X",
+                previous_scene_id=self.scenes["B"],
+            )
+            session.add(extra)
+            session.commit()
+            extra_id = extra.id
+
+        with patch.object(get_logger(), "warning") as warning:
+            self.assertEqual(200, self._delete("B").code)
+
+        warning.assert_called_once()
+        with self._app.get_db().sessionmaker() as session:
+            for scene_id in (self.scenes["C"], extra_id):
+                self.assertEqual(
+                    self.scenes["A"], session.get(Scene, scene_id).previous_scene_id
+                )
+
+    def test_delete_from_stored_loop_does_not_link_a_scene_to_itself(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["A"]).previous_scene_id = self.scenes["B"]
+            session.commit()
+
+        self.assertEqual(200, self._delete("A").code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Scene, self.scenes["B"]).previous_scene_id)
+        self.assertEqual(["B", "C"], self._chain(self.act_1))
+        self.assertEqual(200, self._delete("B").code)
 
     def test_delete_sends_scene_and_act_lists(self):
         with patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send:
