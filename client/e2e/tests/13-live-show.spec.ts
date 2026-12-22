@@ -271,6 +271,27 @@ test('pressing C enables cue add mode showing + buttons on the live page', async
   await expect(leaderPage.locator('.add-cue-btn').first()).toBeVisible({ timeout: 5_000 });
 });
 
+test('a rejected cue add keeps the modal open with its values', async () => {
+  await leaderPage.locator('.add-cue-btn').first().click();
+  await waitForModal(leaderPage, 'Add Cue');
+  const modal = leaderPage.locator('.modal.show');
+  await modal.locator('#cue-type-input').selectOption({ index: 1 });
+  await modal.locator('#ident-input').fill('999');
+
+  // The cue store shows its own message rather than the server's
+  await expectUnreachableToast(
+    leaderPage,
+    '/api/v1/show/cues',
+    'POST',
+    'Unable to add new cue',
+    () => modal.locator('button:has-text("Add Cue")').click()
+  );
+
+  await expect(modal.locator('#ident-input')).toHaveValue('999');
+  await modal.locator('.modal-footer button:has-text("Cancel")').click();
+  await waitForModalClosed(leaderPage);
+});
+
 test('can add an individual cue from the live view', async () => {
   await leaderPage.locator('.add-cue-btn').first().click();
   await waitForModal(leaderPage, 'Add Cue');
