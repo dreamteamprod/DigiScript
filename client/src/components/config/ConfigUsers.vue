@@ -123,6 +123,7 @@ import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useUserStore } from '@/stores/user';
 import { toast } from '@/js/toast';
+import log from 'loglevel';
 import { useConfirm } from '@/composables/useConfirm';
 import CreateUser from '@/components/user/CreateUser.vue';
 import ConfigRbac from '@/components/user/ConfigRbac.vue';
@@ -209,11 +210,22 @@ async function deleteUser(item: User): Promise<void> {
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
+// Requests can still be in flight when the tab is left
+let unmounted = false;
+let fetchFailing = false;
+
 async function loadUsers(): Promise<void> {
-  if (!(await userStore.getUsers())) toast.error('Unable to fetch users!');
+  const loaded = await userStore.getUsers().catch((error) => {
+    log.error('Unable to get users', error);
+    return false;
+  });
+  // Once per outage, as the poll would otherwise repeat it every 5 seconds
+  if (!loaded && !fetchFailing && !unmounted) toast.error('Unable to fetch users!');
+  fetchFailing = !loaded;
 }
 
 function schedulePolling(): void {
+  if (unmounted) return;
   pollTimer = setTimeout(async () => {
     await loadUsers();
     schedulePolling();
@@ -226,6 +238,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   if (pollTimer) clearTimeout(pollTimer);
 });
 </script>

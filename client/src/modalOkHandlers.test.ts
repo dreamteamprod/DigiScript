@@ -45,6 +45,21 @@ function savingModals(source: string): string[] {
     });
 }
 
+function saveNames(source: string) {
+  return [...source.matchAll(/const \{([^}]*)\} = useModalSave\(/g)].map(([, names]) => {
+    const alias = (key: string) => new RegExp(`\\b${key}: (\\w+)`).exec(names)?.[1] ?? key;
+    return { save: alias('save'), locked: alias('locked'), dismiss: alias('dismiss') };
+  });
+}
+
+/** Modals with their own footer buttons save from @click instead: the names of those handlers. */
+function clickSaves(source: string, modal: string): string[] {
+  const saves = saveNames(source);
+  return [...modal.matchAll(/@click="(\w+)"/g)]
+    .map(([, name]) => name)
+    .filter((name) => saves.some(({ save }) => functionBody(source, name).includes(`${save}(`)));
+}
+
 /** @hide handlers of useModalSave modals which would reset the form as soon as OK is pressed. */
 function unguardedResets(source: string): string[] {
   if (!source.includes('useModalSave(')) return [];
@@ -61,7 +76,10 @@ function unguardedResets(source: string): string[] {
 /** Fields of a useModalSave modal which stay editable after their data has been sent. */
 function unlockedFields(source: string): string[] {
   if (!source.includes('useModalSave(')) return [];
-  return savingModals(source).flatMap((modal) => {
+  const clickSaving = [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)]
+    .map(([modal]) => modal)
+    .filter((modal) => clickSaves(source, modal).length > 0);
+  return [...new Set([...savingModals(source), ...clickSaving])].flatMap((modal) => {
     const outsideFieldsets = modal.replace(
       /<fieldset :disabled="locked\w+"[\s\S]*?<\/fieldset>/g,
       ''
@@ -82,10 +100,7 @@ function unlockedFields(source: string): string[] {
  * which share one with another modal.
  */
 function miswiredModals(source: string): string[] {
-  const saves = [...source.matchAll(/const \{([^}]*)\} = useModalSave\(/g)].map(([, names]) => {
-    const alias = (key: string) => new RegExp(`\\b${key}: (\\w+)`).exec(names)?.[1] ?? key;
-    return { save: alias('save'), locked: alias('locked'), dismiss: alias('dismiss') };
-  });
+  const saves = saveNames(source);
   if (saves.length === 0) return [];
   const used: string[] = [];
   const owner = (handler: string) =>
@@ -93,10 +108,7 @@ function miswiredModals(source: string): string[] {
   const mistakes = [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)].flatMap(([modal]) => {
     const ok = /@ok\.prevent="(\w+)"/.exec(modal)?.[1];
     const saving = savingModals(modal).length > 0 && !(ok && savesNothing(source, ok));
-    // Modals with their own footer buttons save from @click instead
-    const clicked = [...modal.matchAll(/@click="(\w+)"/g)]
-      .map(([, name]) => name)
-      .filter((name) => owner(name));
+    const clicked = clickSaves(source, modal);
     const handlers = [...(saving ? [ok ?? 'an inline handler'] : []), ...clicked];
     if (handlers.length === 0) return [];
     const hide = /@hid(?:e|den)="(\w+)"/.exec(modal)?.[1] ?? 'noHideHandler';
@@ -225,6 +237,18 @@ describe('modal OK handlers', () => {
 
     expect(unlockedFields(fixture)).toEqual(['<BFormInput']);
     expect(miswiredModals(fixture)).toContain('an inline handler saves through no useModalSave');
+  });
+
+  it('flags an unlocked field in a modal which saves from a footer button', () => {
+    const fixture = [
+      "const { save: saveA } = useModalSave('a');",
+      '<BModal><BFormInput /><BButton @click="onAdd" /></BModal>',
+      'function onAdd() {',
+      '  saveA();',
+      '}',
+    ].join('\n');
+
+    expect(unlockedFields(fixture)).toEqual(['<BFormInput']);
   });
 
   it('counts one save shared by the footer buttons of a modal once', () => {

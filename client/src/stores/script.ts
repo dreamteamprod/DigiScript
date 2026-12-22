@@ -375,13 +375,15 @@ export const useScriptStore = defineStore('script', {
       }
     },
 
-    async getCuts(): Promise<void> {
+    async getCuts(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/cuts'));
       if (response.ok) {
         const data = await response.json();
         this.cuts = data.cuts;
+        return true;
       } else {
         log.error('Unable to load script cuts');
+        return false;
       }
     },
 
@@ -409,10 +411,14 @@ export const useScriptStore = defineStore('script', {
       }
       // The PUT alone decides success: a failed refresh below must not report a
       // saved save as failed, which would leave callers holding stale pending cuts.
-      try {
-        await this.getCuts();
-      } catch (error) {
-        log.error('Script cuts saved, but could not be refreshed', error);
+      const refreshed = await this.getCuts().catch((error) => {
+        log.error('Unable to load script cuts', error);
+        return false;
+      });
+      if (!refreshed) {
+        // The PUT replaces the whole list, so what was sent is what the server now has. Keeping
+        // the old list would let the next save remove these cuts again.
+        this.cuts = [...cuts];
         toast.warning('Script cuts saved, but could not be refreshed');
         return true;
       }

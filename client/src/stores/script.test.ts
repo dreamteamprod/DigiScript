@@ -129,20 +129,27 @@ describe('script store saveCuts', () => {
     expect(toast.error).toHaveBeenCalledWith('Unable to save script cuts');
   });
 
-  it('still resolves true, with a warning, when the PUT succeeds but the refresh fails', async () => {
+  it.each([
+    ['is rejected', () => Promise.resolve(false)],
+    ['cannot reach the server', () => Promise.reject(new Error('refresh failed'))],
+  ])('keeps the saved cuts, with a warning, when the refresh %s', async (_, refresh) => {
     const store = useScriptStore();
+    store.cuts = [7];
+    vi.mocked(toast.success).mockClear();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-    vi.spyOn(store, 'getCuts').mockRejectedValue(new Error('refresh failed'));
+    vi.spyOn(store, 'getCuts').mockImplementation(refresh);
 
     await expect(store.saveCuts([1])).resolves.toBe(true);
+    expect(store.cuts).toEqual([1]);
     expect(toast.warning).toHaveBeenCalledWith('Script cuts saved, but could not be refreshed');
+    expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('resolves true on success', async () => {
     const store = useScriptStore();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-    vi.spyOn(store, 'getCuts').mockResolvedValue();
+    vi.spyOn(store, 'getCuts').mockResolvedValue(true);
 
     await expect(store.saveCuts([1])).resolves.toBe(true);
   });
