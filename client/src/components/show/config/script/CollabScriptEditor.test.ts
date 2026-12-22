@@ -129,7 +129,17 @@ describe('CollabScriptEditor', () => {
     ws.authenticated = true;
     useSystemStore().settings = { collaborative_script_editing: true } as never;
     useSystemStore().rbacRoles = [];
+    sendObj.mockImplementation(grantCutLock);
   });
+
+  /** Stands in for the server, which lists a client as a cutter once it grants the lock. */
+  function grantCutLock(data: object): boolean {
+    const { OP } = data as { OP: string };
+    const config = useScriptConfigStore();
+    if (OP === 'REQUEST_SCRIPT_CUTS') config.cutters = [{ internal_id: 'me', username: 'admin' }];
+    if (OP === 'STOP_SCRIPT_EDIT') config.cutters = [];
+    return true;
+  }
 
   afterEach(() => {
     wrapper?.unmount();
@@ -2199,6 +2209,8 @@ describe('CollabScriptEditor', () => {
       await flushPromises();
       expect(button(w, 'Save Cuts')?.attributes('disabled')).toBeUndefined();
 
+      // The real status refresh in requestEditFailure() drops the lock
+      useScriptConfigStore().cutters = [];
       await useScriptConfigStore().requestEditFailure({ reason: 'Another user is cutting' });
       await flushPromises();
 

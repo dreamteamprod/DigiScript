@@ -1,0 +1,186 @@
+import { flushPromises } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, nextTick, ref, type EffectScope } from 'vue';
+import { useCutEditing } from './useCutEditing';
+import { toast } from '@/js/toast';
+import { useScriptStore } from '@/stores/script';
+import { useScriptConfigStore } from '@/stores/scriptConfig';
+
+vi.mock('@/js/toast', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}));
+
+describe('useCutEditing', () => {
+  let scope: EffectScope;
+  /** The cuts the server currently holds. */
+  let serverCuts: number[];
+  const lockHeld = ref(false);
+  const leaveCutMode = vi.fn();
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    lockHeld.value = false;
+    serverCuts = [1];
+    vi.spyOn(useScriptStore(), 'getCuts').mockImplementation(async () => {
+      useScriptStore().cuts = [...serverCuts];
+      return true;
+    });
+    useScriptConfigStore().setCutMode(true);
+  });
+
+  afterEach(() => scope.stop());
+
+  function setup() {
+    scope = effectScope();
+    return scope.run(() => useCutEditing(() => lockHeld.value, leaveCutMode))!;
+  }
+
+  async function grantLock() {
+    lockHeld.value = true;
+    await flushPromises();
+  }
+
+  /** A getCuts which stays pending until the returned function is called. */
+  function holdNextLoad() {
+    let finish: (cuts: number[]) => void = () => {};
+    vi.mocked(useScriptStore().getCuts).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = (cuts) => {
+            useScriptStore().cuts = cuts;
+            resolve(true);
+          };
+        })
+    );
+    return async (cuts: number[]) => {
+      finish(cuts);
+      await flushPromises();
+    };
+  }
+
+  it('does not allow editing or saving before the lock is granted', async () => {
+    const save = vi.spyOn(useScriptStore(), 'saveCuts');
+    const cuts = setup();
+    await flushPromises();
+
+    cuts.cutLinePart(5);
+
+    expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+    expect(cuts.linePartCuts.value).toEqual([]);
+    expect(cuts.cutsChanged.value).toBe(false);
+    expect(await cuts.saveCuts()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('keeps cuts another user saved after this editor mounted', async () => {
+    const save = vi.spyOn(useScriptStore(), 'saveCuts').mockResolvedValue(true);
+    const cuts = setup();
+    await cuts.loadForDisplay();
+    serverCuts = [1, 2];
+
+    await grantLock();
+    cuts.cutLinePart(3);
+    await cuts.saveCuts();
+
+    expect(save).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
+  it.each([
+    ['a failed response', () => Promise.resolve(false)],
+    ['a network error', () => Promise.reject(new Error('offline'))],
+  ])('tells the user and leaves cut mode after %s', async (_, load) => {
+    const save = vi.spyOn(useScriptStore(), 'saveCuts');
+    useScriptStore().cuts = [9];
+    vi.mocked(useScriptStore().getCuts).mockImplementation(load);
+    const cuts = setup();
+
+    await grantLock();
+    cuts.cutLinePart(5);
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'Could not load cuts, so cutting has been stopped. Please try again.'
+    );
+    expect(leaveCutMode).toHaveBeenCalledTimes(1);
+    expect(cuts.cutsReady.value).toBe(false);
+    expect(await cuts.saveCuts()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('ignores a load left over from an earlier cut session', async () => {
+    const cuts = setup();
+    const finishFirst = holdNextLoad();
+    await grantLock();
+    lockHeld.value = false;
+    await nextTick();
+    const finishSecond = holdNextLoad();
+    await grantLock();
+
+    await finishFirst([7]);
+    expect(cuts.cutsReady.value).toBe(false);
+
+    await finishSecond([8]);
+    expect(cuts.linePartCuts.value).toEqual([8]);
+  });
+
+  it('does nothing with a load which finishes after the editor has gone', async () => {
+    const cuts = setup();
+    vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+    lockHeld.value = true;
+    await nextTick();
+    scope.stop();
+    await flushPromises();
+
+    expect(leaveCutMode).not.toHaveBeenCalled();
+    expect(cuts.cutsReady.value).toBe(false);
+  });
+
+  it('reloads when the lock is lost and granted again', async () => {
+    const cuts = setup();
+    await grantLock();
+    lockHeld.value = false;
+    await nextTick();
+    expect(cuts.cutsReady.value).toBe(false);
+    serverCuts = [1, 2];
+
+    await grantLock();
+
+    expect(cuts.linePartCuts.value).toEqual([1, 2]);
+  });
+
+  it('waits for a save started by an earlier editor before loading', async () => {
+    let finishPut: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => (finishPut = resolve)))
+    );
+    const earlierSave = useScriptStore().saveCuts([1, 2]);
+    lockHeld.value = true;
+    const cuts = setup();
+    await flushPromises();
+
+    expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+    expect(cuts.cutsReady.value).toBe(false);
+
+    serverCuts = [1, 2];
+    finishPut(new Response(null, { status: 200 }));
+    await earlierSave;
+    await flushPromises();
+
+    expect(cuts.linePartCuts.value).toEqual([1, 2]);
+    expect(cuts.cutsChanged.value).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('tells the user when the cuts cannot be loaded for display', async () => {
+    useScriptConfigStore().setCutMode(false);
+    vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+    const cuts = setup();
+
+    await cuts.loadForDisplay();
+
+    expect(toast.error).toHaveBeenCalledWith('Could not load cuts — try refreshing the page');
+    expect(cuts.cutsReady.value).toBe(false);
+  });
+});

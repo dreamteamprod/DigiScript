@@ -1,0 +1,113 @@
+import { computed, onScopeDispose, ref, watch } from 'vue';
+import log from 'loglevel';
+import { sameCuts } from '@/js/scriptUtils';
+import { toast } from '@/js/toast';
+import { useScriptStore } from '@/stores/script';
+import { useScriptConfigStore } from '@/stores/scriptConfig';
+
+/**
+ * The working list of cuts, shared by both script editors.
+ *
+ * Saving replaces every cut on the server, so the list may only be edited or saved once it
+ * has been loaded while this client holds the cut lock: nobody else can change the cuts
+ * from then on.
+ *
+ * :param lockHeld: true while in cut mode and the server has granted this client the lock.
+ * :param leaveCutMode: called if the cuts cannot be loaded, to give up the lock.
+ */
+export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unknown) {
+  const scriptStore = useScriptStore();
+  const scriptConfigStore = useScriptConfigStore();
+
+  const linePartCuts = ref<number[]>([]);
+  const cutsReady = ref(false);
+  // Bumped whenever the lock changes hands, so a slow load cannot apply to a later session
+  let generation = 0;
+
+  const cutsChanged = computed(
+    () => cutsReady.value && !sameCuts(linePartCuts.value, scriptStore.cuts)
+  );
+
+  async function fetchCuts(): Promise<boolean> {
+    // A save started by an earlier editor instance may still be running
+    await scriptStore.waitForCutSave();
+    try {
+      return await scriptStore.getCuts();
+    } catch (error) {
+      log.error('Unable to load script cuts', error);
+      return false;
+    }
+  }
+
+  async function loadForEditing(): Promise<void> {
+    const started = generation;
+    const loaded = await fetchCuts();
+    if (started !== generation) return;
+    if (!loaded) {
+      toast.error('Could not load cuts, so cutting has been stopped. Please try again.');
+      await leaveCutMode();
+      return;
+    }
+    linePartCuts.value = [...scriptStore.cuts];
+    cutsReady.value = true;
+  }
+
+  /** The load made when an editor mounts, to show the cuts. It does not allow editing them. */
+  async function loadForDisplay(): Promise<void> {
+    const loaded = await fetchCuts();
+    // In cut mode the lock's own load reports failure and owns the list
+    if (!loaded && !scriptConfigStore.cutMode) {
+      toast.error('Could not load cuts — try refreshing the page');
+    }
+    if (!cutsReady.value) linePartCuts.value = [...scriptStore.cuts];
+  }
+
+  function cutLinePart(linePartId: number): void {
+    if (!cutsReady.value) return;
+    const idx = linePartCuts.value.indexOf(linePartId);
+    if (idx === -1) linePartCuts.value.push(linePartId);
+    else linePartCuts.value.splice(idx, 1);
+  }
+
+  /** Discard unsaved toggles. */
+  function resetCuts(): void {
+    linePartCuts.value = [...scriptStore.cuts];
+  }
+
+  /** The store toasts its own failures, so on failure the pending cuts are simply kept. */
+  async function saveCuts(): Promise<boolean> {
+    if (!cutsReady.value) return false;
+    const sent = [...linePartCuts.value];
+    const saved = await scriptStore.saveCuts(sent);
+    // Cuts toggled mid-save are kept, unless cut mode ended and reset the list
+    if (saved && (!scriptConfigStore.cutMode || sameCuts(linePartCuts.value, sent))) {
+      resetCuts();
+    }
+    return saved;
+  }
+
+  watch(
+    lockHeld,
+    (held) => {
+      generation += 1;
+      cutsReady.value = false;
+      if (held) void loadForEditing();
+    },
+    // cutMode lives in a store, so an editor can mount with the lock already held
+    { immediate: true }
+  );
+
+  onScopeDispose(() => {
+    generation += 1;
+  });
+
+  return {
+    linePartCuts,
+    cutsReady,
+    cutsChanged,
+    cutLinePart,
+    resetCuts,
+    saveCuts,
+    loadForDisplay,
+  };
+}

@@ -111,4 +111,16 @@ describe('useAutoSave', () => {
 
     expect(onTick).not.toHaveBeenCalled();
   });
+
+  it('cannot be restarted once the component has unmounted', () => {
+    const onTick = vi.fn();
+    const autoSave = mountWith(onTick);
+
+    wrapper!.unmount();
+    wrapper = null;
+    autoSave.restart(true, 5);
+    vi.advanceTimersByTime(10 * 60_000);
+
+    expect(onTick).not.toHaveBeenCalled();
+  });
 });

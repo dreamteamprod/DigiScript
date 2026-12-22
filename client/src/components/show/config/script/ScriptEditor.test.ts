@@ -358,6 +358,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
       vm(w).linePartCuts.push(42);
 
       await vm(w).saveScript();
@@ -376,6 +377,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
 
       await vm(w).saveScript();
 
@@ -400,6 +402,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
       vm(w).cutLinePart(42);
       const saving = vm(w)[save]();
       return {
@@ -516,6 +519,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
 
       vm(w).cutLinePart(1);
       vm(w).cutLinePart(1);
@@ -596,6 +600,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
       vm(w).linePartCuts.push(42);
       await flushPromises();
       vi.mocked(toast.success).mockClear();

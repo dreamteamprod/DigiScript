@@ -120,7 +120,7 @@
               :characters="showStore.characterList"
               :character-groups="showStore.characterGroupList"
               :previous-line="currentPageLines[index - 1] ?? null"
-              :can-edit="canEdit"
+              :can-edit="scriptConfigStore.cutMode ? cutsReady : canEdit"
               :line-part-cuts="linePartCuts"
               :stage-direction-styles="scriptStore.stageDirectionStyles"
               :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
@@ -230,8 +230,8 @@ import { useWebSocket } from '@/composables/useWebSocket';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useConfirm } from '@/composables/useConfirm';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
+import { useCutEditing } from '@/composables/useCutEditing';
 import { toast } from '@/js/toast';
-import { sameCuts } from '@/js/scriptUtils';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
 import { nextSelectionRange, type SelectionRange } from '@/js/scriptSelectionModel';
@@ -261,7 +261,6 @@ const loaded = ref(false);
 const currentPage = ref(1);
 const navbarHeight = ref(56);
 const editingLines = ref(new Set<string>());
-const linePartCuts = ref<number[]>([]);
 const savingInProgress = ref(false);
 const saveError = ref(false);
 const curSavePage = ref(0);
@@ -291,6 +290,8 @@ const isEditor = computed(
     wsStore.internalUUID !== null &&
     wsStore.internalUUID === scriptConfigStore.editStatus.currentEditor
 );
+const { linePartCuts, cutsReady, cutsChanged, cutLinePart, resetCuts, saveCuts, loadForDisplay } =
+  useCutEditing(() => scriptConfigStore.cutMode && isEditor.value, stopEditing);
 const canEdit = computed(() => isEditor.value);
 
 const pagesWithOpenEdits = computed(() =>
@@ -299,7 +300,7 @@ const pagesWithOpenEdits = computed(() =>
 
 const scriptChanges = computed<boolean>(() => {
   if (scriptConfigStore.cutMode) {
-    return !sameCuts(linePartCuts.value, scriptStore.cuts);
+    return cutsChanged.value;
   }
   return Object.keys(scriptConfigStore.tmpScript).some((pageStr) => {
     const actual = scriptStore.getScriptPage(pageStr);
@@ -417,7 +418,7 @@ async function stopEditing(): Promise<void> {
   const wasCutMode = scriptConfigStore.cutMode;
   editingLines.value.clear();
   clearSelection();
-  linePartCuts.value = [...scriptStore.cuts];
+  resetCuts();
   scriptConfigStore.setCutMode(false);
   scriptConfigStore.setEditStatus({
     canRequestEdit: scriptConfigStore.editStatus.canRequestEdit,
@@ -642,25 +643,11 @@ function deleteLine(pageIndex: number, lineIndex: number): void {
   }
 }
 
-function cutLinePart(linePartId: number): void {
-  const idx = linePartCuts.value.indexOf(linePartId);
-  if (idx === -1) linePartCuts.value.push(linePartId);
-  else linePartCuts.value.splice(idx, 1);
-}
-
-/** The cut-mode half of `saveScript`: persists the cut line parts. The store toasts its
- * own failures, so on failure the user's pending cuts are simply kept. Cuts toggled
- * while the save is in flight are kept too, as unsaved changes. */
+/** The cut-mode half of `saveScript`: persists the cut line parts. */
 async function saveCutsOnly(): Promise<boolean> {
   savingInProgress.value = true;
   try {
-    const sent = [...linePartCuts.value];
-    const saved = await scriptStore.saveCuts(sent);
-    // If cut mode ended mid-save the list was reset to the old cuts, so replace it anyway
-    if (saved && (!scriptConfigStore.cutMode || sameCuts(linePartCuts.value, sent))) {
-      linePartCuts.value = [...scriptStore.cuts];
-    }
-    return saved;
+    return await saveCuts();
   } finally {
     setupAutoSave();
     savingInProgress.value = false;
@@ -1000,10 +987,8 @@ onMounted(async () => {
     showStore.getCharacterGroupList(),
     scriptStore.getStageDirectionStyles(),
     scriptConfigStore.getScriptConfigStatus(),
-    scriptStore.getCuts(),
+    loadForDisplay(),
   ]);
-
-  linePartCuts.value = [...scriptStore.cuts];
 
   const storedPage = localStorage.getItem('scriptEditPage');
   const startPage = storedPage == null ? 1 : Number.parseInt(storedPage, 10);

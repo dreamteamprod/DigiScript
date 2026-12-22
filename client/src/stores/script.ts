@@ -67,6 +67,9 @@ let cueSubscription: { owner: unknown; off: () => void } | null = null;
 let cueLoadsIssued = 0;
 let cueLoadApplied = 0;
 
+// Outlives the editor which started the save. Not state: nothing renders from it.
+let pendingCutSave: Promise<unknown> = Promise.resolve();
+
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
@@ -394,6 +397,17 @@ export const useScriptStore = defineStore('script', {
      * @returns true if the cuts were saved, false if the save failed.
      */
     async saveCuts(cuts: ScriptCut[]): Promise<boolean> {
+      const save = this.sendCuts(cuts);
+      pendingCutSave = save;
+      return save;
+    },
+
+    /** Resolves once any cut save in flight has finished, whether or not it succeeded. */
+    async waitForCutSave(): Promise<void> {
+      await pendingCutSave;
+    },
+
+    async sendCuts(cuts: ScriptCut[]): Promise<boolean> {
       // The caller's array can change while the save is in flight
       const sent = [...cuts];
       try {
