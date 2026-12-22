@@ -394,11 +394,13 @@ export const useScriptStore = defineStore('script', {
      * @returns true if the cuts were saved, false if the save failed.
      */
     async saveCuts(cuts: ScriptCut[]): Promise<boolean> {
+      // The caller's array can change while the save is in flight
+      const sent = [...cuts];
       try {
         const response = await fetch(makeURL('/api/v1/show/script/cuts'), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cuts }),
+          body: JSON.stringify({ cuts: sent }),
         });
         if (!response.ok) {
           toast.error('Unable to save script cuts');
@@ -418,7 +420,7 @@ export const useScriptStore = defineStore('script', {
       if (!refreshed) {
         // The PUT replaces the whole list, so what was sent is what the server now has. Keeping
         // the old list would let the next save remove these cuts again.
-        this.cuts = [...cuts];
+        this.cuts = sent;
         toast.warning('Script cuts saved, but could not be refreshed');
         return true;
       }

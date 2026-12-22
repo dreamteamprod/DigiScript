@@ -146,6 +146,23 @@ describe('script store saveCuts', () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  // The editor passes the array it goes on changing while the save is in flight
+  it('keeps only what was sent when the cuts change before the refresh fails', async () => {
+    const store = useScriptStore();
+    const editing = [1];
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(store, 'getCuts').mockImplementation(async () => {
+      editing.push(2);
+      return false;
+    });
+
+    await store.saveCuts(editing);
+
+    expect(fetchMock.mock.calls[0]![1].body).toBe('{"cuts":[1]}');
+    expect(store.cuts).toEqual([1]);
+  });
+
   it('resolves true on success', async () => {
     const store = useScriptStore();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
