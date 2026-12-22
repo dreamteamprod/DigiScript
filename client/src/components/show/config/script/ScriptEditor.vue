@@ -46,7 +46,7 @@
               </BButton>
               <BButton
                 variant="success"
-                :disabled="!canSave && !isAutoSaving"
+                :disabled="savingInProgress || (!canSave && !isAutoSaving)"
                 :title="saveDisabledReason ?? undefined"
                 @click="saveScript"
               >
@@ -776,7 +776,7 @@ async function autosave(): Promise<void> {
   // before either toast, so a tick that can't actually save anything (an open
   // editor, an invalid line) stays silent instead of claiming success for
   // nothing. saveScript()'s own copy of this guard stays as a backstop.
-  if (isAutoSaving.value || !canSave.value) return;
+  if (isAutoSaving.value || savingInProgress.value || !canSave.value) return;
   isAutoSaving.value = true;
   toast.info('Performing autosave...');
   try {

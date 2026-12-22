@@ -458,6 +458,49 @@ describe('ScriptEditor', () => {
       }
     );
 
+    const findButton = (w: VueWrapper, text: string) =>
+      w.findAll('button').find((b) => b.text() === text);
+
+    it('does not start a second save while one is in flight', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const { w, saveCuts, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(43);
+      await flushPromises();
+
+      expect(findButton(w, 'Save')?.attributes('disabled')).toBeDefined();
+      await vm(w).autosave();
+      expect(saveCuts).toHaveBeenCalledTimes(1);
+
+      await finish();
+      expect(findButton(w, 'Save')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('keeps Cuts disabled while an autosave is finishing after the page save', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const scriptStore = useScriptStore();
+      let release: () => void = () => {};
+      vi.spyOn(scriptStore, 'getMaxPage')
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(
+          () => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+        );
+      vi.spyOn(scriptStore, 'saveChangedPage').mockResolvedValue(true);
+      seedSavedPage(1, [makeLine(1), makeLine(2)]);
+      const w = await mountEditor();
+      vm(w).deleteLine(1, 0);
+      const saving = vm(w).autosave();
+      await flushPromises();
+      useScriptConfigStore().setEditStatus({ canRequestEdit: true, currentEditor: null });
+      await flushPromises();
+
+      expect(findButton(w, 'Cuts')?.attributes('disabled')).toBeDefined();
+
+      release();
+      await saving;
+      await flushPromises();
+      expect(findButton(w, 'Cuts')?.attributes('disabled')).toBeUndefined();
+    });
+
     it('shows the saved cuts if cut mode ends while the save is in flight', async () => {
       const { w, finish } = await startSlowCutSave();
       // What stopEditing() does, from a confirm opened before an autosave started
