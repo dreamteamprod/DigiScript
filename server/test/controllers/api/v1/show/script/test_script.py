@@ -2394,3 +2394,19 @@ class TestPostPageThatAlreadyHasLines(_ScriptPatchTestSetup):
             session.commit()
 
         self.assertEqual(200, self._post(1, ["New revision"]).code)
+
+    def test_lines_for_a_different_page_than_requested_are_rejected(self):
+        self.assertEqual(200, self._post(1, ["First A", "First B"]).code)
+        before = self._snapshot()
+
+        response = self.fetch(
+            "/api/v1/show/script?page=2",
+            method="POST",
+            body=tornado.escape.json_encode(
+                [self._make_line(2, None), self._make_line(1, None)]
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(before, self._snapshot())

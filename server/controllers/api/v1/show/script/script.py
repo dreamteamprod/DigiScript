@@ -174,6 +174,16 @@ class ScriptController(BaseAPIController):
                         await self.finish({"message": valid_reason})
                         return
 
+                    # The check above covers the requested page only, so lines
+                    # must not be stored under any other one
+                    if line["page"] != page:
+                        session.rollback()
+                        self.set_status(400)
+                        await self.finish(
+                            {"message": "Line page does not match the requested page"}
+                        )
+                        return
+
                     # Create the initial line object, and flush it to the database as we need
                     # the ID for further in the loop
                     line_obj = ScriptLine(
