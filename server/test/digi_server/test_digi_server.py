@@ -50,11 +50,18 @@ class TestDigiScriptServer(DigiScriptTestCase):
             ),
             DEFAULT,
         )
+        # The warnings must still be waiting when the log file handler is set up
+        waiting = []
         with (
-            patch.multiple("digi_server.app_server", **stubs),
+            patch.multiple("digi_server.app_server", **stubs) as mocks,
             self.assertLogs("DigiScript", "WARNING") as logs,
         ):
+            mocks["configure_file_logging"].side_effect = lambda **_: waiting.extend(
+                self._app._migration_warnings
+            )
             await self._app._configure_logging()
+
+        self.assertEqual(["act 1 could not be repaired"], waiting)
 
         self.assertIn("act 1 could not be repaired", "\n".join(logs.output))
         self.assertEqual([], self._app._migration_warnings)

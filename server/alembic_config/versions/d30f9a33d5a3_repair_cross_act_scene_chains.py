@@ -150,10 +150,10 @@ def _repair_act(conn, act, scenes: dict, scene_names: dict):
         _set_previous(conn, stray, None)
     if foreign_first:
         _set_first(conn, act_id, None)
+        # An act whose only scene was moved out has nothing to set
+        advice = " Set a first scene on the Acts & Scenes page." if scenes else ""
         logger.warning(
-            "%s: removed its first scene, which is in another act. Set a first scene "
-            "on the Acts & Scenes page.",
-            label,
+            "%s: removed its first scene, which is in another act.%s", label, advice
         )
     if strays:
         logger.warning(
