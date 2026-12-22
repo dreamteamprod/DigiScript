@@ -48,6 +48,33 @@ def _get_flag(data, key):
     return False if value is None else value
 
 
+def _default_style_nulls(changes, current):
+    """
+    Replace null values in a stage direction style update, as on creation.
+
+    Fields which were not sent are left out, so that they keep their stored value.
+    A null background colour is only replaced if the background will be disabled,
+    so that an enabled background without a colour is still rejected.
+
+    :param changes: Field values sent in the request
+    :param current: Field values currently stored
+    :returns: A copy of the changes with defaults in place of nulls.
+    """
+    result = dict(changes)
+    for field in ("bold", "italic", "underline", "enable_background_colour"):
+        if field in result:
+            result[field] = _get_flag(result, field)
+
+    merged = current | result
+    if (
+        "background_colour" in result
+        and result["background_colour"] is None
+        and not merged.get("enable_background_colour")
+    ):
+        result["background_colour"] = DEFAULT_BACKGROUND_COLOUR
+    return result
+
+
 def _cue_type_error(changed):
     """
     Check the changed values of a cue colour override.
@@ -141,6 +168,10 @@ async def handle_override_patch(
 
             merge_settings = data.copy()
             del merge_settings["id"]
+            if entry.settings_type == StageDirectionStyle.__tablename__:
+                merge_settings = _default_style_nulls(
+                    merge_settings, entry.settings_dict
+                )
             error_message = _patch_value_error(
                 entry.settings_type, merge_settings, entry.settings_dict
             )
