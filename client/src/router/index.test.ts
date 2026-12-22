@@ -77,7 +77,11 @@ describe('router: the user cannot be loaded', () => {
         getter === 'getCurrentRbac'
           ? vi.mocked(useUserStore().getCurrentRbac)
           : vi.mocked(useSystemStore()[getter]);
-      spy.mockResolvedValueOnce(false);
+      spy.mockImplementationOnce(async () => {
+        // Roles which did load must not be what hides the failure
+        useSystemStore().rbacRoles = [{ key: 'READ', value: 1 }];
+        return false;
+      });
 
       await router.push('/me');
       await router.push('/about');

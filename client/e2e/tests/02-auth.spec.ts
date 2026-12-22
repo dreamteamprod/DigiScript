@@ -92,13 +92,13 @@ test('a server error during startup offers a retry', async () => {
   await page.route(roles, (route) => route.fulfill({ status: 502 }));
   try {
     await page.reload();
-    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible({ timeout: 15_000 });
   } finally {
     await page.unroute(roles);
   }
   await page.getByRole('button', { name: 'Retry' }).click();
-  await expect(page.getByRole('button', { name: 'Retry' })).not.toBeVisible();
-  await waitForAppReady(page);
+  // Only rendered once loaded; the button goes as soon as it is clicked
+  await expect(page.locator('.home')).toBeVisible({ timeout: 15_000 });
 });
 
 test('the retired Vue 2 UI has no switch link and its URLs redirect here', async () => {

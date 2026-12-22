@@ -126,6 +126,7 @@ export const useUserStore = defineStore('user', {
         return true;
       }
 
+      log.error('Unable to log in');
       // A proxy can answer with a page rather than JSON
       const reason = await errorMessage(response, 'The server returned an error');
       toast.error(`Unable to log in! ${reason}.`);

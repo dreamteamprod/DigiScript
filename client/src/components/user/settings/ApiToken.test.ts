@@ -69,4 +69,16 @@ describe('ApiToken', () => {
     expect(button('Regenerate Token')).toBeDefined();
     expect(wrapper.html()).not.toContain('first-token');
   });
+
+  it('does not offer Generate again after an unconfirmed generate', async () => {
+    const userStore = useUserStore();
+    vi.spyOn(userStore, 'getApiToken').mockResolvedValue({ has_token: false });
+    vi.spyOn(userStore, 'generateApiToken').mockRejectedValue(new TypeError('offline'));
+    const { button, click } = await mountToken();
+
+    await click('Generate API Token');
+
+    expect(button('Generate API Token')).toBeUndefined();
+    expect(button('Retry')).toBeDefined();
+  });
 });

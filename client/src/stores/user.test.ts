@@ -593,6 +593,16 @@ describe('user store: whether the server answered', () => {
 
     await expect(useUserStore().getCurrentUser()).resolves.toBe(answered);
   });
+
+  it.each([
+    [403, true],
+    [502, false],
+  ])('getCurrentRbac after a %i resolves to %s', async (status, answered) => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(status, {})));
+
+    await expect(useUserStore().getCurrentRbac()).resolves.toBe(answered);
+  });
 });
 
 describe('user store: login when the server fails', () => {
@@ -608,21 +618,30 @@ describe('user store: login when the server fails', () => {
     vi.clearAllMocks();
   });
 
-  it('does not report success when the user cannot then be loaded', async () => {
-    fetchMock.mockImplementation(async (resource) => {
-      const url = String(resource);
-      if (url.endsWith('/auth/login')) return new Response('{"access_token":"a-token"}');
-      if (url.endsWith('/api/v1/auth')) return new Response('', { status: 502 });
-      return new Response('{}');
-    });
-    const store = useUserStore();
+  it.each(['/api/v1/rbac/roles', '/api/v1/auth', '/api/v1/rbac/user/roles'])(
+    'does not report success when %s then fails',
+    async (failing) => {
+      const replies: Record<string, unknown> = {
+        '/api/v1/auth/login': { access_token: 'a-token' },
+        '/api/v1/rbac/roles': { roles: [] },
+        '/api/v1/auth': { id: 1 },
+        '/api/v1/rbac/user/roles': { roles: {} },
+      };
+      fetchMock.mockImplementation(async (resource) => {
+        const path = new URL(String(resource)).pathname;
+        if (path === failing) return new Response('', { status: 502 });
+        return new Response(JSON.stringify(replies[path] ?? {}));
+      });
+      const store = useUserStore();
 
-    await expect(store.login('sam', 'password')).resolves.toBe(false);
+      await expect(store.login('sam', 'password')).resolves.toBe(false);
 
-    expect(store.authToken).toBeNull();
-    expect(store.currentUser).toBeNull();
-    expect(toast.success).not.toHaveBeenCalled();
-  });
+      expect(store.authToken).toBeNull();
+      expect(store.currentUser).toBeNull();
+      expect(store.currentRbac).toBeNull();
+      expect(toast.success).not.toHaveBeenCalled();
+    }
+  );
 
   it('says so when the reply is not JSON', async () => {
     fetchMock.mockResolvedValue(new Response('<html></html>', { status: 502 }));

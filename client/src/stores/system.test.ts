@@ -14,3 +14,21 @@ describe('system store: checkForUpdates', () => {
     await expect(useSystemStore().checkForUpdates()).rejects.toThrow('500');
   });
 });
+
+describe('system store: whether the server answered', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  describe.each(['getSettings', 'getRbacRoles'] as const)('%s', (getter) => {
+    it.each([
+      [403, true],
+      [502, false],
+    ])('after a %i resolves to %s', async (status, answered) => {
+      setActivePinia(createPinia());
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status })));
+
+      await expect(useSystemStore()[getter]()).resolves.toBe(answered);
+    });
+  });
+});

@@ -260,6 +260,33 @@ async function checkLiveGuard(toast: ToastFn): Promise<string | undefined> {
   return undefined;
 }
 
+/**
+ * Used when the user could not be loaded. The other guards would turn a signed in user away, so
+ * the page is mostly left to load, and the server to enforce permissions.
+ */
+function checkUnloadedGuard(
+  to: RouteLocationNormalized,
+  userStore: UserStore,
+  toast: ToastFn
+): string | undefined {
+  // A forced password change still applies if the user themselves did load
+  if (userStore.currentUser) {
+    const redirect = checkPasswordChangeGuard(to, userStore, toast);
+    if (redirect !== undefined) return redirect;
+  }
+  // With nobody signed in there is no session to protect
+  if (!userStore.authToken && to.matched.some((r) => r.meta.requiresAuth)) {
+    toast.error("Couldn't reach the server");
+    return '/login';
+  }
+  // The live view needs its own checks
+  if (to.path === '/live') {
+    toast.error("Couldn't reach the server");
+    return '/';
+  }
+  return undefined;
+}
+
 /** Set when the user could not be loaded, so that the next navigation tries again. */
 let userLoadFailed = false;
 
@@ -286,21 +313,7 @@ router.beforeEach(async (to, from) => {
   if (systemStore.rbacRoles.length === 0 || userLoadFailed) {
     userLoadFailed = !(await loadUser(systemStore, userStore));
     if (userLoadFailed) {
-      // A forced password change still applies if the user themselves did load
-      if (userStore.currentUser) {
-        const redirect = checkPasswordChangeGuard(to, userStore, toast);
-        if (redirect !== undefined) return redirect;
-      }
-      // The live view needs its own checks, and with nobody signed in there is no session
-      // to protect
-      const signInNeeded = !userStore.authToken && to.matched.some((r) => r.meta.requiresAuth);
-      if (to.path === '/live' || signInNeeded) {
-        toast.error("Couldn't reach the server");
-        return signInNeeded ? '/login' : '/';
-      }
-      // Without the user the guards would turn a signed in user away, so let the page load
-      // and leave the server to enforce permissions
-      return undefined;
+      return checkUnloadedGuard(to, userStore, toast);
     }
   }
 
