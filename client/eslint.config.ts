@@ -80,6 +80,29 @@ export default [
     },
     rules: { ...tsRules, ...sharedRules },
   },
+  // The toast library renders messages as HTML, so only the wrapper in js/toast.ts, which
+  // escapes them, may import it. Type imports are fine.
+  {
+    files: ['src/**/*.ts', 'src/**/*.vue'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'vue-toast-notification',
+              message: "Import { toast } from '@/js/toast', which escapes messages.",
+              allowTypeImports: true,
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/js/toast.ts'],
+    rules: { '@typescript-eslint/no-restricted-imports': 'off' },
+  },
   // Test files — declare vitest globals
   {
     files: ['**/*.test.ts'],

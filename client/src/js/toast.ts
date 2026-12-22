@@ -4,13 +4,16 @@ import type { ToastPluginApi, ToastProps } from 'vue-toast-notification';
 
 const plugin = useToast({ position: 'top-right' });
 
-// vue-toast-notification renders a message as HTML. Messages often include text which a
-// user or another show supplied (a style description, a server error), so escape every one
-// here rather than trusting each call site to.
+// vue-toast-notification renders a message as HTML. Some messages include text from users,
+// other shows or the server (a style description, an error), so escape every one here rather
+// than trusting each call site to. ESLint stops other files importing the library directly.
 const escaped =
   (show: (message: string, options?: ToastProps) => ReturnType<ToastPluginApi['success']>) =>
-  (message: string, options?: ToastProps) =>
-    show(escape(message), options);
+  (message: string, options?: ToastProps) => {
+    // The library merges options over the message, so set it there too
+    const text = escape(message);
+    return show(text, Object.assign({}, options, { message: text }));
+  };
 
 export const toast: Pick<ToastPluginApi, 'success' | 'error' | 'info' | 'warning' | 'clear'> = {
   success: escaped((message, options) => plugin.success(message, options)),

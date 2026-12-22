@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ToastPropsWithMessage } from 'vue-toast-notification';
 import { toast } from './toast';
 
 const markup = '<img src=x onerror="document.title=\'xss\'"><b>bold</b> & "quoted"';
@@ -31,11 +32,23 @@ describe('toast', () => {
   );
 
   it('passes options on to the toast, and returns it to be dismissed', async () => {
-    const shown = toast.warning('Stay', { duration: 0, dismissible: true });
+    const shown = toast.warning('Stay', { position: 'bottom-left' });
 
     const item = await shownToast();
     expect(item.textContent).toContain('Stay');
+    expect(item.classList).toContain('v-toast__item--bottom-left');
     shown.dismiss();
     await vi.waitFor(() => expect(document.querySelector('.v-toast__item')).toBeNull());
+  });
+
+  it('does not let a message in the options bypass the escaping', async () => {
+    // The library merges options over the message, and a variable of this type is accepted
+    const options: ToastPropsWithMessage = { message: markup };
+
+    toast.error('Safe', options);
+
+    const item = await shownToast();
+    expect(item.querySelector('img')).toBeNull();
+    expect(item.textContent).toContain('Safe');
   });
 });

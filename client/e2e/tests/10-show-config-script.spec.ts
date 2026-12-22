@@ -656,7 +656,7 @@ test('a toast shows markup in a style description as text, not as HTML', async (
     await page.unroute(importUrl);
   }
 
-  // Put the style back where it was found
+  // Delete the imported style, leaving the list as it was found
   const row = stylesTab().locator('tr', { has: page.locator(`td:has-text("${description}")`) });
   await row.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
