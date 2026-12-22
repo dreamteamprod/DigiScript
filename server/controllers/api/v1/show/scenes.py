@@ -33,18 +33,37 @@ class SceneController(BaseAPIController):
     @staticmethod
     def _unlink_from_act(session: Session, scene: Scene):
         """
-        Close the gap a scene leaves in its act's chain when it moves to another act.
+        Close the gap a scene leaves in its act's chain when it moves to another act
+        or is deleted. If it was the first scene, its only successor takes over; with
+        none or several, the act's first scene is cleared.
 
         :param session: Database session
         :param scene: The scene, still assigned to its old act
         """
+        # A stored self-link would otherwise make the scene its own successor
+        if scene.previous_scene_id == scene.id:
+            scene.previous_scene_id = None
+            session.flush()
+
         successors = session.scalars(
             select(Scene).where(
                 Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
             )
         ).all()
+        if len(successors) > 1:
+            get_logger().warning(
+                f"Removing scene {scene.id} from act {scene.act_id}, where scenes "
+                f"{[s.id for s in successors]} all followed it; check the scene "
+                "order of that act"
+            )
         for successor in successors:
-            successor.previous_scene_id = scene.previous_scene_id
+            # In a stored loop the successor can also be the previous scene, and
+            # must not be linked to itself
+            successor.previous_scene_id = (
+                scene.previous_scene_id
+                if scene.previous_scene_id != successor.id
+                else None
+            )
 
         old_act: Act = scene.act
         if old_act and old_act.first_scene_id == scene.id:
@@ -184,15 +203,11 @@ class SceneController(BaseAPIController):
 
                 entry: Scene = get_in_show(session, Scene, scene_id, show.id)
                 if entry:
-                    if entry.previous_scene and entry.next_scene:
-                        entry.next_scene.previous_scene = entry.previous_scene
-                    elif entry.previous_scene:
-                        entry.previous_scene.next_scene = None
-                    elif entry.next_scene:
-                        entry.next_scene.previous_scene = None
-
-                    if entry.act.first_scene_id == entry.id:
-                        entry.act.first_scene = None
+                    self._unlink_from_act(session, entry)
+                    # Defensive: had next_scene been loaded before the re-link,
+                    # deleting would null that scene's previous_scene_id
+                    session.flush()
+                    session.expire(entry, ["next_scene"])
 
                     session.delete(entry)
                     session.commit()
@@ -201,6 +216,7 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": "Successfully deleted scene"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_SCENE_LIST", {})
+                    await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})

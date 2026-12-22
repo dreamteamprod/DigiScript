@@ -1,5 +1,6 @@
 """Tests for /api/v1/user/settings/stage_direction_overrides endpoints."""
 
+import itertools
 import json
 
 import tornado.escape
@@ -684,6 +685,96 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
         self.assertEqual(200, response.code)
         self.assertFalse(self._stored_settings()["bold"])
 
+    def test_patch_stage_direction_override_null_flags(self):
+        """Test a null flag is stored as False, as on POST."""
+        for field in ("bold", "italic", "underline", "enable_background_colour"):
+            with self.subTest(field=field):
+                self._store_settings(**{field: True})
+
+                response = self._send("PATCH", {"id": self.override_id, field: None})
+
+                self.assertEqual(200, response.code)
+                self.assertIs(False, self._stored_settings()[field])
+
+    def test_patch_stage_direction_override_omitted_fields_are_kept(self):
+        """Test a field left out is not treated as null."""
+        flags = ("bold", "italic", "underline", "enable_background_colour")
+        self._store_settings(**dict.fromkeys(flags, True), background_colour="#123456")
+        before = self._stored_settings()
+
+        response = self._send("PATCH", {"id": self.override_id, "text_format": "lower"})
+
+        self.assertEqual(200, response.code)
+        self.assertEqual(before | {"text_format": "lower"}, self._stored_settings())
+
+    def test_patch_stage_direction_override_null_disabled_background_colour(self):
+        """Test a null colour gets the default if the background ends up disabled."""
+        for name, stored_enabled, extra in (
+            ("already disabled", False, {}),
+            ("disabled by request", True, {"enable_background_colour": False}),
+            ("null flag", True, {"enable_background_colour": None}),
+        ):
+            with self.subTest(name):
+                self._store_settings(
+                    enable_background_colour=stored_enabled,
+                    background_colour="#123456",
+                )
+
+                response = self._send(
+                    "PATCH",
+                    {"id": self.override_id, "background_colour": None} | extra,
+                )
+
+                self.assertEqual(200, response.code)
+                settings = self._stored_settings()
+                self.assertIs(False, settings["enable_background_colour"])
+                self.assertEqual("#000000", settings["background_colour"])
+
+    def test_patch_stage_direction_override_omitted_disabled_colour_is_kept(self):
+        """Test an omitted colour is kept while the background is disabled."""
+        self._store_settings(
+            enable_background_colour=False, background_colour="#123456"
+        )
+
+        response = self._send("PATCH", {"id": self.override_id, "text_format": "lower"})
+
+        self.assertEqual(200, response.code)
+        self.assertEqual("#123456", self._stored_settings()["background_colour"])
+
+    def test_patch_stage_direction_override_null_enabled_background_colour(self):
+        """Test a null colour is rejected if the background ends up enabled."""
+        for name, stored_enabled, extra in (
+            ("already enabled", True, {}),
+            ("enabled by request", False, {"enable_background_colour": True}),
+        ):
+            with self.subTest(name):
+                self._store_settings(
+                    enable_background_colour=stored_enabled,
+                    background_colour="#123456",
+                )
+                before = self._stored_settings()
+
+                response = self._send(
+                    "PATCH",
+                    {"id": self.override_id, "background_colour": None} | extra,
+                )
+
+                self._assert_bad_request(response, "Background colour missing")
+                self.assertEqual(before, self._stored_settings())
+
+    def test_patch_stage_direction_override_null_text_fields(self):
+        """Test fields which POST requires cannot be set to null."""
+        before = self._stored_settings()
+        for field, message in (
+            ("text_format", "Text format missing or invalid"),
+            ("text_colour", "Text colour missing"),
+        ):
+            with self.subTest(field=field):
+                response = self._send("PATCH", {"id": self.override_id, field: None})
+
+                self._assert_bad_request(response, message)
+                self.assertEqual(before, self._stored_settings())
+
     def _add_style(self, show_id=None):
         """Add a stage direction style, to the current show unless one is given."""
         with self._app.get_db().sessionmaker() as session:
@@ -1186,10 +1277,14 @@ class TestCueColourOverridesController(OverrideRequestMixin, DigiScriptTestCase)
 
         cue_url = self.url
         self.addCleanup(setattr, self, "url", cue_url)
-        for url in (cue_url, TestStageDirectionOverridesController.url):
-            with self.subTest(url=url):
+        for url, colour in itertools.product(
+            (cue_url, TestStageDirectionOverridesController.url), ("", None)
+        ):
+            with self.subTest(url=url, colour=colour):
                 self.url = url
-                response = self._send("PATCH", {"id": self.override_id, "colour": ""})
+                response = self._send(
+                    "PATCH", {"id": self.override_id, "colour": colour}
+                )
 
                 self._assert_bad_request(response, "Colour missing")
                 with self._app.get_db().sessionmaker() as session:
