@@ -34,6 +34,8 @@ import {
   addDialogueLine,
   selectLines,
   expectUnreachableToast,
+  waitForToastsToClear,
+  expectRejectedToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -278,18 +280,81 @@ test('a rejected cue add keeps the modal open with its values', async () => {
   await modal.locator('#cue-type-input').selectOption({ index: 1 });
   await modal.locator('#ident-input').fill('999');
 
-  // The cue store shows its own message rather than the server's
-  await expectUnreachableToast(
+  // The cue store shows one generic message for any failure
+  await expectRejectedToast(
     leaderPage,
     '/api/v1/show/cues',
     'POST',
-    'Unable to add new cue',
-    () => modal.locator('button:has-text("Add Cue")').click()
+    () => modal.locator('button:has-text("Add Cue")').click(),
+    'Unable to add new cue'
   );
 
   await expect(modal.locator('#ident-input')).toHaveValue('999');
   await modal.locator('.modal-footer button:has-text("Cancel")').click();
   await waitForModalClosed(leaderPage);
+});
+
+test('a rejected cue group add keeps the modal open with its cues', async () => {
+  await leaderPage.locator('.add-cue-btn').first().click();
+  await waitForModal(leaderPage, 'Add Cue');
+  const modal = leaderPage.locator('.modal.show');
+  await modal.locator('.nav-link:has-text("Cue Group")').click();
+  const range = modal.locator('input[placeholder="1 > 100"]');
+  await expect(range).toBeVisible({ timeout: 10_000 });
+  await modal.locator('.tab-pane.active select').selectOption({ index: 0 });
+  await range.fill('900 > 901');
+  await modal.locator('button:has-text("Add Range")').click();
+  const idents = modal.locator('.tab-pane.active input[placeholder="Identifier"]');
+  await expect(idents).toHaveCount(2);
+
+  await expectRejectedToast(
+    leaderPage,
+    '/api/v1/show/cues/groups',
+    'POST',
+    () => modal.locator('button:has-text("Save Group")').click(),
+    'Unable to add cue group'
+  );
+
+  await expect(idents).toHaveCount(2);
+  await modal.locator('.modal-footer button:has-text("Cancel")').click();
+  await waitForModalClosed(leaderPage);
+});
+
+test('a late reply does not close a reopened Add Cue modal', async () => {
+  const cues = '**/api/v1/show/cues';
+  let reply = () => {};
+  const held = new Promise<void>((resolve) => (reply = resolve));
+  await leaderPage.route(cues, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await held;
+    // Answered here, so that no cue is really added
+    await route.fulfill({ json: {} });
+  });
+  const modal = leaderPage.locator('.modal.show');
+  try {
+    await waitForToastsToClear(leaderPage);
+    await leaderPage.locator('.add-cue-btn').first().click();
+    await waitForModal(leaderPage, 'Add Cue');
+    await modal.locator('#cue-type-input').selectOption({ index: 1 });
+    await modal.locator('#ident-input').fill('998');
+    await modal.locator('button:has-text("Add Cue")').click();
+    await modal.locator('.modal-footer button:has-text("Cancel")').click();
+    await waitForModalClosed(leaderPage);
+
+    await leaderPage.locator('.add-cue-btn').first().click();
+    await waitForModal(leaderPage, 'Add Cue');
+    await modal.locator('#ident-input').fill('997');
+    reply();
+    await expect(leaderPage.locator('.v-toast__item', { hasText: 'Added new cue!' })).toBeVisible();
+
+    await expect(modal.locator('#ident-input')).toHaveValue('997');
+    await modal.locator('.modal-footer button:has-text("Cancel")').click();
+    await waitForModalClosed(leaderPage);
+  } finally {
+    reply();
+    await leaderPage.unroute(cues);
+  }
+  await waitForToastsToClear(leaderPage);
 });
 
 test('can add an individual cue from the live view', async () => {

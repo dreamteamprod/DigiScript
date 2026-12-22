@@ -136,7 +136,7 @@ describe('ScriptEditor', () => {
       onLineChange: (index: number, line: ScriptLine) => void;
       autosave: () => Promise<void>;
       firstInvalidLine: { page: string; error: string } | null;
-      saveScript: () => Promise<void>;
+      saveScript: () => Promise<boolean>;
       linePartCuts: number[];
       savingInProgress: boolean;
       loadBoundaryLines: () => Promise<void>;
@@ -383,6 +383,50 @@ describe('ScriptEditor', () => {
   });
 
   describe('autosave does not misreport success when it cannot actually save', () => {
+    async function mountWithAChange(): Promise<VueWrapper> {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      vm(w).insertLineAt(1, 0, LINE_TYPES.SPACING);
+      vm(w).doneEditingLine(1, 1);
+      await flushPromises();
+      return w;
+    }
+
+    it('does not report success when the server cannot be reached', async () => {
+      const w = await mountWithAChange();
+      vi.spyOn(useScriptStore(), 'getMaxPage').mockRejectedValue(new TypeError('offline'));
+
+      await vm(w).autosave();
+
+      expect(toast.info).toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith('Unable to save script. Please try again.');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(vm(w).savingInProgress).toBe(false);
+    });
+
+    it('does not report success when a page is rejected', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      const save = vi.spyOn(store, 'saveChangedPage').mockResolvedValue(false);
+
+      await vm(w).autosave();
+
+      expect(save).toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('reports success for a good save', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      vi.spyOn(store, 'saveChangedPage').mockResolvedValue(true);
+
+      await vm(w).autosave();
+
+      expect(toast.success).toHaveBeenCalledWith('Autosave successful');
+    });
+
     it('stays silent while a line is open for editing', async () => {
       // Regression: autosave always showed "Performing autosave..." then
       // "Autosave successful" around saveScript(), even once saveScript()

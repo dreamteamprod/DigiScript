@@ -647,12 +647,12 @@ function cutLinePart(linePartId: number): void {
 
 /** The cut-mode half of `saveScript`: persists the cut line parts. The store toasts its
  * own failures, so on failure the user's pending cuts are simply kept. */
-async function saveCutsOnly(): Promise<void> {
+async function saveCutsOnly(): Promise<boolean> {
   savingInProgress.value = true;
   try {
-    if (await scriptStore.saveCuts(linePartCuts.value)) {
-      linePartCuts.value = [...scriptStore.cuts];
-    }
+    const saved = await scriptStore.saveCuts(linePartCuts.value);
+    if (saved) linePartCuts.value = [...scriptStore.cuts];
+    return saved;
   } finally {
     setupAutoSave();
     savingInProgress.value = false;
@@ -692,35 +692,40 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | 'failed'> {
   }
 
   if (!ok) return 'failed';
-  await scriptStore.loadScriptPage(pageNo);
+  // Tracking is reset even if this fails: keeping it would add the new lines again next save
+  if (!(await scriptStore.loadScriptPage(pageNo))) {
+    toast.warning(
+      `Page ${pageNo} was saved, but could not be reloaded. Reload the page before editing further.`
+    );
+  }
   scriptConfigStore.addPage(pageNo, scriptStore.getScriptPage(pageNo));
   scriptConfigStore.resetTracking(pageNo);
   return 'ok';
 }
 
-async function saveScript(): Promise<void> {
+async function saveScript(): Promise<boolean> {
   if (scriptConfigStore.cutMode) {
-    await saveCutsOnly();
-    return;
+    return saveCutsOnly();
   }
 
   if (!scriptChanges.value) {
     toast.warning('No changes to save!');
-    return;
+    return false;
   }
   // The Save button is disabled whenever !canSave, but autosave calls this
   // function directly on a timer regardless — without this, it could persist a
   // half-typed open line, or one firstInvalidLine would otherwise catch, that
   // the button itself would never have let through.
-  if (editingLines.value.size > 0 || firstInvalidLine.value !== null) return;
+  if (editingLines.value.size > 0 || firstInvalidLine.value !== null) return false;
 
   savingInProgress.value = true;
   saveError.value = false;
+  let saved = true;
   try {
     const maxPageOk = await scriptStore.getMaxPage();
     if (!maxPageOk) {
       toast.error('Unable to save script — could not determine page count. Please try again.');
-      return;
+      return false;
     }
     const tmpPageKeys = Object.keys(scriptConfigStore.tmpScript).map((x) => Number.parseInt(x, 10));
     const maxPage = Math.max(scriptStore.maxPage, ...tmpPageKeys, 0);
@@ -733,6 +738,7 @@ async function saveScript(): Promise<void> {
       if ((await savePage(pageNo)) === 'failed') {
         toast.error('Unable to save script. Please try again.');
         saveError.value = true;
+        saved = false;
         break;
       }
     }
@@ -740,12 +746,14 @@ async function saveScript(): Promise<void> {
     log.error('Error saving the script:', error);
     toast.error('Unable to save script. Please try again.');
     saveError.value = true;
-    return;
+    return false;
   } finally {
     savingInProgress.value = false;
   }
   setupAutoSave();
-  await scriptStore.getMaxPage();
+  // Only refreshes the page count, so a failure here doesn't change whether the save worked
+  await scriptStore.getMaxPage().catch((error) => log.error('Unable to fetch max page:', error));
+  return saved;
 }
 
 const autoSave = useAutoSave(autosave);
@@ -764,8 +772,8 @@ async function autosave(): Promise<void> {
   isAutoSaving.value = true;
   toast.info('Performing autosave...');
   try {
-    await saveScript();
-    toast.success('Autosave successful');
+    // A save which failed has already said why
+    if (await saveScript()) toast.success('Autosave successful');
   } catch {
     toast.error('Autosave failed');
   } finally {

@@ -62,12 +62,17 @@
       </BCol>
     </BRow>
 
-    <BModal ref="newUserModal" title="Add New User" no-footer>
-      <CreateUser :is-first-admin="false" @created_user="handleUserCreated(newUserModal)" />
+    <BModal ref="newUserModal" title="Add New User" no-footer @hidden="newUserOpening++">
+      <CreateUser
+        :key="newUserOpening"
+        :is-first-admin="false"
+        @created_user="handleUserCreated(newUserModal)"
+      />
     </BModal>
 
-    <BModal ref="newAdminModal" title="Add New Admin" no-footer>
+    <BModal ref="newAdminModal" title="Add New Admin" no-footer @hidden="newAdminOpening++">
       <CreateUser
+        :key="newAdminOpening"
         :is-first-admin="false"
         :is-admin="true"
         @created_user="handleUserCreated(newAdminModal)"
@@ -103,7 +108,7 @@
         :user-id="selectedUser.id"
         :username="selectedUser.username ?? ''"
         @cancel="resetPasswordModal?.hide()"
-        @password-reset="userStore.getUsers()"
+        @password-reset="loadUsers"
         @done="resetPasswordModal?.hide()"
       />
     </BModal>
@@ -117,6 +122,7 @@ import { storeToRefs } from 'pinia';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useUserStore } from '@/stores/user';
+import { toast } from '@/js/toast';
 import { useConfirm } from '@/composables/useConfirm';
 import CreateUser from '@/components/user/CreateUser.vue';
 import ConfigRbac from '@/components/user/ConfigRbac.vue';
@@ -137,6 +143,10 @@ const newAdminModal = ref<InstanceType<typeof BModal>>();
 const rbacModal = ref<InstanceType<typeof BModal>>();
 const editUserModal = ref<InstanceType<typeof BModal>>();
 const resetPasswordModal = ref<InstanceType<typeof BModal>>();
+
+// A new CreateUser per opening, so that a late reply to an earlier one can't close this one
+const newUserOpening = ref(0);
+const newAdminOpening = ref(0);
 
 const selectedUserId = ref<number | null>(null);
 const selectedUser = ref<User | null>(null);
@@ -199,15 +209,19 @@ async function deleteUser(item: User): Promise<void> {
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
+async function loadUsers(): Promise<void> {
+  if (!(await userStore.getUsers())) toast.error('Unable to fetch users!');
+}
+
 function schedulePolling(): void {
   pollTimer = setTimeout(async () => {
-    await userStore.getUsers();
+    await loadUsers();
     schedulePolling();
   }, 5000);
 }
 
 onMounted(async () => {
-  await userStore.getUsers();
+  await loadUsers();
   schedulePolling();
 });
 

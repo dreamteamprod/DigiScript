@@ -25,16 +25,23 @@ function lateHidingHandlers(source: string): string[] {
     });
 }
 
+/** Whether a handler says it saves nothing, and doesn't look as if it does. */
+function savesNothing(source: string, name: string): boolean {
+  const body = functionBody(source, name);
+  return /\/\/ Saves nothing/.test(body) && !/Store\.|\bfetch\(|\bsave\w*\(/.test(body);
+}
+
 /**
- * The modals which bind @ok.prevent to a handler that saves. One that only changes what is on
- * screen has nothing to wait for, so the rules for saving don't apply to it.
+ * The modals which bind @ok.prevent. One that only changes what is on screen has nothing to wait
+ * for, so the rules for saving don't apply to it.
  */
 function savingModals(source: string): string[] {
   return [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)]
     .map(([modal]) => modal)
     .filter((modal) => {
+      if (!modal.includes('@ok.prevent=')) return false;
       const ok = /@ok\.prevent="(\w+)"/.exec(modal)?.[1];
-      return ok !== undefined && !/\/\/ Saves nothing/.test(functionBody(source, ok));
+      return ok === undefined || !savesNothing(source, ok);
     });
 }
 
@@ -81,21 +88,40 @@ function miswiredModals(source: string): string[] {
   });
   if (saves.length === 0) return [];
   const used: string[] = [];
-  const mistakes = savingModals(source).flatMap((modal) => {
-    const ok = /@ok\.prevent="(\w+)"/.exec(modal)![1];
-    const own = saves.find(({ save }) => functionBody(source, ok).includes(`${save}(`));
-    if (!own) return [`${ok} saves through no useModalSave`];
-    used.push(own.save);
-    const hide = /@hide="(\w+)"/.exec(modal)?.[1] ?? 'noHideHandler';
+  const owner = (handler: string) =>
+    saves.find(({ save }) => functionBody(source, handler).includes(`${save}(`));
+  const mistakes = [...source.matchAll(/<BModal\b[\s\S]*?<\/BModal>/g)].flatMap(([modal]) => {
+    const ok = /@ok\.prevent="(\w+)"/.exec(modal)?.[1];
+    const saving = savingModals(modal).length > 0 && !(ok && savesNothing(source, ok));
+    // Modals with their own footer buttons save from @click instead
+    const clicked = [...modal.matchAll(/@click="(\w+)"/g)]
+      .map(([, name]) => name)
+      .filter((name) => owner(name));
+    const handlers = [...(saving ? [ok ?? 'an inline handler'] : []), ...clicked];
+    if (handlers.length === 0) return [];
+    const hide = /@hid(?:e|den)="(\w+)"/.exec(modal)?.[1] ?? 'noHideHandler';
+    // Several handlers in one modal may share a save, which counts once for it
+    const owners = new Map(handlers.map((handler) => [owner(handler), handler]));
     const locks = [...modal.matchAll(/:disabled="(locked\w*)/g)].map(([, flag]) => flag);
-    return [
-      ...(functionBody(source, hide).includes(`${own.dismiss}()`)
-        ? []
-        : [`${ok}: @hide does not call ${own.dismiss}`]),
-      ...(locks.length > 0 && locks.every((flag) => flag === own.locked)
-        ? []
-        : [`${ok}: fields are not locked by ${own.locked}`]),
-    ];
+    return [...owners].flatMap(([own, handler]) => {
+      if (!own) return [`${handler} saves through no useModalSave`];
+      used.push(own.save);
+      // The hide handler may reset the form through another function
+      const hidden = functionBody(source, hide);
+      const resets = [
+        hidden,
+        ...[...hidden.matchAll(/\b(reset\w+)\(/g)].map(([, name]) => functionBody(source, name)),
+      ];
+      return [
+        ...(resets.some((body) => body.includes(`${own.dismiss}()`))
+          ? []
+          : [`${handler}: @hide does not call ${own.dismiss}`]),
+        ...(locks.includes(own.locked) &&
+        locks.every((flag) => [...owners.keys()].some((other) => other?.locked === flag))
+          ? []
+          : [`${handler}: fields are not locked by ${own.locked}`]),
+      ];
+    });
   });
   const shared = saves
     .filter(({ save }) => used.filter((name) => name === save).length !== 1)
@@ -176,6 +202,51 @@ describe('modal OK handlers', () => {
 
     expect(unlockedFields(fixture('  // Saves nothing'))).toEqual([]);
     expect(unlockedFields(fixture('  show();'))).toEqual(['<BFormInput']);
+  });
+
+  it('does not exempt a handler which says it saves nothing but calls a store', () => {
+    const fixture = [
+      "const x = useModalSave('x');",
+      '<BModal @ok.prevent="onOk"><BFormInput /></BModal>',
+      'function onOk() {',
+      '  // Saves nothing',
+      '  showStore.addThing();',
+      '}',
+    ].join('\n');
+
+    expect(unlockedFields(fixture)).toEqual(['<BFormInput']);
+  });
+
+  it('flags an inline OK handler', () => {
+    const fixture = [
+      "const { save: saveA } = useModalSave('a');",
+      '<BModal @ok.prevent="save()"><BFormInput /></BModal>',
+    ].join('\n');
+
+    expect(unlockedFields(fixture)).toEqual(['<BFormInput']);
+    expect(miswiredModals(fixture)).toContain('an inline handler saves through no useModalSave');
+  });
+
+  it('counts one save shared by the footer buttons of a modal once', () => {
+    const fixture = [
+      "const { locked: lockedA, save: saveA, dismiss: dismissA } = useModalSave('a');",
+      '<BModal @hidden="onHidden"><fieldset :disabled="lockedA"></fieldset>',
+      '<BButton @click="onOne" /><BButton @click="onTwo" /></BModal>',
+      'function onOne() {',
+      '  saveA();',
+      '}',
+      'function onTwo() {',
+      '  saveA();',
+      '}',
+      'function onHidden() {',
+      '  resetForm();',
+      '}',
+      'function resetForm() {',
+      '  dismissA();',
+      '}',
+    ].join('\n');
+
+    expect(miswiredModals(fixture)).toEqual([]);
   });
 
   it('flags a modal wired to the lock or dismiss of another', () => {

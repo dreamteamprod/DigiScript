@@ -385,10 +385,12 @@ export async function expectRejectedToast(
   page: Page,
   url: string,
   method: string,
-  submit: () => Promise<void>
+  submit: () => Promise<void>,
+  /** What the app shows, if not the server's reason. */
+  shown?: string
 ): Promise<void> {
   const message = 'Rejected by the E2E test';
-  await expectFailureToast(page, url, method, message, submit, (route) =>
+  await expectFailureToast(page, url, method, shown ?? message, submit, (route) =>
     route.fulfill({ status: 400, json: { message } })
   );
 }

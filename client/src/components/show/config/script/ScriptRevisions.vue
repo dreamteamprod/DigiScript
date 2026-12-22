@@ -350,6 +350,7 @@ async function loadRevision(item: ScriptRevision): Promise<void> {
     await showStore.loadScriptRevision(item.id);
   } catch (e) {
     log.error('Error loading revision:', e);
+    toast.error('Unable to load script revision');
   } finally {
     submittingLoadRevision.value = false;
   }

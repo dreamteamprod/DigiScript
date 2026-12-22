@@ -227,7 +227,6 @@ export const useUserStore = defineStore('user', {
         return true;
       } else {
         log.error('Unable to get users');
-        toast.error('Unable to fetch users!');
         return false;
       }
     },

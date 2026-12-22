@@ -343,11 +343,12 @@ function toggleAllocation(micId: number, sceneId: number, characterId: number): 
 async function saveAllocations(): Promise<void> {
   saving.value = true;
   try {
+    const before = showStore.micAllocations;
     // A rejected save keeps the edits, so that they can be saved again.
     if (!(await showStore.updateMicAllocations(changes.value))) return;
-    // Likewise if the saved allocations can't be fetched: rebuilding from the old ones would
-    // make the edits look lost. The store has already warned about that.
-    if (await showStore.getMicAllocations().catch(() => false)) loadStoredAlloc();
+    // Only rebuild if the store fetched the saved allocations: rebuilding from the old ones
+    // would make the edits look lost. The store has already warned if it couldn't.
+    if (showStore.micAllocations !== before) loadStoredAlloc();
   } catch (error) {
     log.error('Error saving microphone allocations:', error);
     toast.error('Unable to edit microphone allocations');
