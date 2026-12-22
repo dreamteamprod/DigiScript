@@ -12,6 +12,7 @@ import {
   cancelModal,
   waitForModalClosed,
   confirmDialog,
+  expectUnreachableToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -169,6 +170,21 @@ test('pagination nav shows when rows exceed per-page and hides on All', async ()
   await expect(page.locator('button[aria-controls="character-table"]').first()).not.toBeVisible();
   // Reset to default
   await page.locator('select#character-table-per-page').selectOption('15');
+});
+
+test('a page size which cannot be saved warns, and stays applied', async () => {
+  const select = page.locator('select#character-table-per-page');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings',
+    'PATCH',
+    "Couldn't remember your page size",
+    async () => {
+      await select.selectOption('10');
+    }
+  );
+  await expect(select).toHaveValue('10');
+  await select.selectOption('15');
 });
 
 // ── Character Merge ────────────────────────────────────────────────────────
