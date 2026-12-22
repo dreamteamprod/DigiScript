@@ -144,6 +144,24 @@ class ScriptController(BaseAPIController):
                     )
                     return
 
+                # POST only creates a page. A second copy of one would leave the
+                # revision with two competing line orders for it
+                page_has_lines = session.scalars(
+                    select(ScriptLineRevisionAssociation).where(
+                        ScriptLineRevisionAssociation.revision_id == revision.id,
+                        ScriptLineRevisionAssociation.line.has(page=page),
+                    )
+                ).first()
+                if page_has_lines:
+                    self.set_status(409)
+                    await self.finish(
+                        {
+                            "message": f"Page {page} already has lines. "
+                            "Reload the page before saving again."
+                        }
+                    )
+                    return
+
                 lines = escape.json_decode(self.request.body)
 
                 previous_line: Optional[ScriptLineRevisionAssociation] = None

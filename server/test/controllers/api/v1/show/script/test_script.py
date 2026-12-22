@@ -2322,3 +2322,75 @@ class TestPostNewPageAfterEmptyingAMiddlePage(_ScriptPatchTestSetup):
     # it pre-commit, where it actually would manifest if it ever did (e.g. via
     # a migration that disables FK enforcement, as this PR's other findings
     # already established is possible).
+
+
+class TestPostPageThatAlreadyHasLines(_ScriptPatchTestSetup):
+    """POSTing a page which already has lines in the current revision must be
+    rejected: a second copy breaks the line order (issue #1676)."""
+
+    def _post(self, page, texts):
+        return self.fetch(
+            f"/api/v1/show/script?page={page}",
+            method="POST",
+            body=tornado.escape.json_encode(
+                [self._make_line(page, None, text=text) for text in texts]
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _snapshot(self):
+        """Every line row, and the current order of every association."""
+        with self._app.get_db().sessionmaker() as session:
+            lines = set(session.scalars(select(ScriptLine.id)).all())
+            order = {
+                (a.revision_id, a.line_id, a.previous_line_id, a.next_line_id)
+                for a in session.scalars(select(ScriptLineRevisionAssociation)).all()
+            }
+        return lines, order
+
+    def _assert_repost_rejected(self, page):
+        before = self._snapshot()
+
+        response = self._post(page, ["Second copy A", "Second copy B"])
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            f"Page {page} already has lines. Reload the page before saving again.",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self.assertEqual(before, self._snapshot())
+
+        get_response = self.fetch(f"/api/v1/show/script?page={page}")
+        self.assertEqual(200, get_response.code)
+        self.assertEqual(
+            ["First A", "First B"],
+            [
+                line["line_parts"][0]["line_text"]
+                for line in tornado.escape.json_decode(get_response.body)["lines"]
+            ],
+        )
+
+    def test_posting_first_page_twice_is_rejected(self):
+        self.assertEqual(200, self._post(1, ["First A", "First B"]).code)
+
+        self._assert_repost_rejected(1)
+
+    def test_posting_later_page_twice_is_rejected(self):
+        self.assertEqual(200, self._post(1, ["Page one"]).code)
+        self.assertEqual(200, self._post(2, ["First A", "First B"]).code)
+
+        self._assert_repost_rejected(2)
+
+    def test_lines_in_another_revision_do_not_block_the_page(self):
+        self.assertEqual(200, self._post(1, ["Old revision"]).code)
+        with self._app.get_db().sessionmaker() as session:
+            script = session.scalars(select(Script)).one()
+            revision = ScriptRevision(
+                script_id=script.id, revision=2, description="Empty"
+            )
+            session.add(revision)
+            session.flush()
+            script.current_revision = revision.id
+            session.commit()
+
+        self.assertEqual(200, self._post(1, ["New revision"]).code)
