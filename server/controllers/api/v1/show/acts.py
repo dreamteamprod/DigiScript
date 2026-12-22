@@ -1,6 +1,7 @@
 from typing import List
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from tornado import escape
 
 from controllers.api.constants import (
@@ -9,6 +10,7 @@ from controllers.api.constants import (
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
+    ERROR_PREVIOUS_ACT_FOLLOWED,
     ERROR_SCENE_ID_MISSING,
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
@@ -16,7 +18,12 @@ from controllers.api.constants import (
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
-from utils.show.chain import forms_loop, get_in_show, parse_optional_id
+from utils.show.chain import (
+    forms_loop,
+    get_in_show,
+    has_successor,
+    parse_optional_id,
+)
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -24,6 +31,24 @@ from utils.web.web_decorators import no_live_session, requires_show
 
 @ApiRoute("show/act", ApiVersion.V1)
 class ActController(BaseAPIController):
+    @staticmethod
+    def _new_previous_error(
+        session: Session, previous_act_id: int, show_id: int
+    ) -> str | None:
+        """
+        Check that a new act can follow another.
+
+        :param session: Database session
+        :param previous_act_id: ID of the act it would follow
+        :param show_id: ID of the show the new act is for
+        :returns: Why it can't, or None if it can
+        """
+        if not get_in_show(session, Act, previous_act_id, show_id):
+            return "Previous act not found"
+        if has_successor(session, Act.previous_act_id, previous_act_id):
+            return ERROR_PREVIOUS_ACT_FOLLOWED
+        return None
+
     @requires_show
     def get(self):
         current_show = self.get_current_show()
@@ -74,9 +99,10 @@ class ActController(BaseAPIController):
                     await self.finish({"message": ERROR_INVALID_ID})
                     return
                 if previous_act_id:
-                    if not get_in_show(session, Act, previous_act_id, show.id):
+                    error = self._new_previous_error(session, previous_act_id, show.id)
+                    if error:
                         self.set_status(400)
-                        await self.finish({"message": "Previous act not found"})
+                        await self.finish({"message": error})
                         return
 
                 new_act = Act(
@@ -134,14 +160,12 @@ class ActController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-                    entry.name = name
 
                     interval_after: bool = data.get("interval_after", None)
                     if interval_after is None:
                         self.set_status(400)
                         await self.finish({"message": "Interval after missing"})
                         return
-                    entry.interval_after = interval_after
 
                     if previous_act_id:
                         if previous_act_id == act_id:
@@ -169,6 +193,17 @@ class ActController(BaseAPIController):
                             )
                             return
 
+                        # Only for a new link, so an already forked act can still
+                        # be edited
+                        if previous_act_id != entry.previous_act_id and has_successor(
+                            session, Act.previous_act_id, previous_act_id
+                        ):
+                            self.set_status(400)
+                            await self.finish({"message": ERROR_PREVIOUS_ACT_FOLLOWED})
+                            return
+
+                    entry.name = name
+                    entry.interval_after = interval_after
                     entry.previous_act_id = previous_act_id
 
                     session.commit()

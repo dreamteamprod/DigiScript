@@ -10,6 +10,7 @@ from controllers.api.constants import (
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
+    ERROR_PREVIOUS_SCENE_FOLLOWED,
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
@@ -20,6 +21,7 @@ from schemas.schemas import SceneSchema
 from utils.show.chain import (
     forms_loop,
     get_in_show,
+    has_successor,
     parse_optional_id,
     walk_chain,
 )
@@ -30,6 +32,21 @@ from utils.web.web_decorators import no_live_session, requires_show
 
 @ApiRoute("show/scene", ApiVersion.V1)
 class SceneController(BaseAPIController):
+    @staticmethod
+    def _successors_in_act(session: Session, scene: Scene) -> List[Scene]:
+        """
+        Find the scenes which follow a scene within its act.
+
+        :param session: Database session
+        :param scene: The scene being followed
+        :returns: The following scenes, more than one if the chain has forked
+        """
+        return session.scalars(
+            select(Scene).where(
+                Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
+            )
+        ).all()
+
     @staticmethod
     def _unlink_from_act(session: Session, scene: Scene):
         """
@@ -45,11 +62,7 @@ class SceneController(BaseAPIController):
             scene.previous_scene_id = None
             session.flush()
 
-        successors = session.scalars(
-            select(Scene).where(
-                Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
-            )
-        ).all()
+        successors = SceneController._successors_in_act(session, scene)
         if len(successors) > 1:
             get_logger().warning(
                 f"Removing scene {scene.id} from act {scene.act_id}, where scenes "
@@ -150,6 +163,13 @@ class SceneController(BaseAPIController):
                                 "message": "Previous scene must be in the same act as new scene"
                             }
                         )
+                        return
+
+                    if has_successor(
+                        session, Scene.previous_scene_id, previous_scene_id
+                    ):
+                        self.set_status(400)
+                        await self.finish({"message": ERROR_PREVIOUS_SCENE_FOLLOWED})
                         return
 
                 new_scene = Scene(
@@ -292,6 +312,25 @@ class SceneController(BaseAPIController):
                                     "message": "Previous scene cannot form a circular "
                                     "dependency between scenes"
                                 }
+                            )
+                            return
+
+                        # An unchanged link is allowed, so an already forked scene
+                        # can still be edited. A link kept when moving act (one which
+                        # crossed acts) would be shared with the scenes left behind,
+                        # as they are relinked to it.
+                        if previous_scene_id != entry.previous_scene_id:
+                            forks = has_successor(
+                                session, Scene.previous_scene_id, previous_scene_id
+                            )
+                        else:
+                            forks = act_id != entry.act_id and bool(
+                                self._successors_in_act(session, entry)
+                            )
+                        if forks:
+                            self.set_status(400)
+                            await self.finish(
+                                {"message": ERROR_PREVIOUS_SCENE_FOLLOWED}
                             )
                             return
 

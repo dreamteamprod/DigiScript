@@ -28,7 +28,9 @@
               </BButton>
               <BButton
                 variant="warning"
-                :disabled="!scriptConfigStore.editStatus.canRequestEdit"
+                :disabled="
+                  !scriptConfigStore.editStatus.canRequestEdit || savingInProgress || isAutoSaving
+                "
                 @click="requestCutEdit"
               >
                 Cuts
@@ -44,7 +46,7 @@
               </BButton>
               <BButton
                 variant="success"
-                :disabled="!canSave && !isAutoSaving"
+                :disabled="savingInProgress || (!canSave && !isAutoSaving)"
                 :title="saveDisabledReason ?? undefined"
                 @click="saveScript"
               >
@@ -229,6 +231,7 @@ import { useWebSocketStore } from '@/stores/websocket';
 import { useConfirm } from '@/composables/useConfirm';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
 import { toast } from '@/js/toast';
+import { sameCuts } from '@/js/scriptUtils';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
 import { nextSelectionRange, type SelectionRange } from '@/js/scriptSelectionModel';
@@ -296,7 +299,7 @@ const pagesWithOpenEdits = computed(() =>
 
 const scriptChanges = computed<boolean>(() => {
   if (scriptConfigStore.cutMode) {
-    return JSON.stringify(linePartCuts.value) !== JSON.stringify(scriptStore.cuts);
+    return !sameCuts(linePartCuts.value, scriptStore.cuts);
   }
   return Object.keys(scriptConfigStore.tmpScript).some((pageStr) => {
     const actual = scriptStore.getScriptPage(pageStr);
@@ -646,12 +649,17 @@ function cutLinePart(linePartId: number): void {
 }
 
 /** The cut-mode half of `saveScript`: persists the cut line parts. The store toasts its
- * own failures, so on failure the user's pending cuts are simply kept. */
+ * own failures, so on failure the user's pending cuts are simply kept. Cuts toggled
+ * while the save is in flight are kept too, as unsaved changes. */
 async function saveCutsOnly(): Promise<boolean> {
   savingInProgress.value = true;
   try {
-    const saved = await scriptStore.saveCuts(linePartCuts.value);
-    if (saved) linePartCuts.value = [...scriptStore.cuts];
+    const sent = [...linePartCuts.value];
+    const saved = await scriptStore.saveCuts(sent);
+    // If cut mode ended mid-save the list was reset to the old cuts, so replace it anyway
+    if (saved && (!scriptConfigStore.cutMode || sameCuts(linePartCuts.value, sent))) {
+      linePartCuts.value = [...scriptStore.cuts];
+    }
     return saved;
   } finally {
     setupAutoSave();
@@ -768,7 +776,7 @@ async function autosave(): Promise<void> {
   // before either toast, so a tick that can't actually save anything (an open
   // editor, an invalid line) stays silent instead of claiming success for
   // nothing. saveScript()'s own copy of this guard stays as a backstop.
-  if (isAutoSaving.value || !canSave.value) return;
+  if (isAutoSaving.value || savingInProgress.value || !canSave.value) return;
   isAutoSaving.value = true;
   toast.info('Performing autosave...');
   try {

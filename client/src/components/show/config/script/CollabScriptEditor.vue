@@ -376,6 +376,7 @@ import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
 import { useConfirm } from '@/composables/useConfirm';
 import log from 'loglevel';
 import { toast } from '@/js/toast';
+import { sameCuts } from '@/js/scriptUtils';
 import { snapshotPagesToScriptLines } from '@/js/yjs/draftAdapter';
 import { firstInvalidDraftLine } from '@/js/scriptDraftValidation';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
@@ -627,15 +628,7 @@ const remoteEditorsByLineUid = computed<Record<string, string[]>>(() => {
   }
   return result;
 });
-// A set comparison, not an ordered one: cutLinePart() splice-then-pushes, so toggling
-// an already-saved cut off and back on (without saving in between) reorders the same
-// *set* of ids — an ordered JSON.stringify compare would see that as a change and
-// spuriously enable Save Cuts for a no-op save.
-const cutsChanged = computed(() => {
-  if (linePartCuts.value.length !== scriptStore.cuts.length) return true;
-  const saved = new Set(scriptStore.cuts);
-  return linePartCuts.value.some((id) => !saved.has(id));
-});
+const cutsChanged = computed(() => !sameCuts(linePartCuts.value, scriptStore.cuts));
 // Proactive client-side disable, mirroring _op_request_script_cuts's own rejection
 // order — the server enforces every one of these regardless, this just avoids a
 // round trip to find out.
@@ -1126,8 +1119,11 @@ async function stopCutting(): Promise<void> {
 async function saveCuts(): Promise<void> {
   cuttingSaveInProgress.value = true;
   try {
+    const sent = [...linePartCuts.value];
     // saveCuts() toasts its own failures; on failure keep the user's pending cuts.
-    if (await scriptStore.saveCuts(linePartCuts.value)) {
+    // Cuts toggled mid-save are kept too, unless cut mode ended and reset the list.
+    const saved = await scriptStore.saveCuts(sent);
+    if (saved && (!scriptConfigStore.cutMode || sameCuts(linePartCuts.value, sent))) {
       linePartCuts.value = [...scriptStore.cuts];
     }
   } finally {

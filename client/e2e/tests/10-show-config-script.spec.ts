@@ -459,6 +459,40 @@ test('saves cuts', async () => {
   });
 });
 
+test('keeps a cut toggled while a save is in flight', async () => {
+  const line = page.locator('a.viewable-line-cut').filter({ hasText: 'To be or not to be' });
+  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const savedToast = page.locator('.v-toast__text').filter({ hasText: 'Saved script cuts!' });
+  await waitForToastsToClear(page);
+
+  // Hold the save open so the line can be toggled before it returns
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/v1/show/script/cuts', async (route) => {
+    if (route.request().method() === 'PUT') await held;
+    await route.continue();
+  });
+
+  await line.click();
+  await expect(cutLine).toHaveCount(0);
+  const request = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/cuts'));
+  await save.click();
+  await request;
+  await line.click();
+  release();
+
+  await expect(savedToast).toBeVisible({ timeout: 5_000 });
+  await expect(cutLine).toBeVisible();
+  await expect(save).toBeEnabled();
+  await page.unroute('**/api/v1/show/script/cuts');
+
+  // Save the kept toggle, leaving the line cut for the tests below
+  await waitForToastsToClear(page);
+  await save.click();
+  await expect(savedToast).toBeVisible({ timeout: 5_000 });
+});
+
 test('stops cut mode without blank-page flash', async () => {
   // In cut mode the line is an anchor (.viewable-line-cut); verify it exists before stopping
   await expect(

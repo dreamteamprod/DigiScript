@@ -1,4 +1,5 @@
 import tornado.escape
+from sqlalchemy import select
 
 from models.show import Act, Show, ShowScriptType
 from models.user import User
@@ -127,3 +128,60 @@ class TestActChains(DigiScriptTestCase):
     def test_new_act_needs_existing_previous_act(self):
         response = self._request("POST", {"previous_act_id": 9999})
         self.assertEqual(400, response.code)
+
+    def _previous_acts(self):
+        with self._app.get_db().sessionmaker() as session:
+            return {
+                act.name: act.previous_act_id
+                for act in session.scalars(select(Act)).all()
+            }
+
+    def _stored(self, act_id):
+        with self._app.get_db().sessionmaker() as session:
+            act = session.get(Act, act_id)
+            return act.name, act.interval_after, act.previous_act_id
+
+    def test_new_act_cannot_fork_chain(self):
+        response = self._request("POST", {"previous_act_id": self.acts["A"]})
+        self.assertEqual(400, response.code)
+        self.assertIn(b"already followed", response.body)
+        self.assertEqual(3, len(self._previous_acts()))
+
+        response = self._request("POST", {"previous_act_id": self.acts["C"]})
+        self.assertEqual(200, response.code)
+
+    def test_edit_cannot_fork_chain(self):
+        response = self._request(
+            "PATCH",
+            {
+                "id": self.acts["C"],
+                "previous_act_id": self.acts["A"],
+                "interval_after": True,
+            },
+        )
+        self.assertEqual(400, response.code)
+        self.assertIn(b"already followed", response.body)
+        # Nothing else from the rejected request is saved either
+        self.assertEqual(("C", False, self.acts["B"]), self._stored(self.acts["C"]))
+
+    def test_edit_keeping_previous_act_is_allowed(self):
+        response = self._request(
+            "PATCH",
+            {
+                "id": self.acts["B"],
+                "previous_act_id": self.acts["A"],
+                "interval_after": True,
+            },
+        )
+        self.assertEqual(200, response.code)
+        self.assertEqual(("X", True, self.acts["A"]), self._stored(self.acts["B"]))
+
+    def test_forked_act_can_still_be_edited(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, self.acts["C"]).previous_act_id = self.acts["A"]
+            session.commit()
+
+        response = self._request(
+            "PATCH", {"id": self.acts["C"], "previous_act_id": self.acts["A"]}
+        )
+        self.assertEqual(200, response.code)
