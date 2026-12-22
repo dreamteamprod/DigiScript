@@ -45,18 +45,20 @@
     <BModal
       ref="newModal"
       title="Add Microphone"
-      :ok-disabled="isSubmitting"
-      @hidden="resetNew"
+      :ok-disabled="savingNew"
+      @hide="resetNew"
       @ok.prevent="submitNew"
     >
       <BForm>
-        <BFormGroup label="Name" label-for="new-name">
-          <BFormInput id="new-name" v-model="newForm.name" :state="validationState(vNew$.name)" />
-          <BFormInvalidFeedback>{{ vNew$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-desc">
-          <BFormInput id="new-desc" v-model="newForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedNew">
+          <BFormGroup label="Name" label-for="new-name">
+            <BFormInput id="new-name" v-model="newForm.name" :state="validationState(vNew$.name)" />
+            <BFormInvalidFeedback>{{ vNew$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-desc">
+            <BFormInput id="new-desc" v-model="newForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -64,30 +66,33 @@
     <BModal
       ref="editModal"
       title="Edit Microphone"
-      :ok-disabled="isSubmitting"
-      @hidden="resetEdit"
+      :ok-disabled="savingEdit"
+      @hide="resetEdit"
       @ok.prevent="submitEdit"
     >
       <BForm>
-        <BFormGroup label="Name" label-for="edit-name">
-          <BFormInput
-            id="edit-name"
-            v-model="editForm.name"
-            :state="validationState(vEdit$.name)"
-          />
-          <BFormInvalidFeedback>{{ vEdit$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-desc">
-          <BFormInput id="edit-desc" v-model="editForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedEdit">
+          <BFormGroup label="Name" label-for="edit-name">
+            <BFormInput
+              id="edit-name"
+              v-model="editForm.name"
+              :state="validationState(vEdit$.name)"
+            />
+            <BFormInvalidFeedback>{{ vEdit$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-desc">
+            <BFormInput id="edit-desc" v-model="editForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
-import type { BModal } from 'bootstrap-vue-next';
+import { ref, computed } from 'vue';
+import type { BModal, BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { useShowStore } from '@/stores/show';
@@ -104,7 +109,19 @@ const { confirm } = useConfirm();
 const { validationState } = useFormValidation();
 
 const { perPage, currentPage } = usePagination(15, 'config_mics');
-const isSubmitting = ref(false);
+const {
+  saving: savingNew,
+  locked: lockedNew,
+  save: saveNew,
+  dismiss: dismissNew,
+} = useModalSave('new microphone');
+const {
+  saving: savingEdit,
+  locked: lockedEdit,
+  save: saveEdit,
+  dismiss: dismissEdit,
+} = useModalSave('microphone changes');
+const isSubmitting = computed(() => savingNew.value || savingEdit.value);
 
 const newModal = ref<InstanceType<typeof BModal>>();
 const editModal = ref<InstanceType<typeof BModal>>();
@@ -139,51 +156,45 @@ function openEdit(mic: Microphone): void {
   editModal.value?.show();
 }
 
-function resetNew(): void {
+function resetNew(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newForm.value = { name: '', description: '' };
-  isSubmitting.value = false;
+  dismissNew();
   vNew$.value.$reset();
 }
 
-function resetEdit(): void {
+function resetEdit(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editForm.value = { id: null, name: '', description: '' };
-  isSubmitting.value = false;
+  dismissEdit();
   vEdit$.value.$reset();
 }
 
 async function submitNew(): Promise<void> {
   const valid = await vNew$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await showStore.addMicrophone({
-      name: newForm.value.name,
-      description: newForm.value.description,
-    });
-    newModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding microphone:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveNew(
+    () =>
+      showStore.addMicrophone({
+        name: newForm.value.name,
+        description: newForm.value.description,
+      }),
+    () => newModal.value?.hide()
+  );
 }
 
 async function submitEdit(): Promise<void> {
   const valid = await vEdit$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await showStore.updateMicrophone({
-      id: editForm.value.id ?? undefined,
-      name: editForm.value.name,
-      description: editForm.value.description,
-    });
-    editModal.value?.hide();
-  } catch (e) {
-    log.error('Error updating microphone:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveEdit(
+    () =>
+      showStore.updateMicrophone({
+        id: editForm.value.id ?? undefined,
+        name: editForm.value.name,
+        description: editForm.value.description,
+      }),
+    () => editModal.value?.hide()
+  );
 }
 
 async function confirmDelete(id: number): Promise<void> {

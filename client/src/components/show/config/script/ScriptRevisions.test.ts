@@ -375,3 +375,45 @@ describe('ScriptRevisions', () => {
     });
   });
 });
+
+describe('ScriptRevisions loading from the detail modal', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    confirmMock.mockReset().mockResolvedValue(true);
+    vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue();
+    useSystemStore().rbacRoles = [];
+  });
+
+  it.each([
+    ['rejected', () => Promise.resolve(false), 0],
+    ['unreachable', () => Promise.reject(new TypeError('offline')), 0],
+    ['accepted', () => Promise.resolve(true), 1],
+  ])('closes the modal only if the load worked (%s)', async (_, load, closes) => {
+    const hide = vi.fn();
+    vi.spyOn(useShowStore(), 'loadScriptRevision').mockImplementation(load);
+    const wrapper = mount(ScriptRevisions, {
+      global: {
+        components: bootstrapStubs,
+        stubs: {
+          BAlert: AlertStub,
+          RevisionGraph: true,
+          RevisionDetailModal: defineComponent({
+            methods: { show: vi.fn(), hide },
+            render: () => h('div'),
+          }),
+        },
+      },
+    });
+    await flushPromises();
+
+    await (
+      wrapper.vm as unknown as {
+        handleModalLoadRevision: (revision: ScriptRevision) => Promise<void>;
+      }
+    ).handleModalLoadRevision(makeRevision());
+
+    expect(hide).toHaveBeenCalledTimes(closes);
+    wrapper.unmount();
+  });
+});

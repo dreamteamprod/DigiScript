@@ -16,6 +16,7 @@ from typing import List, Set
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from digi_server.logger import get_logger
 from models.show import Scene, Show
 from models.stage import CrewAssignment, Props, Scenery
 from utils.show.chain import walk_chain
@@ -256,6 +257,18 @@ def _unordered_allocations(show: Show, item: Props | Scenery) -> Set[int]:
     return {alloc.scene_id for alloc in item.scene_allocations} - ordered
 
 
+def _log_kept(assignment: CrewAssignment):
+    """
+    Record an assignment which is kept but which the stage views can't show.
+
+    :param assignment: Assignment on a scene which is in no scene order
+    """
+    get_logger().warning(
+        f"Keeping crew assignment {assignment.id} on scene {assignment.scene_id}, "
+        "which is not in any act's scene order"
+    )
+
+
 def find_orphaned_assignments_for_prop(
     session: Session, prop: Props, show: Show
 ) -> List[CrewAssignment]:
@@ -280,6 +293,7 @@ def find_orphaned_assignments_for_prop(
     orphaned = []
     for assignment in assignments:
         if assignment.scene_id in unordered:
+            _log_kept(assignment)
             continue
         if assignment.assignment_type == "set":
             if assignment.scene_id not in valid_set_scenes:
@@ -315,6 +329,7 @@ def find_orphaned_assignments_for_scenery(
     orphaned = []
     for assignment in assignments:
         if assignment.scene_id in unordered:
+            _log_kept(assignment)
             continue
         if assignment.assignment_type == "set":
             if assignment.scene_id not in valid_set_scenes:

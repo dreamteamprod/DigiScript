@@ -3,6 +3,8 @@ import log from 'loglevel';
 import { isEmpty } from 'lodash';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { reloadAfterSave } from '@/js/reloadAfterSave';
+import { errorMessage, sendWrite } from '@/js/sendWrite';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useSystemStore } from '@/stores/system';
 import router from '@/router';
@@ -17,19 +19,18 @@ import type {
 
 const TOKEN_KEY = 'digiscript_auth_token';
 
+/**
+ * Only `unauthorised` means the session is over. A `failed` refresh says nothing about the
+ * token, and carries either the server's response or whatever the attempt threw.
+ */
+export type RefreshResult =
+  | { status: 'refreshed' }
+  | { status: 'unauthorised' }
+  | { status: 'failed'; response: Response }
+  | { status: 'failed'; error: unknown };
+
 function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
-}
-
-/**
- * Log a failed request, and return the server's explanation of it, or the fallback if it
- * didn't send one.
- */
-async function errorMessage(response: Response, fallback: string): Promise<string> {
-  const body = await response.json().catch(() => null);
-  const message = body?.message || fallback;
-  log.error(`${fallback} (${response.status}): ${message}`);
-  return message;
 }
 
 export const useUserStore = defineStore('user', {
@@ -164,8 +165,8 @@ export const useUserStore = defineStore('user', {
       toast.success('Successfully logged out!');
     },
 
-    async refreshToken(): Promise<boolean> {
-      if (!this.authToken) return false;
+    async refreshToken(): Promise<RefreshResult> {
+      if (!this.authToken) return { status: 'unauthorised' };
       try {
         const response = await fetch(makeURL('/api/v1/auth/refresh-token'), {
           method: 'POST',
@@ -177,13 +178,14 @@ export const useUserStore = defineStore('user', {
           this._setToken(data.access_token);
           useWebSocketStore().refreshWsToken();
           log.debug('Token refreshed successfully');
-          return true;
+          return { status: 'refreshed' };
         }
-        log.error('Failed to refresh token');
-        return false;
-      } catch (e) {
-        log.error('Network error during token refresh:', e);
-        return false;
+        log.error(`Failed to refresh token (${response.status})`);
+        if (response.status === 401) return { status: 'unauthorised' };
+        return { status: 'failed', response };
+      } catch (error) {
+        log.error('Error during token refresh:', error);
+        return { status: 'failed', error };
       }
     },
 
@@ -216,47 +218,43 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async getUsers(): Promise<void> {
-      if (!this.currentUser?.is_admin) return;
+    async getUsers(): Promise<boolean> {
+      if (!this.currentUser?.is_admin) return true;
       const response = await fetch(makeURL('/api/v2/users'));
       if (response.ok) {
         const data = await response.json();
         this.users = data.users;
+        return true;
       } else {
         log.error('Unable to get users');
-        toast.error('Unable to fetch users!');
+        return false;
       }
     },
 
-    async createUser(user: Record<string, unknown>): Promise<void> {
-      const response = await fetch(makeURL('/api/v2/users'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user),
-      });
-      if (response.ok) {
-        await this.getUsers();
-        toast.success('User created!');
-      } else {
-        const body = await response.json();
-        log.error('Unable to create user');
-        toast.error(`Unable to create user: ${body.message || 'Unknown error'}`);
-      }
+    async createUser(user: Record<string, unknown>): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v2/users'),
+          method: 'POST',
+          body: user,
+          success: 'User created!',
+          failure: 'Unable to create user',
+        },
+        () => this.getUsers()
+      );
     },
 
-    async deleteUser(userId: number): Promise<void> {
+    async deleteUser(userId: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(userId) });
-      const response = await fetch(makeURL(`/api/v2/users?${params}`), {
-        method: 'DELETE',
-      });
-      if (response.ok) {
-        await this.getUsers();
-        toast.success('User deleted!');
-      } else {
-        const body = await response.json();
-        log.error('Unable to delete user');
-        toast.error(`Unable to delete user: ${body.message || 'Unknown error'}`);
-      }
+      return sendWrite(
+        {
+          url: makeURL(`/api/v2/users?${params}`),
+          method: 'DELETE',
+          success: 'User deleted!',
+          failure: 'Unable to delete user',
+        },
+        () => this.getUsers()
+      );
     },
 
     async changePassword(newPassword: string, oldPassword?: string): Promise<boolean> {
@@ -365,31 +363,29 @@ export const useUserStore = defineStore('user', {
       return null;
     },
 
-    async editUser(user: { id: number; [key: string]: unknown }): Promise<void> {
+    async editUser(user: { id: number; [key: string]: unknown }): Promise<boolean> {
       const params = new URLSearchParams({ id: String(user.id) });
-      const response = await fetch(makeURL(`/api/v2/users?${params}`), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user),
-      });
-      if (response.ok) {
-        await this.getUsers();
-        toast.success('User updated!');
-      } else {
-        const body = await response.json();
-        log.error('Unable to update user');
-        toast.error(`Unable to update user: ${body.message || 'Unknown error'}`);
-      }
+      return sendWrite(
+        {
+          url: makeURL(`/api/v2/users?${params}`),
+          method: 'PATCH',
+          body: user,
+          success: 'User updated!',
+          failure: 'Unable to update user',
+        },
+        () => this.getUsers()
+      );
     },
 
-    async getStageDirectionStyleOverrides(): Promise<void> {
+    async getStageDirectionStyleOverrides(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/stage_direction_overrides'));
       if (response.ok) {
         const data = await response.json();
         this.stageDirectionStyleOverrides = data.overrides;
-      } else {
-        log.error('Unable to load stage direction style overrides');
+        return true;
       }
+      log.error('Unable to load stage direction style overrides');
+      return false;
     },
 
     async addStageDirectionStyleOverride(
@@ -401,7 +397,7 @@ export const useUserStore = defineStore('user', {
         body: JSON.stringify(style),
       });
       if (response.ok) {
-        await this.getStageDirectionStyleOverrides();
+        await reloadAfterSave(() => this.getStageDirectionStyleOverrides());
         toast.success('Added new stage direction style override!');
         return true;
       } else {
@@ -421,7 +417,7 @@ export const useUserStore = defineStore('user', {
         body: JSON.stringify(style),
       });
       if (response.ok) {
-        await this.getStageDirectionStyleOverrides();
+        await reloadAfterSave(() => this.getStageDirectionStyleOverrides());
         toast.success('Updated stage direction style override!');
         return true;
       } else {
@@ -436,7 +432,7 @@ export const useUserStore = defineStore('user', {
         { method: 'DELETE', headers: { 'Content-Type': 'application/json' } }
       );
       if (response.ok) {
-        await this.getStageDirectionStyleOverrides();
+        await reloadAfterSave(() => this.getStageDirectionStyleOverrides());
         toast.success('Deleted stage direction style override!');
       } else {
         toast.error(
@@ -445,14 +441,15 @@ export const useUserStore = defineStore('user', {
       }
     },
 
-    async getCueColourOverrides(): Promise<void> {
+    async getCueColourOverrides(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings/cue_colour_overrides'));
       if (response.ok) {
         const data = await response.json();
         this.cueColourOverrides = data.overrides;
-      } else {
-        log.error('Unable to load cue colour overrides');
+        return true;
       }
+      log.error('Unable to load cue colour overrides');
+      return false;
     },
 
     /** Resolves to false if the override could not be saved and is worth trying again. */
@@ -463,14 +460,19 @@ export const useUserStore = defineStore('user', {
         body: JSON.stringify(override),
       });
       if (response.ok) {
-        await this.getCueColourOverrides();
+        await reloadAfterSave(() => this.getCueColourOverrides());
         toast.success('Added new cue colour override!');
         return true;
       }
       if (response.status === 409) {
         // Our list is out of date, so reload it to show the override which already exists
         toast.error(await errorMessage(response, 'Unable to add new cue colour override'));
-        await this.getCueColourOverrides();
+        // Nothing was saved, so a failed reload is only worth logging
+        try {
+          await this.getCueColourOverrides();
+        } catch (error) {
+          log.error('Unable to reload cue colour overrides:', error);
+        }
         return true;
       }
       toast.error(await errorMessage(response, 'Unable to add new cue colour override'));
@@ -484,7 +486,7 @@ export const useUserStore = defineStore('user', {
         body: JSON.stringify(override),
       });
       if (response.ok) {
-        await this.getCueColourOverrides();
+        await reloadAfterSave(() => this.getCueColourOverrides());
         toast.success('Updated cue colour override!');
         return true;
       } else {
@@ -499,7 +501,7 @@ export const useUserStore = defineStore('user', {
         { method: 'DELETE', headers: { 'Content-Type': 'application/json' } }
       );
       if (response.ok) {
-        await this.getCueColourOverrides();
+        await reloadAfterSave(() => this.getCueColourOverrides());
         toast.success('Deleted cue colour override!');
       } else {
         toast.error(await errorMessage(response, 'Unable to delete cue colour override'));

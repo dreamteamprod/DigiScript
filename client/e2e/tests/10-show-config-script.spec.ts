@@ -14,6 +14,7 @@ import {
   confirmDialog,
   selectLines,
   expectCardLineKeyboardNavigation,
+  expectUnreachableToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -508,13 +509,49 @@ test('creates a stage direction style', async () => {
   await page.click('button:has-text("New Style")');
   await waitForModal(page, 'Add New Style');
   await page.fill('.modal.show input[type="text"]', 'Action');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles',
+    'POST',
+    'Unable to add new stage direction style',
+    () => confirmModal(page)
+  );
   await confirmModal(page);
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("Action")')).toBeVisible();
 });
 
+test('an unreachable server during a style edit is reported', async () => {
+  const row = page.locator('tr', { has: page.locator('td:has-text("Action")') });
+  await row.locator('button:has-text("Edit")').click();
+  const dialog = page.locator('.modal.show');
+  await expect(dialog.locator('input[type="text"]')).toHaveValue('Action');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles',
+    'PATCH',
+    'Unable to edit stage direction style',
+    () => confirmModal(page)
+  );
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await waitForModalClosed(page);
+});
+
 test('deletes the stage direction style', async () => {
   const row = page.locator('tr', { has: page.locator('td:has-text("Action")') });
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles*',
+    'DELETE',
+    'Unable to delete stage direction style',
+    async () => {
+      await row.locator('button:has-text("Delete")').click();
+      await confirmDialog(page);
+    }
+  );
+  await expect(row).toBeVisible();
+
   await row.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(page.locator('td:has-text("Action")')).not.toBeVisible({ timeout: 5_000 });
@@ -567,6 +604,8 @@ test('imports a stage direction style from another show', async () => {
     await row.getByRole('button', { name: 'Import' }).click();
     expect((await added).status()).toBe(200);
     await expect(page.locator('.v-toast__item', { hasText: 'Imported "Whisper"' })).toBeVisible();
+    // One toast per import
+    await expect(page.locator('.v-toast__item')).toHaveCount(1);
     await confirmModal(page);
     await waitForModalClosed(page);
   } finally {
@@ -590,6 +629,42 @@ test('deletes the imported stage direction style', async () => {
   await row.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(stylesTab().locator('td:has-text("Whisper")')).toHaveCount(0, { timeout: 5_000 });
+});
+
+test('a toast shows markup in a style description as text, not as HTML', async () => {
+  // The description comes from another show, so it must not be able to inject elements
+  const description = '<b id=injected>Shout</b>';
+  const importUrl = '**/api/v1/show/script/stage_direction_styles/import';
+  const [group] = OTHER_SHOW_STYLES.style_groups;
+  await page.route(importUrl, (route) =>
+    route.fulfill({
+      json: { style_groups: [{ ...group, styles: [{ ...group.styles[0], description }] }] },
+    })
+  );
+  try {
+    await waitForToastsToClear(page);
+    await page.click('button:has-text("Import Style")');
+    await waitForModal(page, 'Import Stage Direction Style');
+    await page
+      .locator('.modal.show tr', { has: page.locator(`td:has-text("${description}")`) })
+      .getByRole('button', { name: 'Import' })
+      .click();
+    const toastItem = page.locator('.v-toast__item', { hasText: `Imported "${description}"` });
+    await expect(toastItem).toBeVisible();
+    await expect(toastItem.locator('#injected')).toHaveCount(0);
+    await confirmModal(page);
+    await waitForModalClosed(page);
+  } finally {
+    await page.unroute(importUrl);
+  }
+
+  // Delete the imported style, leaving the list as it was found
+  const row = stylesTab().locator('tr', { has: page.locator(`td:has-text("${description}")`) });
+  await row.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(stylesTab().locator(`td:has-text("${description}")`)).toHaveCount(0, {
+    timeout: 5_000,
+  });
 });
 
 // ── Script Cues — add/edit/delete in place ────────────────────────────────

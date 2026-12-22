@@ -530,7 +530,9 @@ class TestOrphansOfUnorderedScenes(DigiScriptTestCase):
 
     def test_kept_while_the_item_is_allocated(self):
         with self._app.get_db().sessionmaker() as session:
-            self.assertEqual(([], []), self._orphans(session))
+            with self.assertLogs("DigiScript", "WARNING") as logs:
+                self.assertEqual(([], []), self._orphans(session))
+            self.assertEqual(2, len(logs.output))
 
     def test_orphaned_once_the_allocation_is_removed(self):
         with self._app.get_db().sessionmaker() as session:

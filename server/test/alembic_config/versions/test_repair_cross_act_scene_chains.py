@@ -101,6 +101,23 @@ class TestRepairCrossActSceneChainsMigration(TestCase):
                 _, result = self._upgrade({1: 1, 2: 5}, scenes)
                 self.assertEqual((1, None), result[4])
 
+    def test_first_scene_advice_only_for_acts_with_scenes(self):
+        for scenes, advised in (
+            ({1: (2, None)}, False),
+            ({1: (2, None), 2: (1, None)}, True),
+        ):
+            with self.subTest(scenes=scenes):
+                with self.assertLogs("alembic.runtime.migration", "WARNING") as logs:
+                    self._upgrade({1: 1, 2: None}, scenes)
+                self.assertEqual(advised, "Set a first scene" in logs.output[0])
+
+    def test_stray_first_scene_only_loses_its_link(self):
+        # Act 1 starts at 1, which follows a scene in act 2, and 2 follows 1
+        acts, scenes = self._upgrade({1: 1, 2: 3}, {1: (1, 3), 2: (1, 1), 3: (2, None)})
+        self.assertEqual({1: 1, 2: 3}, acts)
+        self.assertEqual((1, None), scenes[1])
+        self.assertEqual((1, 1), scenes[2])
+
     def test_moved_first_scene_promotes_next(self):
         # 1 -> 2 -> 3, then 1 moved to act 2
         acts, scenes = self._upgrade(
