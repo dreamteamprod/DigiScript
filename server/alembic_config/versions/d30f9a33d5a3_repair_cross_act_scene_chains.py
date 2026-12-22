@@ -77,6 +77,47 @@ def _set_first(conn, act_id: int, scene_id: int | None):
     )
 
 
+def _place_stray(conn, act, scenes: dict, stray: int, label: str, describe) -> bool:
+    """
+    Re-attach an act's only stray scene, if there is one possible place for it.
+
+    :param conn: Database connection
+    :param act: Row with the act's ``id`` and ``first_scene_id``
+    :param scenes: ``{scene_id: previous_scene_id}`` for the act's own scenes
+    :param stray: ID of the scene which follows a scene in another act
+    :param label: Show and act names, for logging
+    :param describe: Returns the name of a scene ID, for logging
+    :returns: True if the scene was placed
+    """
+    first_id = act.first_scene_id
+    if stray == first_id:
+        _set_previous(conn, stray, None)
+        logger.warning(
+            "%s: first scene %s no longer follows a scene in another act.",
+            label,
+            describe(stray),
+        )
+        return True
+
+    # A scene with nothing before it, other than the act's first scene, means
+    # there is more than one place a stray could belong
+    if any(previous is None and sid != first_id for sid, previous in scenes.items()):
+        return False
+
+    if first_id is not None and first_id not in scenes:
+        _set_previous(conn, stray, None)
+        _set_first(conn, act.id, stray)
+        logger.warning("%s: %s is now the first scene.", label, describe(stray))
+        return True
+
+    tail = _find_tail(first_id, scenes)
+    if tail is None:
+        return False
+    _set_previous(conn, stray, tail)
+    logger.warning("%s: %s now follows %s.", label, describe(stray), describe(tail))
+    return True
+
+
 def _repair_act(conn, act, scenes: dict, scene_names: dict):
     """
     Repair the scene chain of one act.
@@ -102,31 +143,18 @@ def _repair_act(conn, act, scenes: dict, scene_names: dict):
     def describe(sid: int) -> str:
         return f"'{scene_names[sid]}' (ID {sid})"
 
-    # A scene with nothing before it, other than the act's first scene, means
-    # there is more than one place a stray could belong
-    loose = [
-        sid for sid, previous in scenes.items() if previous is None and sid != first_id
-    ]
-    if len(strays) == 1:
-        stray = strays[0]
-        if stray == first_id or (foreign_first and not loose):
-            _set_previous(conn, stray, None)
-            _set_first(conn, act_id, stray)
-            logger.warning("%s: %s is now the first scene.", label, describe(stray))
-            return
-        tail = _find_tail(first_id, scenes)
-        if tail is not None and not loose:
-            _set_previous(conn, stray, tail)
-            logger.warning(
-                "%s: %s now follows %s.", label, describe(stray), describe(tail)
-            )
-            return
+    if len(strays) == 1 and _place_stray(conn, act, scenes, strays[0], label, describe):
+        return
 
     for stray in strays:
         _set_previous(conn, stray, None)
     if foreign_first:
         _set_first(conn, act_id, None)
-        logger.warning("%s: removed its first scene, which is in another act.", label)
+        logger.warning(
+            "%s: removed its first scene, which is in another act. Set a first scene "
+            "on the Acts & Scenes page.",
+            label,
+        )
     if strays:
         logger.warning(
             "%s: could not work out the scene order. Set it on the Acts & Scenes "

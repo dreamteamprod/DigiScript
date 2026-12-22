@@ -190,6 +190,54 @@ class TestSceneChains(DigiScriptTestCase):
         self.assertEqual(404, response.code)
         self.assertEqual(["A", "B", "C"], self._chain(self.act_1))
 
+    def test_entries_of_another_show_cannot_be_changed(self):
+        with self._app.get_db().sessionmaker() as session:
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add(other)
+            session.flush()
+            act = Act(show_id=other.id, name="Other", interval_after=False)
+            session.add(act)
+            session.flush()
+            scene = Scene(show_id=other.id, act_id=act.id, name="Other")
+            session.add(scene)
+            session.commit()
+            act_id, scene_id = act.id, scene.id
+
+        auth = {"Authorization": f"Bearer {self.token}"}
+        responses = [
+            self._edit("B", self.act_1, scene_id=scene_id),
+            self.fetch(
+                f"/api/v1/show/scene?id={scene_id}", method="DELETE", headers=auth
+            ),
+            self._request(
+                "PATCH",
+                "/api/v1/show/act",
+                {"id": act_id, "name": "X", "interval_after": False},
+            ),
+            self.fetch(f"/api/v1/show/act?id={act_id}", method="DELETE", headers=auth),
+            self._request(
+                "POST",
+                "/api/v1/show/act/first_scene",
+                {"act_id": act_id, "scene_id": scene_id},
+            ),
+        ]
+
+        self.assertEqual([404] * 5, [r.code for r in responses])
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual("Other", session.get(Scene, scene_id).name)
+            self.assertEqual("Other", session.get(Act, act_id).name)
+            self.assertIsNone(session.get(Act, act_id).first_scene_id)
+
+    def test_move_into_looped_act_is_logged(self):
+        self.assertEqual(200, self._edit("C", self.act_2, "D").code)
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["D"]).previous_scene_id = self.scenes["C"]
+            session.commit()
+
+        with self.assertLogs("DigiScript", "WARNING") as logs:
+            self.assertEqual(200, self._edit("B", self.act_2).code)
+        self.assertIn("that order is broken", "\n".join(logs.output))
+
     def test_oversized_id_rejected(self):
         self.assertEqual(400, self._edit("B", 2**64).code)
 

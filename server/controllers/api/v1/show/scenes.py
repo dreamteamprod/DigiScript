@@ -13,6 +13,7 @@ from controllers.api.constants import (
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
+from digi_server.logger import get_logger
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
@@ -181,7 +182,7 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": ERROR_INVALID_ID})
                     return
 
-                entry: Scene = session.get(Scene, scene_id)
+                entry: Scene = get_in_show(session, Scene, scene_id, show.id)
                 if entry:
                     if entry.previous_scene and entry.next_scene:
                         entry.next_scene.previous_scene = entry.previous_scene
@@ -232,7 +233,7 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": ERROR_ID_MISSING})
                     return
 
-                entry: Scene = session.get(Scene, scene_id)
+                entry: Scene = get_in_show(session, Scene, scene_id, show.id)
                 if entry:
                     if not act_id:
                         self.set_status(400)
@@ -291,6 +292,11 @@ class SceneController(BaseAPIController):
                                 new_act.first_scene_id = entry.id
                             elif new_act.first_scene_id != entry.id:
                                 previous_scene_id = self._end_of_chain(new_act)
+                                if not previous_scene_id:
+                                    get_logger().warning(
+                                        f"Scene {entry.id} is not in the scene order "
+                                        f"of act {new_act.id}, as that order is broken"
+                                    )
 
                     entry.act_id = act_id
                     entry.name = name

@@ -1,8 +1,9 @@
 import ast
 import asyncio
+import logging
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 import tornado.escape
 from sqlalchemy import func, select
@@ -15,19 +16,47 @@ from models.session import Session
 from models.settings import SystemSettings
 from models.user import User
 from test.conftest import DigiScriptTestCase
+from utils.exceptions import DatabaseUpgradeRequired
 from utils.web import app_metrics
 from utils.web.request_size_metrics import http_request_body_bytes
 from utils.web.security_headers import SecureStaticFileHandler
 
 
 class TestDigiScriptServer(DigiScriptTestCase):
-    def test_migration_warnings_replayed_once(self):
-        self._app._migration_warnings.append("act 1 could not be repaired")
+    @gen_test
+    async def test_migration_warnings_logged_once_logging_is_configured(self):
+        def upgrade(*_):
+            logging.getLogger("alembic.runtime.migration").warning(
+                "act 1 could not be repaired"
+            )
 
-        with self.assertLogs("DigiScript", "WARNING") as logs:
-            self._app._replay_migration_warnings()
+        with (
+            patch.object(
+                self._app, "_check_migrations", side_effect=DatabaseUpgradeRequired
+            ),
+            patch("digi_server.app_server.command.upgrade", side_effect=upgrade),
+        ):
+            self._app._run_migrations()
+        # Stubbed, so that no handlers are left on the module-level loggers
+        stubs = dict.fromkeys(
+            (
+                "configure_file_logging",
+                "configure_log_level",
+                "configure_client_logging",
+                "configure_server_buffer",
+                "configure_client_buffer",
+                "configure_db_logging",
+                "remove_startup_log_handler",
+            ),
+            DEFAULT,
+        )
+        with (
+            patch.multiple("digi_server.app_server", **stubs),
+            self.assertLogs("DigiScript", "WARNING") as logs,
+        ):
+            await self._app._configure_logging()
 
-        self.assertIn("act 1 could not be repaired", logs.output[0])
+        self.assertIn("act 1 could not be repaired", "\n".join(logs.output))
         self.assertEqual([], self._app._migration_warnings)
 
     def test_server_registers_itself_for_app_metrics(self):
