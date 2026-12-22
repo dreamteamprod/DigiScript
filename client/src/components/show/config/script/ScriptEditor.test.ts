@@ -138,6 +138,8 @@ describe('ScriptEditor', () => {
       firstInvalidLine: { page: string; error: string } | null;
       saveScript: () => Promise<boolean>;
       linePartCuts: number[];
+      cutLinePart: (linePartId: number) => void;
+      scriptChanges: boolean;
       savingInProgress: boolean;
       loadBoundaryLines: () => Promise<void>;
       previousLineOfStart: ScriptLine | null;
@@ -379,6 +381,146 @@ describe('ScriptEditor', () => {
 
       expect(vm(w).linePartCuts).toEqual([42]);
       expect(vm(w).savingInProgress).toBe(false);
+    });
+
+    /** Starts a save of [42] which stays in flight until the returned `finish` is called. */
+    async function startSlowCutSave(save: 'saveScript' | 'autosave' = 'saveScript') {
+      const scriptStore = useScriptStore();
+      scriptStore.cuts = [];
+      let finishSave: () => void = () => {};
+      const saveCuts = vi.spyOn(scriptStore, 'saveCuts').mockImplementation((cuts) => {
+        const sent = [...cuts];
+        return new Promise<boolean>((resolve) => {
+          finishSave = () => {
+            scriptStore.cuts = sent;
+            resolve(true);
+          };
+        });
+      });
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      vm(w).cutLinePart(42);
+      const saving = vm(w)[save]();
+      return {
+        w,
+        saveCuts,
+        finish: async () => {
+          finishSave();
+          await saving;
+        },
+      };
+    }
+
+    it('keeps a cut added while the save is in flight as an unsaved change', async () => {
+      const { w, saveCuts, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(43);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42, 43]);
+      expect(vm(w).scriptChanges).toBe(true);
+      void vm(w).saveScript();
+      expect(saveCuts).toHaveBeenLastCalledWith([42, 43]);
+    });
+
+    it('keeps a cut removed while the save is in flight as an unsaved change', async () => {
+      const { w, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(42);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([]);
+      expect(vm(w).scriptChanges).toBe(true);
+    });
+
+    it('keeps a cut added while an autosave is in flight', async () => {
+      const { w, finish } = await startSlowCutSave('autosave');
+      vm(w).cutLinePart(43);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42, 43]);
+    });
+
+    it.each(['saveScript', 'autosave'] as const)(
+      'does not allow cuts to be re-entered while %s is in flight',
+      async (save) => {
+        vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+        const { w, finish } = await startSlowCutSave(save);
+        // The state stopEditing() leaves behind
+        useScriptConfigStore().setCutMode(false);
+        useScriptConfigStore().setEditStatus({ canRequestEdit: true, currentEditor: null });
+        await flushPromises();
+        const cutsButton = () => w.findAll('button').find((b) => b.text() === 'Cuts');
+
+        expect(cutsButton()?.attributes('disabled')).toBeDefined();
+
+        await finish();
+        expect(cutsButton()?.attributes('disabled')).toBeUndefined();
+      }
+    );
+
+    const findButton = (w: VueWrapper, text: string) =>
+      w.findAll('button').find((b) => b.text() === text);
+
+    it('does not start a second save while one is in flight', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const { w, saveCuts, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(43);
+      await flushPromises();
+
+      expect(findButton(w, 'Save')?.attributes('disabled')).toBeDefined();
+      await vm(w).autosave();
+      expect(saveCuts).toHaveBeenCalledTimes(1);
+
+      await finish();
+      expect(findButton(w, 'Save')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('keeps Cuts disabled while an autosave is finishing after the page save', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const scriptStore = useScriptStore();
+      let release: () => void = () => {};
+      vi.spyOn(scriptStore, 'getMaxPage')
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(
+          () => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+        );
+      vi.spyOn(scriptStore, 'saveChangedPage').mockResolvedValue(true);
+      seedSavedPage(1, [makeLine(1), makeLine(2)]);
+      const w = await mountEditor();
+      vm(w).deleteLine(1, 0);
+      const saving = vm(w).autosave();
+      await flushPromises();
+      useScriptConfigStore().setEditStatus({ canRequestEdit: true, currentEditor: null });
+      await flushPromises();
+
+      expect(findButton(w, 'Cuts')?.attributes('disabled')).toBeDefined();
+
+      release();
+      await saving;
+      await flushPromises();
+      expect(findButton(w, 'Cuts')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('shows the saved cuts if cut mode ends while the save is in flight', async () => {
+      const { w, finish } = await startSlowCutSave();
+      // What stopEditing() does, from a confirm opened before an autosave started
+      vm(w).linePartCuts = [];
+      useScriptConfigStore().setCutMode(false);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42]);
+    });
+
+    it('does not treat the same cuts in another order as a change', async () => {
+      useScriptStore().cuts = [1, 2];
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+
+      vm(w).cutLinePart(1);
+      vm(w).cutLinePart(1);
+
+      expect(vm(w).scriptChanges).toBe(false);
     });
   });
 
