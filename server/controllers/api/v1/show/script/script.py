@@ -156,8 +156,8 @@ class ScriptController(BaseAPIController):
                     self.set_status(409)
                     await self.finish(
                         {
-                            "message": f"Page {page} already has lines. "
-                            "Reload the page before saving again."
+                            "message": f"Page {page} already has lines, "
+                            "so it cannot be created again."
                         }
                     )
                     return

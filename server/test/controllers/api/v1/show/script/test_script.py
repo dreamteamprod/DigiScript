@@ -2355,7 +2355,7 @@ class TestPostPageThatAlreadyHasLines(_ScriptPatchTestSetup):
 
         self.assertEqual(409, response.code)
         self.assertEqual(
-            f"Page {page} already has lines. Reload the page before saving again.",
+            f"Page {page} already has lines, so it cannot be created again.",
             tornado.escape.json_decode(response.body)["message"],
         )
         self.assertEqual(before, self._snapshot())
