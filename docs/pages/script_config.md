@@ -256,7 +256,7 @@ Use the **Prev Page** and **Next Page** buttons at the top of the editor to navi
 
 Instead of editing, you can click **Cuts** to mark line parts as cut for the live show, without changing the script content itself. Cut mode is exclusive with editing: it's blocked while anyone is editing or has an unsaved draft, and editing is blocked while someone is cutting. Saving cuts does not create a new script revision.
 
-Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again.
+Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded.
 
 #### Saving Your Work
 
