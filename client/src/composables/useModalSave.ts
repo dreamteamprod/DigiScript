@@ -19,8 +19,8 @@ export function isPreventedOk(event?: BvTriggerableEvent): boolean {
  * `locked` is true only for the opening being saved: bind the fields' `disabled` to it, as edits
  * made there after the data was sent would be lost.
  * `onSaved` (close and reset) only runs if the modal wasn't dismissed in the meantime, so a late
- * reply never closes or wipes a newer opening. `write` must reject to keep the modal open: one
- * that only toasts on failure counts as saved.
+ * reply never closes or wipes a newer opening. The modal also stays open if `write` resolves to
+ * `false`, meaning the server rejected it and `write` has said why, or if it rejects.
  *
  * @param label what is being saved, for the log.
  */
@@ -35,7 +35,7 @@ export function useModalSave(label: string) {
     opening.value += 1;
   }
 
-  async function save(write: () => Promise<unknown>, onSaved: () => void): Promise<void> {
+  async function save(write: () => Promise<boolean>, onSaved: () => void): Promise<void> {
     if (saving.value) return;
     // Saving disables whatever has focus (OK, or a field), which drops focus to <body>, where
     // the modal can't hear Esc.
@@ -43,11 +43,11 @@ export function useModalSave(label: string) {
     saving.value = true;
     savingFrom.value = opening.value;
     try {
-      await write();
-      if (opening.value === savingFrom.value) onSaved();
+      const saved = await write();
+      if (saved && opening.value === savingFrom.value) onSaved();
     } catch (error) {
       log.error(`Error saving ${label}:`, error);
-      // `write` also refetches afterwards, so the save itself may well have succeeded.
+      // The reply never arrived, so the server may or may not have applied the change.
       toast.error(
         "Couldn't confirm the save. Check whether your changes were applied before trying again."
       );

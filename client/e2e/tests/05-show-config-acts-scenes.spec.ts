@@ -11,6 +11,7 @@ import {
   confirmModal,
   waitForModalClosed,
   confirmDialog,
+  expectRejectedToast,
   waitForToastsToClear,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
@@ -81,6 +82,49 @@ test('deletes Act 2', async () => {
 });
 
 // ── Scenes ────────────────────────────────────────────────────────────────
+
+test('a rejected new act keeps the modal open with its values', async () => {
+  await page.click('button:has-text("New Act")');
+  await waitForModal(page, 'New Act');
+  await page.fill('.modal.show input[type="text"]', 'Rejected Act');
+
+  await expectRejectedToast(page, '/api/v1/show/act', 'POST', () => confirmModal(page));
+
+  await expect(page.locator('.modal.show input[type="text"]')).toHaveValue('Rejected Act');
+  await page.locator('.modal.show .modal-header .btn-close').click();
+  await waitForModalClosed(page);
+});
+
+test('a failed list refresh after a good save warns, and saves only once', async () => {
+  const acts = '**/api/v1/show/act';
+  await waitForToastsToClear(page);
+  await page.route(acts, (route) =>
+    route.request().method() === 'GET' ? route.abort() : route.continue()
+  );
+  try {
+    await page.click('button:has-text("New Act")');
+    await waitForModal(page, 'New Act');
+    await page.fill('.modal.show input[type="text"]', 'Unrefreshed Act');
+    await confirmModal(page);
+    await waitForModalClosed(page);
+    await expect(
+      page.locator('.v-toast__item', { hasText: 'the list could not be refreshed' })
+    ).toBeVisible();
+    await expect(page.locator('.v-toast__item', { hasText: 'Added new act!' })).toBeVisible();
+  } finally {
+    await page.unroute(acts);
+  }
+
+  await page.reload();
+  await waitForAppReady(page);
+  // The hidden Scenes tab lists the acts too
+  const row = page.locator('#acts-table tbody tr', { hasText: 'Unrefreshed Act' });
+  await expect(row).toHaveCount(1);
+  await row.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(row).toHaveCount(0);
+  await waitForToastsToClear(page);
+});
 
 test('switches to the Scenes sub-tab', async () => {
   await page.click('.nav-link:has-text("Scenes"), button[role="tab"]:has-text("Scenes")');

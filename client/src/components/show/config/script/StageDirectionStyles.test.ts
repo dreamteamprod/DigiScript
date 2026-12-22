@@ -38,30 +38,27 @@ describe('StageDirectionStyles importStyle', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
-    vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(undefined);
+    vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(true);
   });
 
   it('sends camelCase field names the server reads', async () => {
     const add = vi.spyOn(useScriptStore(), 'addStageDirectionStyle').mockResolvedValue(true);
     await mountComponent().importStyle(item);
 
-    expect(add).toHaveBeenCalledWith({
-      description: 'Whisper',
-      bold: true,
-      italic: true,
-      underline: true,
-      textFormat: 'upper',
-      textColour: '#112233',
-      enableBackgroundColour: true,
-      backgroundColour: '#445566',
-    });
-    expect(toast.success).toHaveBeenCalledWith('Imported "Whisper"');
-  });
-
-  it('does not show a success toast when the add fails', async () => {
-    vi.spyOn(useScriptStore(), 'addStageDirectionStyle').mockResolvedValue(false);
-    await mountComponent().importStyle(item);
-
+    expect(add).toHaveBeenCalledWith(
+      {
+        description: 'Whisper',
+        bold: true,
+        italic: true,
+        underline: true,
+        textFormat: 'upper',
+        textColour: '#112233',
+        enableBackgroundColour: true,
+        backgroundColour: '#445566',
+      },
+      'Imported "Whisper"'
+    );
+    // The action shows the toast, so a second one here would be a duplicate.
     expect(toast.success).not.toHaveBeenCalled();
   });
 

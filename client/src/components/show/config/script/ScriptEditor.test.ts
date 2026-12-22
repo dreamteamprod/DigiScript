@@ -136,7 +136,7 @@ describe('ScriptEditor', () => {
       onLineChange: (index: number, line: ScriptLine) => void;
       autosave: () => Promise<void>;
       firstInvalidLine: { page: string; error: string } | null;
-      saveScript: () => Promise<void>;
+      saveScript: () => Promise<boolean>;
       linePartCuts: number[];
       savingInProgress: boolean;
       loadBoundaryLines: () => Promise<void>;
@@ -383,6 +383,87 @@ describe('ScriptEditor', () => {
   });
 
   describe('autosave does not misreport success when it cannot actually save', () => {
+    async function mountWithAChange(): Promise<VueWrapper> {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      vm(w).insertLineAt(1, 0, LINE_TYPES.SPACING);
+      vm(w).doneEditingLine(1, 1);
+      await flushPromises();
+      return w;
+    }
+
+    it('does not report success when the server cannot be reached', async () => {
+      const w = await mountWithAChange();
+      vi.spyOn(useScriptStore(), 'getMaxPage').mockRejectedValue(new TypeError('offline'));
+
+      await vm(w).autosave();
+
+      expect(toast.info).toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith('Unable to save script. Please try again.');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(vm(w).savingInProgress).toBe(false);
+    });
+
+    it('does not report success when a page is rejected', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      const save = vi.spyOn(store, 'saveChangedPage').mockResolvedValue(false);
+
+      await vm(w).autosave();
+
+      expect(save).toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('reports success for a good save', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      vi.spyOn(store, 'saveChangedPage').mockResolvedValue(true);
+
+      await vm(w).autosave();
+
+      expect(toast.success).toHaveBeenCalledWith('Autosave successful');
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it('warns, and still counts the save, when a saved page cannot be reloaded', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      vi.spyOn(store, 'saveChangedPage').mockResolvedValue(true);
+      vi.mocked(store.loadScriptPage).mockResolvedValue(false);
+      const reset = vi.spyOn(useScriptConfigStore(), 'resetTracking');
+
+      expect(await vm(w).saveScript()).toBe(true);
+
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Page 1 was saved, but could not be reloaded. Reload the page before editing further.'
+      );
+      expect(reset).toHaveBeenCalledWith(1);
+    });
+
+    it.each([
+      ['rejected', false, 0],
+      ['accepted', true, 1],
+    ])('reports a cut mode autosave correctly when %s', async (_, saved, successes) => {
+      const scriptStore = useScriptStore();
+      scriptStore.cuts = [7];
+      const save = vi.spyOn(scriptStore, 'saveCuts').mockResolvedValue(saved);
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      vm(w).linePartCuts.push(42);
+      await flushPromises();
+      vi.mocked(toast.success).mockClear();
+
+      await vm(w).autosave();
+
+      expect(save).toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledTimes(successes);
+    });
+
     it('stays silent while a line is open for editing', async () => {
       // Regression: autosave always showed "Performing autosave..." then
       // "Autosave successful" around saveScript(), even once saveScript()

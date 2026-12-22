@@ -5,9 +5,9 @@ import type { BvTriggerableEvent } from 'bootstrap-vue-next';
 
 /** A write that stays pending until `finish` is called. */
 function pendingWrite() {
-  let finish: () => void = () => {};
-  const write = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
-  return { write, finish: () => finish() };
+  let finish: (saved: boolean) => void = () => {};
+  const write = vi.fn(() => new Promise<boolean>((resolve) => (finish = resolve)));
+  return { write, finish: (saved = true) => finish(saved) };
 }
 
 vi.mock('@/js/toast', () => ({ toast: { error: vi.fn() } }));
@@ -60,6 +60,17 @@ describe('useModalSave', () => {
     expect(saving.value).toBe(false);
   });
 
+  it('does not run onSaved for a rejected write, which has already been reported', async () => {
+    const { saving, save } = useModalSave('thing');
+    const onSaved = vi.fn();
+
+    await save(() => Promise.resolve(false), onSaved);
+
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(saving.value).toBe(false);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('allows another save after a failed one', async () => {
     const { saving, locked, save } = useModalSave('thing');
     const onSaved = vi.fn();
@@ -73,7 +84,7 @@ describe('useModalSave', () => {
       "Couldn't confirm the save. Check whether your changes were applied before trying again."
     );
 
-    await save(() => Promise.resolve(), onSaved);
+    await save(() => Promise.resolve(true), onSaved);
     expect(onSaved).toHaveBeenCalledOnce();
   });
 
@@ -82,7 +93,7 @@ describe('useModalSave', () => {
     const onSaved = vi.fn();
 
     dismiss();
-    await save(() => Promise.resolve(), onSaved);
+    await save(() => Promise.resolve(true), onSaved);
 
     expect(onSaved).toHaveBeenCalledOnce();
   });

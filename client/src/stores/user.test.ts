@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useUserStore } from './user';
+import { useWebSocketStore } from './websocket';
 
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock('@/js/toast', () => ({ toast }));
 
 const existing = { id: 3, settings: { id: 1, colour: '#00ff00' } };
@@ -125,5 +126,144 @@ describe('user store: failed override saves', () => {
 
     await remove(useUserStore());
     expect(toast.error).toHaveBeenCalledWith('Override not found');
+  });
+});
+
+describe('user store: refreshToken', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  function loggedIn() {
+    const store = useUserStore();
+    store.authToken = 'old-token';
+    return store;
+  }
+
+  it('reports unauthorised without a token, and sends nothing', async () => {
+    const store = useUserStore();
+    store.authToken = null;
+
+    await expect(store.refreshToken()).resolves.toEqual({ status: 'unauthorised' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stores the new token and passes it to the websocket when refreshed', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, { access_token: 'new-token' }));
+    const refreshWsToken = vi
+      .spyOn(useWebSocketStore(), 'refreshWsToken')
+      .mockImplementation(() => {});
+    const store = loggedIn();
+
+    await expect(store.refreshToken()).resolves.toEqual({ status: 'refreshed' });
+    expect(store.authToken).toBe('new-token');
+    expect(localStorage.getItem('digiscript_auth_token')).toBe('new-token');
+    expect(refreshWsToken).toHaveBeenCalled();
+  });
+
+  it('reports unauthorised for a 401', async () => {
+    fetchMock.mockResolvedValueOnce(response(401, {}));
+
+    await expect(loggedIn().refreshToken()).resolves.toEqual({ status: 'unauthorised' });
+  });
+
+  it.each([403, 500, 503])('reports a %i as a failure, with the response', async (status) => {
+    const failed = response(status, {});
+    fetchMock.mockResolvedValueOnce(failed);
+
+    await expect(loggedIn().refreshToken()).resolves.toEqual({
+      status: 'failed',
+      response: failed,
+    });
+  });
+
+  it('reports a network error as a failure, with the error', async () => {
+    const error = new TypeError('Failed to fetch');
+    fetchMock.mockRejectedValueOnce(error);
+
+    await expect(loggedIn().refreshToken()).resolves.toEqual({ status: 'failed', error });
+  });
+});
+
+describe('user store: the list cannot be reloaded after a save', () => {
+  const fetchMock = vi.fn();
+  const warning = 'Your change was saved, but the list could not be refreshed';
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  type Store = ReturnType<typeof useUserStore>;
+  const saves: [string, (store: Store) => Promise<unknown>, string][] = [
+    [
+      'addStageDirectionStyleOverride',
+      (s) => s.addStageDirectionStyleOverride({} as never),
+      'Added new stage direction style override!',
+    ],
+    [
+      'updateStageDirectionStyleOverride',
+      (s) => s.updateStageDirectionStyleOverride({} as never),
+      'Updated stage direction style override!',
+    ],
+    [
+      'deleteStageDirectionStyleOverride',
+      (s) => s.deleteStageDirectionStyleOverride(1),
+      'Deleted stage direction style override!',
+    ],
+    ['addCueColourOverride', (s) => s.addCueColourOverride({}), 'Added new cue colour override!'],
+    [
+      'updateCueColourOverride',
+      (s) => s.updateCueColourOverride({}),
+      'Updated cue colour override!',
+    ],
+    [
+      'deleteCueColourOverride',
+      (s) => s.deleteCueColourOverride(1),
+      'Deleted cue colour override!',
+    ],
+  ];
+  const reloadFailures: [string, () => unknown][] = [
+    ['rejects', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['answers with an error', () => response(500, {})],
+  ];
+
+  describe.each(reloadFailures)('when the reload %s', (_, failure) => {
+    it.each(saves)(
+      '%s still succeeds, and warns that the list is stale',
+      async (_n, save, success) => {
+        fetchMock
+          .mockResolvedValueOnce(response(200, {}))
+          .mockImplementationOnce(async () => failure());
+
+        await save(useUserStore());
+
+        expect(toast.success).toHaveBeenCalledWith(success);
+        expect(toast.warning).toHaveBeenCalledWith(warning);
+      }
+    );
+  });
+
+  it('does not claim a 409 saved anything when the reload fails', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response(409, { message: 'Already exists' }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    await expect(useUserStore().addCueColourOverride({})).resolves.toBe(true);
+    expect(toast.error).toHaveBeenCalledWith('Already exists');
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 });

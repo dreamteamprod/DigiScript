@@ -11,6 +11,7 @@ import {
   confirmModal,
   waitForModalClosed,
   confirmDialog,
+  expectRejectedToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -115,6 +116,19 @@ test('switches to Crew tab', async () => {
   await page.click('.nav-link:has-text("Crew"), button[role="tab"]:has-text("Crew")');
   await expect(page.locator('button:has-text("New Crew Member")')).toBeVisible();
   await docShot(page, 'config_show/stage_crew_empty');
+});
+
+test('a rejected crew member keeps the modal open with its values', async () => {
+  await page.click('button:has-text("New Crew Member")');
+  await waitForModal(page, 'Add Crew Member');
+  await page.fill('#new-first-name', 'Rejected');
+  await page.fill('#new-last-name', 'Person');
+
+  await expectRejectedToast(page, '/api/v1/show/stage/crew', 'POST', () => confirmModal(page));
+
+  await expect(page.locator('#new-first-name')).toHaveValue('Rejected');
+  await page.locator('.modal.show .modal-header .btn-close').click();
+  await waitForModalClosed(page);
 });
 
 test('creates a crew member', async () => {

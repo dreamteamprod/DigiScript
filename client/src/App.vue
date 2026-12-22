@@ -280,24 +280,30 @@ async function retryStartup(): Promise<void> {
 
 async function stopShowSession(): Promise<void> {
   stoppingSession.value = true;
-  const confirmed = await confirm('Are you sure you want to stop the show?', {
-    title: 'Stop Show',
-    okVariant: 'danger',
-    okTitle: 'Stop Show',
-  });
-  if (confirmed) {
-    const response = await fetch(makeURL('/api/v1/show/sessions/stop'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+  try {
+    const confirmed = await confirm('Are you sure you want to stop the show?', {
+      title: 'Stop Show',
+      okVariant: 'danger',
+      okTitle: 'Stop Show',
     });
-    if (response.ok) {
-      toast.success('Stopped show session');
-    } else {
-      log.error('Unable to stop show session');
-      toast.error('Unable to stop show session');
+    if (confirmed) {
+      const response = await fetch(makeURL('/api/v1/show/sessions/stop'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (response.ok) {
+        toast.success('Stopped show session');
+      } else {
+        log.error('Unable to stop show session');
+        toast.error('Unable to stop show session');
+      }
     }
+  } catch (error) {
+    log.error('Unable to stop show session', error);
+    toast.error('Unable to stop show session');
+  } finally {
+    stoppingSession.value = false;
   }
-  stoppingSession.value = false;
 }
 
 async function startShowSession(): Promise<void> {
@@ -306,25 +312,31 @@ async function startShowSession(): Promise<void> {
     return;
   }
   startingSession.value = true;
-  const confirmed = await confirm('Are you sure you want to start a show?', {
-    title: 'Start Show',
-    okVariant: 'success',
-    okTitle: 'Start Show',
-  });
-  if (confirmed) {
-    const response = await fetch(makeURL('/api/v1/show/sessions/start'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: wsStore.internalUUID }),
+  try {
+    const confirmed = await confirm('Are you sure you want to start a show?', {
+      title: 'Start Show',
+      okVariant: 'success',
+      okTitle: 'Start Show',
     });
-    if (response.ok) {
-      toast.success('Started new show session');
-    } else {
-      log.error('Unable to start new show session');
-      toast.error('Unable to start new show session');
+    if (confirmed) {
+      const response = await fetch(makeURL('/api/v1/show/sessions/start'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: wsStore.internalUUID }),
+      });
+      if (response.ok) {
+        toast.success('Started new show session');
+      } else {
+        log.error('Unable to start new show session');
+        toast.error('Unable to start new show session');
+      }
     }
+  } catch (error) {
+    log.error('Unable to start new show session', error);
+    toast.error('Unable to start new show session');
+  } finally {
+    startingSession.value = false;
   }
-  startingSession.value = false;
 }
 
 async function reloadClients(): Promise<void> {

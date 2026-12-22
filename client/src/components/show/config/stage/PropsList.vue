@@ -91,112 +91,122 @@
     <BModal
       ref="newPropTypeModal"
       title="Add New Prop Type"
-      :ok-disabled="isSubmitting"
-      @hidden="resetNewPropType"
+      :ok-disabled="savingNewPropType"
+      @hide="resetNewPropType"
       @ok.prevent="submitNewPropType"
     >
       <BForm>
-        <BFormGroup label="Name" label-for="new-ptype-name">
-          <BFormInput
-            id="new-ptype-name"
-            v-model="newPropTypeForm.name"
-            :state="validationState(vNewPropType$.name)"
-          />
-          <BFormInvalidFeedback>{{ vNewPropType$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-ptype-desc">
-          <BFormInput id="new-ptype-desc" v-model="newPropTypeForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewPropType">
+          <BFormGroup label="Name" label-for="new-ptype-name">
+            <BFormInput
+              id="new-ptype-name"
+              v-model="newPropTypeForm.name"
+              :state="validationState(vNewPropType$.name)"
+            />
+            <BFormInvalidFeedback>{{
+              vNewPropType$.name.$errors[0]?.$message
+            }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-ptype-desc">
+            <BFormInput id="new-ptype-desc" v-model="newPropTypeForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
     <BModal
       ref="editPropTypeModal"
       title="Edit Prop Type"
-      :ok-disabled="isSubmitting"
-      @hidden="resetEditPropType"
+      :ok-disabled="savingEditPropType"
+      @hide="resetEditPropType"
       @ok.prevent="submitEditPropType"
     >
       <BForm>
-        <BFormGroup label="Name" label-for="edit-ptype-name">
-          <BFormInput
-            id="edit-ptype-name"
-            v-model="editPropTypeForm.name"
-            :state="validationState(vEditPropType$.name)"
-          />
-          <BFormInvalidFeedback>
-            {{ vEditPropType$.name.$errors[0]?.$message }}
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-ptype-desc">
-          <BFormInput id="edit-ptype-desc" v-model="editPropTypeForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditPropType">
+          <BFormGroup label="Name" label-for="edit-ptype-name">
+            <BFormInput
+              id="edit-ptype-name"
+              v-model="editPropTypeForm.name"
+              :state="validationState(vEditPropType$.name)"
+            />
+            <BFormInvalidFeedback>
+              {{ vEditPropType$.name.$errors[0]?.$message }}
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-ptype-desc">
+            <BFormInput id="edit-ptype-desc" v-model="editPropTypeForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
     <BModal
       ref="newPropModal"
       title="Add New Prop"
-      :ok-disabled="isSubmitting"
-      @hidden="resetNewProp"
+      :ok-disabled="savingNewProp"
+      @hide="resetNewProp"
       @ok.prevent="submitNewProp"
     >
       <BForm>
-        <BFormGroup label="Prop Type" label-for="new-prop-type-sel">
-          <BFormSelect
-            id="new-prop-type-sel"
-            v-model="newPropForm.prop_type_id"
-            :options="propTypeOptions"
-            :state="validationState(vNewProp$.prop_type_id)"
-          />
-          <BFormInvalidFeedback>
-            {{ vNewProp$.prop_type_id.$errors[0]?.$message }}
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Name" label-for="new-prop-name">
-          <BFormInput
-            id="new-prop-name"
-            v-model="newPropForm.name"
-            :state="validationState(vNewProp$.name)"
-          />
-          <BFormInvalidFeedback>{{ vNewProp$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-prop-desc">
-          <BFormInput id="new-prop-desc" v-model="newPropForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewProp">
+          <BFormGroup label="Prop Type" label-for="new-prop-type-sel">
+            <BFormSelect
+              id="new-prop-type-sel"
+              v-model="newPropForm.prop_type_id"
+              :options="propTypeOptions"
+              :state="validationState(vNewProp$.prop_type_id)"
+            />
+            <BFormInvalidFeedback>
+              {{ vNewProp$.prop_type_id.$errors[0]?.$message }}
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Name" label-for="new-prop-name">
+            <BFormInput
+              id="new-prop-name"
+              v-model="newPropForm.name"
+              :state="validationState(vNewProp$.name)"
+            />
+            <BFormInvalidFeedback>{{ vNewProp$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-prop-desc">
+            <BFormInput id="new-prop-desc" v-model="newPropForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
     <BModal
       ref="editPropModal"
       title="Edit Prop"
-      :ok-disabled="isSubmitting"
-      @hidden="resetEditProp"
+      :ok-disabled="savingEditProp"
+      @hide="resetEditProp"
       @ok.prevent="submitEditProp"
     >
       <BForm>
-        <BFormGroup label="Prop Type" label-for="edit-prop-type-sel">
-          <BFormSelect
-            id="edit-prop-type-sel"
-            v-model="editPropForm.prop_type_id"
-            :options="propTypeOptions"
-            :state="validationState(vEditProp$.prop_type_id)"
-          />
-          <BFormInvalidFeedback>
-            {{ vEditProp$.prop_type_id.$errors[0]?.$message }}
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Name" label-for="edit-prop-name">
-          <BFormInput
-            id="edit-prop-name"
-            v-model="editPropForm.name"
-            :state="validationState(vEditProp$.name)"
-          />
-          <BFormInvalidFeedback>{{ vEditProp$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-prop-desc">
-          <BFormInput id="edit-prop-desc" v-model="editPropForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditProp">
+          <BFormGroup label="Prop Type" label-for="edit-prop-type-sel">
+            <BFormSelect
+              id="edit-prop-type-sel"
+              v-model="editPropForm.prop_type_id"
+              :options="propTypeOptions"
+              :state="validationState(vEditProp$.prop_type_id)"
+            />
+            <BFormInvalidFeedback>
+              {{ vEditProp$.prop_type_id.$errors[0]?.$message }}
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Name" label-for="edit-prop-name">
+            <BFormInput
+              id="edit-prop-name"
+              v-model="editPropForm.name"
+              :state="validationState(vEditProp$.name)"
+            />
+            <BFormInvalidFeedback>{{ vEditProp$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-prop-desc">
+            <BFormInput id="edit-prop-desc" v-model="editPropForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
@@ -204,7 +214,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import type { BModal } from 'bootstrap-vue-next';
+import type { BModal, BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { useStageStore } from '@/stores/stage';
@@ -225,7 +236,37 @@ const { perPage: propTypesPerPage, currentPage: currentPropTypesPage } = usePagi
   'config_prop_types'
 );
 const { perPage: propsPerPage, currentPage: currentPropsPage } = usePagination(15, 'config_props');
-const isSubmitting = ref(false);
+const {
+  saving: savingNewPropType,
+  locked: lockedNewPropType,
+  save: saveNewPropType,
+  dismiss: dismissNewPropType,
+} = useModalSave('new prop type');
+const {
+  saving: savingEditPropType,
+  locked: lockedEditPropType,
+  save: saveEditPropType,
+  dismiss: dismissEditPropType,
+} = useModalSave('prop type changes');
+const {
+  saving: savingNewProp,
+  locked: lockedNewProp,
+  save: saveNewProp,
+  dismiss: dismissNewProp,
+} = useModalSave('new prop');
+const {
+  saving: savingEditProp,
+  locked: lockedEditProp,
+  save: saveEditProp,
+  dismiss: dismissEditProp,
+} = useModalSave('prop changes');
+const isSubmitting = computed(
+  () =>
+    savingNewPropType.value ||
+    savingEditPropType.value ||
+    savingNewProp.value ||
+    savingEditProp.value
+);
 
 const newPropTypeModal = ref<InstanceType<typeof BModal>>();
 const editPropTypeModal = ref<InstanceType<typeof BModal>>();
@@ -287,100 +328,88 @@ function openEditProp(prop: Props): void {
   editPropModal.value?.show();
 }
 
-function resetNewPropType(): void {
+function resetNewPropType(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newPropTypeForm.value = { name: '', description: '' };
-  isSubmitting.value = false;
+  dismissNewPropType();
   vNewPropType$.value.$reset();
 }
 
-function resetEditPropType(): void {
+function resetEditPropType(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editPropTypeForm.value = { id: null, name: '', description: '' };
-  isSubmitting.value = false;
+  dismissEditPropType();
   vEditPropType$.value.$reset();
 }
 
-function resetNewProp(): void {
+function resetNewProp(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newPropForm.value = { name: '', description: '', prop_type_id: null };
-  isSubmitting.value = false;
+  dismissNewProp();
   vNewProp$.value.$reset();
 }
 
-function resetEditProp(): void {
+function resetEditProp(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editPropForm.value = { id: null, name: '', description: '', prop_type_id: null };
-  isSubmitting.value = false;
+  dismissEditProp();
   vEditProp$.value.$reset();
 }
 
 async function submitNewPropType(): Promise<void> {
   const valid = await vNewPropType$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.addPropType({
-      name: newPropTypeForm.value.name,
-      description: newPropTypeForm.value.description || null,
-    });
-    newPropTypeModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding prop type:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveNewPropType(
+    () =>
+      stageStore.addPropType({
+        name: newPropTypeForm.value.name,
+        description: newPropTypeForm.value.description || null,
+      }),
+    () => newPropTypeModal.value?.hide()
+  );
 }
 
 async function submitEditPropType(): Promise<void> {
   const valid = await vEditPropType$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.updatePropType({
-      id: editPropTypeForm.value.id!,
-      name: editPropTypeForm.value.name,
-      description: editPropTypeForm.value.description || null,
-    });
-    editPropTypeModal.value?.hide();
-  } catch (e) {
-    log.error('Error updating prop type:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveEditPropType(
+    () =>
+      stageStore.updatePropType({
+        id: editPropTypeForm.value.id!,
+        name: editPropTypeForm.value.name,
+        description: editPropTypeForm.value.description || null,
+      }),
+    () => editPropTypeModal.value?.hide()
+  );
 }
 
 async function submitNewProp(): Promise<void> {
   const valid = await vNewProp$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.addProp({
-      name: newPropForm.value.name,
-      description: newPropForm.value.description || null,
-      prop_type_id: newPropForm.value.prop_type_id!,
-    });
-    newPropModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding prop:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveNewProp(
+    () =>
+      stageStore.addProp({
+        name: newPropForm.value.name,
+        description: newPropForm.value.description || null,
+        prop_type_id: newPropForm.value.prop_type_id!,
+      }),
+    () => newPropModal.value?.hide()
+  );
 }
 
 async function submitEditProp(): Promise<void> {
   const valid = await vEditProp$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.updateProp({
-      id: editPropForm.value.id!,
-      name: editPropForm.value.name,
-      description: editPropForm.value.description || null,
-      prop_type_id: editPropForm.value.prop_type_id!,
-    });
-    editPropModal.value?.hide();
-  } catch (e) {
-    log.error('Error updating prop:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveEditProp(
+    () =>
+      stageStore.updateProp({
+        id: editPropForm.value.id!,
+        name: editPropForm.value.name,
+        description: editPropForm.value.description || null,
+        prop_type_id: editPropForm.value.prop_type_id!,
+      }),
+    () => editPropModal.value?.hide()
+  );
 }
 
 async function confirmDeletePropType(type: PropType): Promise<void> {

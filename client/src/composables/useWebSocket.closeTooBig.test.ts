@@ -50,7 +50,7 @@ describe('close code 1009', () => {
     const { useShowStore } = await import('@/stores/show');
     const showStore = useShowStore();
     showStore.currentSession = { id: 1 } as never;
-    const resync = vi.spyOn(showStore, 'getShowSessionData').mockResolvedValue();
+    const resync = vi.spyOn(showStore, 'getShowSessionData').mockResolvedValue(true);
 
     useWebSocket().connect();
     FakeWebSocket.instances[0].onclose?.({ code: 1009 });

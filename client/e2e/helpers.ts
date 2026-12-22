@@ -1,4 +1,11 @@
-import { errors, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import {
+  errors,
+  expect,
+  type APIRequestContext,
+  type Locator,
+  type Page,
+  type Route,
+} from '@playwright/test';
 
 import { BASE_URL } from './env.js';
 
@@ -331,4 +338,59 @@ export async function expectCardLineKeyboardNavigation(
       if (!failed) throw cleanupError;
     });
   }
+}
+
+/** Run `submit` while requests with this method to `url` are failed, and check the user is told. */
+async function expectFailureToast(
+  page: Page,
+  url: string,
+  method: string,
+  message: string,
+  submit: () => Promise<void>,
+  fail: (route: Route) => Promise<void>
+): Promise<void> {
+  const pattern = `**${url}`;
+  await waitForToastsToClear(page);
+  await page.route(pattern, (route) =>
+    route.request().method() === method ? fail(route) : route.continue()
+  );
+  try {
+    await submit();
+    await expect(page.locator('.v-toast__item', { hasText: message })).toBeVisible();
+  } finally {
+    await page.unroute(pattern);
+  }
+  await waitForToastsToClear(page);
+}
+
+/**
+ * Run `submit` while requests with this method to `url` fail as if the server could not be
+ * reached, check that the user is told, and wait for that toast to clear.
+ */
+export async function expectUnreachableToast(
+  page: Page,
+  url: string,
+  method: string,
+  message: string,
+  submit: () => Promise<void>
+): Promise<void> {
+  await expectFailureToast(page, url, method, message, submit, (route) => route.abort());
+}
+
+/**
+ * Run `submit` while the server rejects requests with this method to `url`, check that its
+ * reason is shown, and wait for that toast to clear.
+ */
+export async function expectRejectedToast(
+  page: Page,
+  url: string,
+  method: string,
+  submit: () => Promise<void>,
+  /** What the app shows, if not the server's reason. */
+  shown?: string
+): Promise<void> {
+  const message = 'Rejected by the E2E test';
+  await expectFailureToast(page, url, method, shown ?? message, submit, (route) =>
+    route.fulfill({ status: 400, json: { message } })
+  );
 }
