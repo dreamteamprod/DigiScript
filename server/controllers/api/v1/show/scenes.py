@@ -16,7 +16,12 @@ from controllers.api.constants import (
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
-from utils.show.chain import forms_loop, parse_optional_id
+from utils.show.chain import (
+    forms_loop,
+    get_in_show,
+    parse_optional_id,
+    walk_chain,
+)
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -43,6 +48,19 @@ class SceneController(BaseAPIController):
         old_act: Act = scene.act
         if old_act and old_act.first_scene_id == scene.id:
             old_act.first_scene_id = successors[0].id if len(successors) == 1 else None
+
+    @staticmethod
+    def _end_of_chain(act: Act) -> int | None:
+        """
+        Find the scene which a scene added to the end of an act should follow.
+
+        :param act: The act
+        :returns: ID of the last scene, or None if the chain has no usable end
+        """
+        chain = list(walk_chain(act.first_scene, "next_scene"))
+        if not chain or chain[-1].act_id != act.id or chain[-1].next_scene:
+            return None
+        return chain[-1].id
 
     @requires_show
     def get(self):
@@ -91,6 +109,11 @@ class SceneController(BaseAPIController):
                 if not name:
                     self.set_status(400)
                     await self.finish({"message": ERROR_NAME_MISSING})
+                    return
+
+                if not get_in_show(session, Act, act_id, show.id):
+                    self.set_status(404)
+                    await self.finish({"message": ERROR_ACT_NOT_FOUND})
                     return
 
                 if previous_scene_id:
@@ -257,14 +280,17 @@ class SceneController(BaseAPIController):
 
                     act_changed = act_id != entry.act_id
                     if act_changed:
-                        new_act: Act = session.get(Act, act_id)
-                        if not new_act or new_act.show_id != show.id:
+                        new_act: Act = get_in_show(session, Act, act_id, show.id)
+                        if not new_act:
                             self.set_status(404)
                             await self.finish({"message": ERROR_ACT_NOT_FOUND})
                             return
                         self._unlink_from_act(session, entry)
-                        if not new_act.first_scene_id and not previous_scene_id:
-                            new_act.first_scene_id = entry.id
+                        if not previous_scene_id:
+                            if not new_act.first_scene_id:
+                                new_act.first_scene_id = entry.id
+                            elif new_act.first_scene_id != entry.id:
+                                previous_scene_id = self._end_of_chain(new_act)
 
                     entry.act_id = act_id
                     entry.name = name

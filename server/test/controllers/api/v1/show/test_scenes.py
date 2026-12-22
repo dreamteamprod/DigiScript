@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock, patch
+
 import tornado.escape
 
 from models.show import Act, Scene, Show, ShowScriptType
@@ -151,6 +153,45 @@ class TestSceneChains(DigiScriptTestCase):
         self.assertEqual(200, self._edit("D", self.act_1, "C").code)
         self.assertEqual([], self._chain(self.act_2))
         self.assertEqual(["A", "B", "C", "D"], self._chain(self.act_1))
+
+    def test_move_without_previous_goes_to_end_of_act(self):
+        for previous in ((None, "B"), (None, "C")):
+            self.assertEqual(200, self._edit(previous[1], self.act_2).code)
+        self.assertEqual(["D", "B", "C"], self._chain(self.act_2))
+        self.assertEqual(["A"], self._chain(self.act_1))
+
+    def test_act_list_sent_only_when_the_act_changes(self):
+        for act_id, previous, expected in (
+            (self.act_1, "A", ["GET_SCENE_LIST"]),
+            (self.act_2, "D", ["GET_SCENE_LIST", "GET_ACT_LIST"]),
+        ):
+            with patch.object(
+                self._app, "ws_send_to_all", new_callable=AsyncMock
+            ) as send:
+                self.assertEqual(200, self._edit("B", act_id, previous).code)
+            sent = [call.args[1] for call in send.await_args_list]
+            # Ignore the notice that setUp changed the current show
+            self.assertEqual(expected, [a for a in sent if a != "SHOW_CHANGED"])
+
+    def test_act_of_another_show_rejected(self):
+        with self._app.get_db().sessionmaker() as session:
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add(other)
+            session.flush()
+            act = Act(show_id=other.id, name="Other", interval_after=False)
+            session.add(act)
+            session.commit()
+            other_act_id = act.id
+
+        self.assertEqual(404, self._edit("B", other_act_id).code)
+        response = self._request(
+            "POST", "/api/v1/show/scene", {"act_id": other_act_id, "name": "E"}
+        )
+        self.assertEqual(404, response.code)
+        self.assertEqual(["A", "B", "C"], self._chain(self.act_1))
+
+    def test_oversized_id_rejected(self):
+        self.assertEqual(400, self._edit("B", 2**64).code)
 
     def test_move_into_empty_act_sets_first_scene(self):
         self.assertEqual(200, self._edit("D", self.act_1, "C").code)

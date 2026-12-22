@@ -4,6 +4,12 @@ Helpers for the linked lists which order acts and scenes.
 
 from typing import Any, Iterator
 
+from sqlalchemy.orm import Session
+
+
+# SQLite integers are signed 64-bit, and binding anything larger raises
+MAX_ID = 2**63 - 1
+
 
 def parse_optional_id(value: Any) -> int | None:
     """
@@ -11,13 +17,31 @@ def parse_optional_id(value: Any) -> int | None:
 
     :param value: Raw value from the decoded JSON body
     :returns: The ID, or None if the value is empty (None, "" or 0)
-    :raises ValueError: If the value is not an integer or a string of one
+    :raises ValueError: If the value is not an integer or a string of one, or
+        is too large for the database
     """
     if value is None or value == "":
         return None
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError(f"Invalid ID: {value!r}")
-    return int(value) or None
+    number = int(value)
+    if not -MAX_ID <= number <= MAX_ID:
+        raise ValueError(f"Invalid ID: {value!r}")
+    return number or None
+
+
+def get_in_show(session: Session, model: type, entry_id: int, show_id: int) -> Any:
+    """
+    Get an act or scene, only if it belongs to the show.
+
+    :param session: Database session
+    :param model: Model class with a ``show_id`` column
+    :param entry_id: ID of the entry
+    :param show_id: ID of the show it must belong to
+    :returns: The entry, or None
+    """
+    entry = session.get(model, entry_id)
+    return entry if entry and entry.show_id == show_id else None
 
 
 def walk_chain(start: Any, link: str) -> Iterator[Any]:

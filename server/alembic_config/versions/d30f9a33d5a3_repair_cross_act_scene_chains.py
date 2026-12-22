@@ -10,11 +10,17 @@ it: a scene could follow a scene in a different act, and an act's first scene
 could belong to another act.
 
 The order before the move cannot always be recovered, because the move
-overwrote the moved scene's own previous scene. A scene is therefore only
-re-attached when there is one possible place for it: it is the only scene
-following another act's scene, and the act has no other unlinked scene.
-Otherwise it is detached, logged, and left for the user to order on the Acts &
-Scenes page.
+overwrote the moved scene's own previous scene. A "stray" (a scene following a
+scene in another act) is handled like this:
+
+- If it is already the act's first scene, only the link is removed.
+- If it is the act's only stray and the act has no other unlinked scene, it
+  replaces a first scene which belongs to another act, or goes on the end of the
+  chain from the act's own first scene, if that chain has one loop-free end.
+- Otherwise it is detached, for the user to order on the Acts & Scenes page.
+
+A first scene belonging to another act is cleared unless a stray replaces it.
+Every change is logged.
 """
 
 import logging
@@ -71,55 +77,81 @@ def _set_first(conn, act_id: int, scene_id: int | None):
     )
 
 
+def _repair_act(conn, act, scenes: dict, scene_names: dict):
+    """
+    Repair the scene chain of one act.
+
+    :param conn: Database connection
+    :param act: Row with the act's ``id``, ``first_scene_id`` and names
+    :param scenes: ``{scene_id: previous_scene_id}`` for the act's own scenes
+    :param scene_names: ``{scene_id: name}`` for every scene
+    """
+    act_id, first_id = act.id, act.first_scene_id
+    # Scenes which follow a scene in another act
+    strays = [
+        sid
+        for sid, previous in scenes.items()
+        if previous in scene_names and previous not in scenes
+    ]
+    foreign_first = first_id is not None and first_id not in scenes
+    if not strays and not foreign_first:
+        return
+
+    label = f"Show '{act.show_name}', act '{act.name}' (ID {act_id})"
+
+    def describe(sid: int) -> str:
+        return f"'{scene_names[sid]}' (ID {sid})"
+
+    # A scene with nothing before it, other than the act's first scene, means
+    # there is more than one place a stray could belong
+    loose = [
+        sid for sid, previous in scenes.items() if previous is None and sid != first_id
+    ]
+    if len(strays) == 1:
+        stray = strays[0]
+        if stray == first_id or (foreign_first and not loose):
+            _set_previous(conn, stray, None)
+            _set_first(conn, act_id, stray)
+            logger.warning("%s: %s is now the first scene.", label, describe(stray))
+            return
+        tail = _find_tail(first_id, scenes)
+        if tail is not None and not loose:
+            _set_previous(conn, stray, tail)
+            logger.warning(
+                "%s: %s now follows %s.", label, describe(stray), describe(tail)
+            )
+            return
+
+    for stray in strays:
+        _set_previous(conn, stray, None)
+    if foreign_first:
+        _set_first(conn, act_id, None)
+        logger.warning("%s: removed its first scene, which is in another act.", label)
+    if strays:
+        logger.warning(
+            "%s: could not work out the scene order. Set it on the Acts & Scenes "
+            "page for: %s.",
+            label,
+            ", ".join(describe(sid) for sid in strays),
+        )
+
+
 def upgrade() -> None:
     conn = op.get_bind()
     rows = conn.execute(
-        sa.text("SELECT id, act_id, previous_scene_id FROM scene ORDER BY id")
+        sa.text("SELECT id, act_id, previous_scene_id, name FROM scene ORDER BY id")
     ).all()
-    scene_acts = {row.id: row.act_id for row in rows}
-    acts = conn.execute(sa.text("SELECT id, first_scene_id FROM act")).all()
+    scene_names = {row.id: row.name for row in rows}
+    acts = conn.execute(
+        sa.text(
+            "SELECT act.id, act.first_scene_id, act.name, shows.name AS show_name "
+            "FROM act LEFT JOIN shows ON shows.id = act.show_id"
+        )
+    ).all()
 
-    for act_id, first_id in acts:
-        scenes = {row.id: row.previous_scene_id for row in rows if row.act_id == act_id}
-        # Scenes which follow a scene in another act
-        strays = [
-            sid
-            for sid, previous in scenes.items()
-            if previous in scene_acts and previous not in scenes
-        ]
-        foreign_first = first_id is not None and first_id not in scenes
-        if not strays and not foreign_first:
-            continue
-
-        # A scene with nothing before it, other than the act's first scene, means
-        # there is more than one place a stray could belong
-        loose = [
-            sid
-            for sid, previous in scenes.items()
-            if previous is None and sid != first_id
-        ]
-        if len(strays) == 1:
-            stray = strays[0]
-            if stray == first_id or (foreign_first and not loose):
-                _set_previous(conn, stray, None)
-                _set_first(conn, act_id, stray)
-                continue
-            tail = _find_tail(first_id, scenes)
-            if tail is not None and not loose:
-                _set_previous(conn, stray, tail)
-                continue
-
-        for stray in strays:
-            _set_previous(conn, stray, None)
-        if foreign_first:
-            _set_first(conn, act_id, None)
-        if scenes:
-            logger.warning(
-                "Could not work out the scene order of act %s (detached scenes: %s). "
-                "Set its first scene and scene order on the Acts & Scenes page.",
-                act_id,
-                strays,
-            )
+    for act in acts:
+        scenes = {row.id: row.previous_scene_id for row in rows if row.act_id == act.id}
+        _repair_act(conn, act, scenes, scene_names)
 
 
 def downgrade() -> None:

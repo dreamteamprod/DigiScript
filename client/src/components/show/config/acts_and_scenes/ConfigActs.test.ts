@@ -22,6 +22,23 @@ describe('ConfigActs previous act validator', () => {
     setActivePinia(createPinia());
   });
 
+  it('accepts a chain which does not loop', async () => {
+    const showStore = useShowStore();
+    showStore.actList = [act(11), { ...act(12), previous_act: 11 }, act(13)];
+    vi.spyOn(showStore, 'getActList').mockResolvedValue(true);
+    const wrapper = mount(ConfigActs);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as {
+      editFormState: { id: number; previous_act_id: number };
+      editV$: { editFormState: { previous_act_id: { $invalid: boolean } } };
+    };
+
+    vm.editFormState.id = 13;
+    vm.editFormState.previous_act_id = 12;
+
+    expect(vm.editV$.editFormState.previous_act_id.$invalid).toBe(false);
+  });
+
   it('rejects a chain which loops without reaching the edited act', async () => {
     const showStore = useShowStore();
     let reads = 0;

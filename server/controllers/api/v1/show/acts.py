@@ -16,7 +16,7 @@ from controllers.api.constants import (
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
-from utils.show.chain import forms_loop, parse_optional_id
+from utils.show.chain import forms_loop, get_in_show, parse_optional_id
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -74,8 +74,7 @@ class ActController(BaseAPIController):
                     await self.finish({"message": ERROR_INVALID_ID})
                     return
                 if previous_act_id:
-                    previous_act: Act = session.get(Act, previous_act_id)
-                    if not previous_act or previous_act.show_id != show.id:
+                    if not get_in_show(session, Act, previous_act_id, show.id):
                         self.set_status(400)
                         await self.finish({"message": "Previous act not found"})
                         return
@@ -152,7 +151,9 @@ class ActController(BaseAPIController):
                             )
                             return
 
-                        previous_act: Act = session.get(Act, previous_act_id)
+                        previous_act: Act = get_in_show(
+                            session, Act, previous_act_id, show.id
+                        )
                         if not previous_act:
                             self.set_status(400)
                             await self.finish({"message": "Previous act not found"})

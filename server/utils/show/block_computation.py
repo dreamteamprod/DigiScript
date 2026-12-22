@@ -237,6 +237,25 @@ def is_valid_boundary(
         return False
 
 
+def _unordered_allocations(show: Show, item: Props | Scenery) -> Set[int]:
+    """
+    Find scenes the item is allocated to which are not in any act's scene order.
+
+    Blocks cannot be computed for these, so their crew assignments can't be
+    judged and must be kept until the scene has been given a place in the order.
+
+    :param show: The show
+    :param item: The prop or scenery item
+    :returns: Set of scene IDs
+    """
+    ordered = {
+        scene.id
+        for scenes in get_ordered_scenes_by_act(show).values()
+        for scene in scenes
+    }
+    return {alloc.scene_id for alloc in item.scene_allocations} - ordered
+
+
 def find_orphaned_assignments_for_prop(
     session: Session, prop: Props, show: Show
 ) -> List[CrewAssignment]:
@@ -256,9 +275,12 @@ def find_orphaned_assignments_for_prop(
     assignments = session.scalars(
         select(CrewAssignment).where(CrewAssignment.prop_id == prop.id)
     ).all()
+    unordered = _unordered_allocations(show, prop)
 
     orphaned = []
     for assignment in assignments:
+        if assignment.scene_id in unordered:
+            continue
         if assignment.assignment_type == "set":
             if assignment.scene_id not in valid_set_scenes:
                 orphaned.append(assignment)
@@ -288,9 +310,12 @@ def find_orphaned_assignments_for_scenery(
     assignments = session.scalars(
         select(CrewAssignment).where(CrewAssignment.scenery_id == scenery.id)
     ).all()
+    unordered = _unordered_allocations(show, scenery)
 
     orphaned = []
     for assignment in assignments:
+        if assignment.scene_id in unordered:
+            continue
         if assignment.assignment_type == "set":
             if assignment.scene_id not in valid_set_scenes:
                 orphaned.append(assignment)

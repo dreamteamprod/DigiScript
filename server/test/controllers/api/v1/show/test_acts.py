@@ -110,6 +110,20 @@ class TestActChains(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         self.assertIn(b"circular", response.body)
 
+    def test_previous_act_of_another_show_rejected(self):
+        with self._app.get_db().sessionmaker() as session:
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add(other)
+            session.flush()
+            act = Act(show_id=other.id, name="Other", interval_after=False)
+            session.add(act)
+            session.commit()
+            previous = {"previous_act_id": act.id}
+
+        self.assertEqual(400, self._request("POST", previous).code)
+        response = self._request("PATCH", {"id": self.acts["A"], **previous})
+        self.assertEqual(400, response.code)
+
     def test_new_act_needs_existing_previous_act(self):
         response = self._request("POST", {"previous_act_id": 9999})
         self.assertEqual(400, response.code)

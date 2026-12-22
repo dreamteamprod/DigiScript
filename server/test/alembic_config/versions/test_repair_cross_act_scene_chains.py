@@ -35,24 +35,31 @@ class TestRepairCrossActSceneChainsMigration(TestCase):
             engine = sa.create_engine(f"sqlite:///{os.path.join(tmp, 'db.sqlite')}")
             with engine.begin() as conn:
                 conn.execute(
+                    sa.text("CREATE TABLE shows (id INTEGER PRIMARY KEY, name TEXT)")
+                )
+                conn.execute(sa.text("INSERT INTO shows VALUES (1, 'Show')"))
+                conn.execute(
                     sa.text(
-                        "CREATE TABLE act (id INTEGER PRIMARY KEY, first_scene_id INTEGER)"
+                        "CREATE TABLE act (id INTEGER PRIMARY KEY, "
+                        "first_scene_id INTEGER, name TEXT, show_id INTEGER)"
                     )
                 )
                 conn.execute(
                     sa.text(
                         "CREATE TABLE scene (id INTEGER PRIMARY KEY, act_id INTEGER, "
-                        "previous_scene_id INTEGER)"
+                        "previous_scene_id INTEGER, name TEXT)"
                     )
                 )
                 for act_id, first in first_scenes.items():
                     conn.execute(
-                        sa.text("INSERT INTO act VALUES (:a, :f)"),
+                        sa.text("INSERT INTO act VALUES (:a, :f, 'Act ' || :a, 1)"),
                         {"a": act_id, "f": first},
                     )
                 for scene_id, (act_id, previous) in scenes.items():
                     conn.execute(
-                        sa.text("INSERT INTO scene VALUES (:s, :a, :p)"),
+                        sa.text(
+                            "INSERT INTO scene VALUES (:s, :a, :p, 'Scene ' || :s)"
+                        ),
                         {"s": scene_id, "a": act_id, "p": previous},
                     )
                 with Operations.context(MigrationContext.configure(conn)):
@@ -69,6 +76,30 @@ class TestRepairCrossActSceneChainsMigration(TestCase):
         # 1 -> 2 -> 3, then 2 moved to act 2
         _, scenes = self._upgrade({1: 1, 2: 2}, {1: (1, None), 2: (2, None), 3: (1, 2)})
         self.assertEqual((1, 1), scenes[3])
+
+    def test_changes_are_logged_by_name(self):
+        with self.assertLogs("alembic.runtime.migration", "WARNING") as logs:
+            self._upgrade({1: 1, 2: 2}, {1: (1, None), 2: (2, None), 3: (1, 2)})
+        self.assertIn(
+            "Show 'Show', act 'Act 1' (ID 1): 'Scene 3' (ID 3) now follows 'Scene 1'",
+            logs.output[0],
+        )
+
+    def test_loose_scene_stops_a_guess_at_the_end_of_the_chain(self):
+        # 1 -> 2, 3 follows a scene in act 2, 4 is unlinked
+        _, scenes = self._upgrade(
+            {1: 1, 2: 5},
+            {1: (1, None), 2: (1, 1), 3: (1, 5), 4: (1, None), 5: (2, None)},
+        )
+        self.assertEqual((1, None), scenes[3])
+
+    def test_forked_or_looped_chain_has_no_tail(self):
+        forked = {1: (1, None), 2: (1, 1), 3: (1, 1), 4: (1, 5), 5: (2, None)}
+        looped = {1: (1, 2), 2: (1, 1), 4: (1, 5), 5: (2, None)}
+        for scenes in (forked, looped):
+            with self.subTest(scenes=scenes):
+                _, result = self._upgrade({1: 1, 2: 5}, scenes)
+                self.assertEqual((1, None), result[4])
 
     def test_moved_first_scene_promotes_next(self):
         # 1 -> 2 -> 3, then 1 moved to act 2

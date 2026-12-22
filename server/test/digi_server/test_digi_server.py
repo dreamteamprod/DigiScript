@@ -21,6 +21,15 @@ from utils.web.security_headers import SecureStaticFileHandler
 
 
 class TestDigiScriptServer(DigiScriptTestCase):
+    def test_migration_warnings_replayed_once(self):
+        self._app._migration_warnings.append("act 1 could not be repaired")
+
+        with self.assertLogs("DigiScript", "WARNING") as logs:
+            self._app._replay_migration_warnings()
+
+        self.assertIn("act 1 could not be repaired", logs.output[0])
+        self.assertEqual([], self._app._migration_warnings)
+
     def test_server_registers_itself_for_app_metrics(self):
         """Constructing a DigiScriptServer registers it (once) with app_metrics."""
         registered = [app for app in app_metrics._applications if app is self._app]
