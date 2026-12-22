@@ -631,6 +631,42 @@ test('deletes the imported stage direction style', async () => {
   await expect(stylesTab().locator('td:has-text("Whisper")')).toHaveCount(0, { timeout: 5_000 });
 });
 
+test('a toast shows markup in a style description as text, not as HTML', async () => {
+  // The description comes from another show, so it must not be able to inject elements
+  const description = '<b id=injected>Shout</b>';
+  const importUrl = '**/api/v1/show/script/stage_direction_styles/import';
+  const [group] = OTHER_SHOW_STYLES.style_groups;
+  await page.route(importUrl, (route) =>
+    route.fulfill({
+      json: { style_groups: [{ ...group, styles: [{ ...group.styles[0], description }] }] },
+    })
+  );
+  try {
+    await waitForToastsToClear(page);
+    await page.click('button:has-text("Import Style")');
+    await waitForModal(page, 'Import Stage Direction Style');
+    await page
+      .locator('.modal.show tr', { has: page.locator(`td:has-text("${description}")`) })
+      .getByRole('button', { name: 'Import' })
+      .click();
+    const toastItem = page.locator('.v-toast__item', { hasText: `Imported "${description}"` });
+    await expect(toastItem).toBeVisible();
+    await expect(toastItem.locator('#injected')).toHaveCount(0);
+    await confirmModal(page);
+    await waitForModalClosed(page);
+  } finally {
+    await page.unroute(importUrl);
+  }
+
+  // Delete the imported style, leaving the list as it was found
+  const row = stylesTab().locator('tr', { has: page.locator(`td:has-text("${description}")`) });
+  await row.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(stylesTab().locator(`td:has-text("${description}")`)).toHaveCount(0, {
+    timeout: 5_000,
+  });
+});
+
 // ── Script Cues — add/edit/delete in place ────────────────────────────────
 // Cues are placed with a card that opens under the line, not a modal.
 
