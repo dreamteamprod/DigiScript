@@ -463,7 +463,7 @@ test('keeps a cut toggled while a save is in flight', async () => {
   const line = page.locator('a.viewable-line-cut').filter({ hasText: 'To be or not to be' });
   const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
   const save = page.getByRole('button', { name: 'Save', exact: true });
-  const savedToast = page.locator('.v-toast__text').filter({ hasText: /saved/i });
+  const savedToast = page.locator('.v-toast__text').filter({ hasText: 'Saved script cuts!' });
   await waitForToastsToClear(page);
 
   // Hold the save open so the line can be toggled before it returns

@@ -440,6 +440,24 @@ describe('ScriptEditor', () => {
       expect(vm(w).linePartCuts).toEqual([42, 43]);
     });
 
+    it.each(['saveScript', 'autosave'] as const)(
+      'does not allow cuts to be re-entered while %s is in flight',
+      async (save) => {
+        vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+        const { w, finish } = await startSlowCutSave(save);
+        // The state stopEditing() leaves behind
+        useScriptConfigStore().setCutMode(false);
+        useScriptConfigStore().setEditStatus({ canRequestEdit: true, currentEditor: null });
+        await flushPromises();
+        const cutsButton = () => w.findAll('button').find((b) => b.text() === 'Cuts');
+
+        expect(cutsButton()?.attributes('disabled')).toBeDefined();
+
+        await finish();
+        expect(cutsButton()?.attributes('disabled')).toBeUndefined();
+      }
+    );
+
     it('shows the saved cuts if cut mode ends while the save is in flight', async () => {
       const { w, finish } = await startSlowCutSave();
       // What stopEditing() does, from a confirm opened before an autosave started

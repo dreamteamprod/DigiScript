@@ -28,7 +28,9 @@
               </BButton>
               <BButton
                 variant="warning"
-                :disabled="!scriptConfigStore.editStatus.canRequestEdit"
+                :disabled="
+                  !scriptConfigStore.editStatus.canRequestEdit || savingInProgress || isAutoSaving
+                "
                 @click="requestCutEdit"
               >
                 Cuts
