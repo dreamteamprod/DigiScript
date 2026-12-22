@@ -1,3 +1,4 @@
+import log from 'loglevel';
 import { createRouter, createWebHistory } from 'vue-router';
 import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
@@ -259,15 +260,27 @@ async function checkLiveGuard(toast: ToastFn): Promise<string | undefined> {
   return undefined;
 }
 
+/** Set when the user could not be loaded, so that the next navigation tries again. */
+let userLoadFailed = false;
+
 router.beforeEach(async (to, from) => {
   const systemStore = useSystemStore();
   const userStore = useUserStore();
 
-  if (systemStore.rbacRoles.length === 0) {
-    await systemStore.getRbacRoles();
-    await systemStore.getSettings();
-    await userStore.getCurrentUser();
-    if (userStore.currentUser) await userStore.getCurrentRbac();
+  if (systemStore.rbacRoles.length === 0 || userLoadFailed) {
+    try {
+      await systemStore.getRbacRoles();
+      await systemStore.getSettings();
+      await userStore.getCurrentUser();
+      if (userStore.currentUser) await userStore.getCurrentRbac();
+      userLoadFailed = false;
+    } catch (error) {
+      log.error('Unable to load the current user:', error);
+      userLoadFailed = true;
+      // Without the user the guards would turn a signed in user away, so let the page load
+      // and leave the server to enforce permissions. The live view needs its own checks.
+      return to.path === '/live' ? '/' : undefined;
+    }
   }
 
   const permResult = checkPermissionGuards(to, from, systemStore, userStore, toast);

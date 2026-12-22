@@ -198,6 +198,7 @@ import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -527,6 +528,7 @@ async function deleteScene(scene: Scene): Promise<void> {
       await showStore.deleteScene(scene.id);
     } catch (error) {
       log.error('Error deleting scene:', error);
+      toast.error('Unable to delete scene');
     } finally {
       deletingScene.value = false;
     }

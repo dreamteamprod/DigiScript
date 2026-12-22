@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia';
+import { toRaw } from 'vue';
 import log from 'loglevel';
 import { isEmpty } from 'lodash';
 import { makeURL } from '@/js/utils';
@@ -18,6 +19,8 @@ import type {
 } from '@/types/api/user';
 
 const TOKEN_KEY = 'digiscript_auth_token';
+const REFRESH_INTERVAL_MS = 1000 * 60 * 30;
+const REFRESH_RETRY_MS = 1000 * 60;
 
 /**
  * Only `unauthorised` means the session is over. A `failed` refresh says nothing about the
@@ -33,13 +36,18 @@ function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
+/** The refresh in flight, so that callers holding the same token share one request. */
+let pendingRefresh: { token: string; promise: Promise<RefreshResult> } | null = null;
+
 export const useUserStore = defineStore('user', {
   state: () => ({
     authToken: getToken(),
     currentUser: null as User | null,
     currentRbac: null as Record<string, [number, number][]> | null,
     users: [] as User[],
-    tokenRefreshInterval: null as ReturnType<typeof setInterval> | null,
+    tokenRefreshTimer: null as number | null,
+    /** Changes at each login and logout, unlike the token, which each refresh replaces. */
+    sessionNumber: 0,
     userSettings: {} as Partial<UserSettings>,
     stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
@@ -68,6 +76,7 @@ export const useUserStore = defineStore('user', {
     _clearToken(): void {
       localStorage.removeItem(TOKEN_KEY);
       this.authToken = null;
+      this.sessionNumber += 1;
     },
     async login(username: string, password: string): Promise<boolean> {
       const wsStore = useWebSocketStore();
@@ -84,6 +93,7 @@ export const useUserStore = defineStore('user', {
 
       if (response.ok) {
         const data = await response.json();
+        this.sessionNumber += 1;
         if (data.access_token) this._setToken(data.access_token);
 
         try {
@@ -114,10 +124,7 @@ export const useUserStore = defineStore('user', {
     },
 
     async logout(): Promise<void> {
-      if (this.tokenRefreshInterval) {
-        clearInterval(this.tokenRefreshInterval);
-        this.tokenRefreshInterval = null;
-      }
+      this._stopTokenRefresh();
 
       const token = this.authToken;
       this._clearToken();
@@ -166,15 +173,42 @@ export const useUserStore = defineStore('user', {
     },
 
     async refreshToken(): Promise<RefreshResult> {
-      if (!this.authToken) return { status: 'unauthorised' };
+      const token = this.authToken;
+      if (!token) return { status: 'unauthorised' };
+      if (pendingRefresh?.token === token) return pendingRefresh.promise;
+
+      const promise = this._requestRefresh(token);
+      pendingRefresh = { token, promise };
+      try {
+        return await promise;
+      } finally {
+        if (pendingRefresh?.promise === promise) pendingRefresh = null;
+      }
+    },
+
+    async _requestRefresh(token: string): Promise<RefreshResult> {
+      const session = this.sessionNumber;
+      // The answer can arrive after the token it was asked about has gone. It must then
+      // neither replace the current token nor end the current session.
+      const superseded = (): RefreshResult | null => {
+        // Logged out or in again: whoever asked must not carry on under the new session
+        if (this.sessionNumber !== session) return { status: 'unauthorised' };
+        // The server pushed a newer token for this session
+        if (this.authToken !== token) return { status: 'refreshed' };
+        return null;
+      };
+
       try {
         const response = await fetch(makeURL('/api/v1/auth/refresh-token'), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({}),
         });
+        const data = response.ok ? await response.json() : null;
+        const outdated = superseded();
+        if (outdated) return outdated;
+
         if (response.ok) {
-          const data = await response.json();
           this._setToken(data.access_token);
           useWebSocketStore().refreshWsToken();
           log.debug('Token refreshed successfully');
@@ -185,7 +219,7 @@ export const useUserStore = defineStore('user', {
         return { status: 'failed', response };
       } catch (error) {
         log.error('Error during token refresh:', error);
-        return { status: 'failed', error };
+        return superseded() ?? { status: 'failed', error };
       }
     },
 
@@ -312,20 +346,31 @@ export const useUserStore = defineStore('user', {
       });
     },
 
-    async setupTokenRefresh(): Promise<void> {
-      if (this.tokenRefreshInterval) clearInterval(this.tokenRefreshInterval);
-      const refreshInterval = setInterval(
-        async () => {
-          if (this.authToken) {
-            await this.refreshToken();
-          } else {
-            clearInterval(refreshInterval);
-            this.tokenRefreshInterval = null;
-          }
-        },
-        1000 * 60 * 30
-      );
-      this.tokenRefreshInterval = refreshInterval;
+    /**
+     * Keep the token fresh. Pass the result of a refresh which has just been attempted, so
+     * that a failed one is retried soon rather than a whole interval later.
+     */
+    async setupTokenRefresh(lastResult?: RefreshResult): Promise<void> {
+      this._stopTokenRefresh();
+      if (this.authToken) this._scheduleTokenRefresh(lastResult);
+    },
+
+    _scheduleTokenRefresh(lastResult?: RefreshResult): void {
+      const delay = lastResult?.status === 'failed' ? REFRESH_RETRY_MS : REFRESH_INTERVAL_MS;
+      const timer = window.setTimeout(async () => {
+        const result = await this.refreshToken();
+        // A logout or a new timer while the refresh was in flight replaces this one
+        // toRaw, as the handle is not a plain number everywhere and state would proxy it
+        if (toRaw(this.tokenRefreshTimer) !== timer) return;
+        if (result.status === 'unauthorised') this.tokenRefreshTimer = null;
+        else this._scheduleTokenRefresh(result);
+      }, delay);
+      this.tokenRefreshTimer = timer;
+    },
+
+    _stopTokenRefresh(): void {
+      if (this.tokenRefreshTimer !== null) window.clearTimeout(this.tokenRefreshTimer);
+      this.tokenRefreshTimer = null;
     },
 
     async generateApiToken(): Promise<Record<string, unknown> | null> {

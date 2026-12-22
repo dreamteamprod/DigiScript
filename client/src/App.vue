@@ -216,8 +216,7 @@ let loadTimer: ReturnType<typeof setTimeout> | null = null;
 onMounted(async () => {
   try {
     if (userStore.authToken) {
-      await userStore.refreshToken();
-      await userStore.setupTokenRefresh();
+      await userStore.setupTokenRefresh(await userStore.refreshToken());
     }
 
     await systemStore.getSettings();
@@ -266,8 +265,7 @@ async function retryStartup(): Promise<void> {
   startupError.value = false;
   try {
     if (userStore.authToken) {
-      await userStore.refreshToken();
-      await userStore.setupTokenRefresh();
+      await userStore.setupTokenRefresh(await userStore.refreshToken());
     }
     await systemStore.getSettings();
     connect();

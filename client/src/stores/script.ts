@@ -338,41 +338,41 @@ export const useScriptStore = defineStore('script', {
       return response.json();
     },
 
-    async getCompiledScripts(): Promise<void> {
+    async getCompiledScripts(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/compiled_scripts'));
       if (response.ok) {
         const data = await response.json();
         this.compiledScripts = data.scripts;
-      } else {
-        log.error('Unable to load compiled scripts');
+        return true;
       }
+      log.error('Unable to load compiled scripts');
+      return false;
     },
 
-    async generateCompiledScript(revisionId: number): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/compiled_scripts'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision_id: revisionId }),
-      });
-      if (response.ok) {
-        await this.getCompiledScripts();
-        toast.success('Generated compiled script!');
-      } else {
-        toast.error('Unable to generate compiled script');
-      }
+    async generateCompiledScript(revisionId: number): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/compiled_scripts'),
+          method: 'POST',
+          body: { revision_id: revisionId },
+          success: 'Generated compiled script!',
+          failure: 'Unable to generate compiled script',
+        },
+        () => this.getCompiledScripts()
+      );
     },
 
-    async deleteCompiledScript(revisionId: number): Promise<void> {
+    async deleteCompiledScript(revisionId: number): Promise<boolean> {
       const params = new URLSearchParams({ revision_id: String(revisionId) });
-      const response = await fetch(`${makeURL('/api/v1/show/script/compiled_scripts')}?${params}`, {
-        method: 'DELETE',
-      });
-      if (response.ok) {
-        await this.getCompiledScripts();
-        toast.success('Deleted compiled script!');
-      } else {
-        toast.error('Unable to delete compiled script');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/script/compiled_scripts')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted compiled script!',
+          failure: 'Unable to delete compiled script',
+        },
+        () => this.getCompiledScripts()
+      );
     },
 
     async getCuts(): Promise<boolean> {

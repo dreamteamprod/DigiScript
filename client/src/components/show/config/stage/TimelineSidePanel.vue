@@ -118,6 +118,7 @@ import { useShowStore } from '@/stores/show';
 import { useConfirm } from '@/composables/useConfirm';
 import type { Crew, CrewAssignment } from '@/types/api/stage';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 interface SelectedItem {
   type: 'prop' | 'scenery';
@@ -332,6 +333,7 @@ async function removeAssignment(assignment: CrewAssignment): Promise<void> {
     await stageStore.deleteCrewAssignment(assignment.id);
   } catch (e) {
     log.error('Error removing assignment:', e);
+    toast.error('Unable to delete crew assignment');
   } finally {
     saving.value = false;
   }

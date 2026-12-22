@@ -102,6 +102,7 @@ import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
 import type { Microphone } from '@/types/api/microphones';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const showStore = useShowStore();
 const systemStore = useSystemStore();
@@ -208,6 +209,7 @@ async function confirmDelete(id: number): Promise<void> {
     await showStore.deleteMicrophone(id);
   } catch (e) {
     log.error('Error deleting microphone:', e);
+    toast.error('Unable to delete microphone');
   }
 }
 </script>

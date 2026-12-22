@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useUserStore } from './user';
 import { useWebSocketStore } from './websocket';
+import setupHttpInterceptor from '@/js/http-interceptor';
+import { makeURL } from '@/js/utils';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock('@/js/toast', () => ({ toast }));
@@ -265,5 +267,176 @@ describe('user store: the list cannot be reloaded after a save', () => {
     await expect(useUserStore().addCueColourOverride({})).resolves.toBe(true);
     expect(toast.error).toHaveBeenCalledWith('Already exists');
     expect(toast.warning).not.toHaveBeenCalled();
+  });
+});
+
+describe('user store: a refresh which overlaps other changes', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const realFetch = window.fetch;
+  const refreshed = () => new Response(JSON.stringify({ access_token: 'refreshed-token' }));
+  const refused = () => new Response('{}', { status: 401 });
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.spyOn(useWebSocketStore(), 'refreshWsToken').mockImplementation(() => {});
+    fetchMock.mockReset();
+    window.fetch = fetchMock;
+  });
+
+  afterEach(() => {
+    window.fetch = realFetch;
+    vi.clearAllMocks();
+  });
+
+  function loggedIn() {
+    const store = useUserStore();
+    store.authToken = 'old-token';
+    return store;
+  }
+
+  /** Hold the next request open, and return the function which answers it. */
+  function holdRequest(): (response: Response) => void {
+    let answer: (response: Response) => void = () => {};
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    return (response) => answer(response);
+  }
+
+  it('sends one request however many callers ask at once', async () => {
+    const answer = holdRequest();
+    const store = loggedIn();
+
+    const first = store.refreshToken();
+    const second = store.refreshToken();
+    answer(refreshed());
+
+    await expect(first).resolves.toEqual({ status: 'refreshed' });
+    await expect(second).resolves.toEqual({ status: 'refreshed' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns and logs out once when a timer refresh overlaps an intercepted one', async () => {
+    setupHttpInterceptor();
+    const store = loggedIn();
+    const logout = vi.spyOn(store, 'logout').mockImplementation(async () => store._clearToken());
+    let refreshes = 0;
+    let answer: (response: Response) => void = () => {};
+    fetchMock.mockImplementation((resource) => {
+      if (!String(resource).includes('refresh-token')) return Promise.resolve(refused());
+      refreshes += 1;
+      return new Promise((resolve) => (answer = resolve));
+    });
+
+    const fromTimer = store.refreshToken();
+    const request = window.fetch(makeURL('/api/v1/show'));
+    await vi.waitFor(() => expect(refreshes).toBe(1));
+    // Let the intercepted request reach the refresh before it is answered
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    answer(refused());
+
+    await expect(fromTimer).resolves.toEqual({ status: 'unauthorised' });
+    await expect(request).resolves.toHaveProperty('status', 401);
+    expect(refreshes).toBe(1);
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a token which arrives after logging out', async () => {
+    const answer = holdRequest();
+    const store = loggedIn();
+
+    const result = store.refreshToken();
+    store._clearToken();
+    answer(refreshed());
+
+    await expect(result).resolves.toEqual({ status: 'unauthorised' });
+    expect(store.authToken).toBeNull();
+    expect(localStorage.getItem('digiscript_auth_token')).toBeNull();
+  });
+
+  it.each([
+    ['succeeds', refreshed],
+    ['is refused', refused],
+  ])('leaves a new login alone when the old refresh %s', async (_, outcome) => {
+    setupHttpInterceptor();
+    const answer = holdRequest();
+    const store = loggedIn();
+    const logout = vi.spyOn(store, 'logout').mockResolvedValue();
+
+    const result = store.refreshToken();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    store._clearToken();
+    store._setToken('next-login-token');
+    answer(outcome());
+
+    await expect(result).resolves.toEqual({ status: 'unauthorised' });
+    expect(store.authToken).toBe('next-login-token');
+    expect(logout).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['succeeds', refreshed],
+    ['is refused', refused],
+  ])('keeps a token pushed by the server when the refresh %s', async (_, outcome) => {
+    setupHttpInterceptor();
+    const answer = holdRequest();
+    const store = loggedIn();
+    const logout = vi.spyOn(store, 'logout').mockResolvedValue();
+
+    const result = store.refreshToken();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await store.tokenRefreshFromServer('pushed-token');
+    answer(outcome());
+
+    await expect(result).resolves.toEqual({ status: 'refreshed' });
+    expect(store.authToken).toBe('pushed-token');
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  describe('on the timer', () => {
+    const minute = 60 * 1000;
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('retries a failed refresh after a minute, then returns to every 30', async () => {
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      fetchMock.mockImplementation(async () => refreshed());
+      const store = loggedIn();
+      await store.setupTokenRefresh();
+
+      await vi.advanceTimersByTimeAsync(30 * minute);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(minute);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(29 * minute);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(minute);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('retries after a minute when the refresh passed to it failed', async () => {
+      fetchMock.mockImplementation(async () => refreshed());
+
+      await loggedIn().setupTokenRefresh({ status: 'failed', error: new Error('offline') });
+      await vi.advanceTimersByTimeAsync(minute);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start again after a logout during a refresh', async () => {
+      const answer = holdRequest();
+      const store = loggedIn();
+      await store.setupTokenRefresh();
+      await vi.advanceTimersByTimeAsync(30 * minute);
+
+      store._stopTokenRefresh();
+      store._clearToken();
+      answer(refreshed());
+      await vi.advanceTimersByTimeAsync(60 * minute);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(store.tokenRefreshTimer).toBeNull();
+    });
   });
 });
