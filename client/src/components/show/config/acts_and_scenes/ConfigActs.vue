@@ -211,6 +211,7 @@ const noActLoops = helpers.withMessage(
     let current = showStore.actById(value);
     while (current?.previous_act != null) {
       if (visited.has(current.previous_act)) return false;
+      visited.add(current.previous_act);
       current = showStore.actById(current.previous_act);
     }
     return true;

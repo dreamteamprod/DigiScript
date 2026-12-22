@@ -16,6 +16,7 @@ from controllers.api.constants import (
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
+from utils.show.chain import forms_loop, get_in_show, parse_optional_id
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -66,7 +67,17 @@ class ActController(BaseAPIController):
                     await self.finish({"message": "Interval after missing"})
                     return
 
-                previous_act_id: int = data.get("previous_act_id", None)
+                try:
+                    previous_act_id = parse_optional_id(data.get("previous_act_id"))
+                except ValueError:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
+                if previous_act_id:
+                    if not get_in_show(session, Act, previous_act_id, show.id):
+                        self.set_status(400)
+                        await self.finish({"message": "Previous act not found"})
+                        return
 
                 new_act = Act(
                     show_id=show.id,
@@ -104,13 +115,19 @@ class ActController(BaseAPIController):
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
 
-                act_id = data.get("id", None)
+                try:
+                    act_id = parse_optional_id(data.get("id"))
+                    previous_act_id = parse_optional_id(data.get("previous_act_id"))
+                except ValueError:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
                 if not act_id:
                     self.set_status(400)
                     await self.finish({"message": ERROR_ID_MISSING})
                     return
 
-                entry: Act = session.get(Act, act_id)
+                entry: Act = get_in_show(session, Act, act_id, show.id)
                 if entry:
                     name = data.get("name", None)
                     if not name:
@@ -126,8 +143,6 @@ class ActController(BaseAPIController):
                         return
                     entry.interval_after = interval_after
 
-                    previous_act_id: int = data.get("previous_act_id", None)
-
                     if previous_act_id:
                         if previous_act_id == act_id:
                             self.set_status(400)
@@ -136,28 +151,23 @@ class ActController(BaseAPIController):
                             )
                             return
 
-                        previous_act: Act = session.get(Act, previous_act_id)
+                        previous_act: Act = get_in_show(
+                            session, Act, previous_act_id, show.id
+                        )
                         if not previous_act:
                             self.set_status(400)
                             await self.finish({"message": "Previous act not found"})
                             return
 
-                        act_indexes = [act_id]
-                        current_act: Act = previous_act
-                        while (
-                            current_act is not None
-                            and current_act.previous_act is not None
-                        ):
-                            if current_act.previous_act.id in act_indexes:
-                                self.set_status(400)
-                                await self.finish(
-                                    {
-                                        "message": "Previous act cannot form a circular "
-                                        "dependency between acts"
-                                    }
-                                )
-                                return
-                            current_act = current_act.previous_act
+                        if forms_loop(entry.id, previous_act, "previous_act"):
+                            self.set_status(400)
+                            await self.finish(
+                                {
+                                    "message": "Previous act cannot form a circular "
+                                    "dependency between acts"
+                                }
+                            )
+                            return
 
                     entry.previous_act_id = previous_act_id
 
@@ -199,7 +209,7 @@ class ActController(BaseAPIController):
                     await self.finish({"message": ERROR_INVALID_ID})
                     return
 
-                entry: Act = session.get(Act, act_id)
+                entry: Act = get_in_show(session, Act, act_id, show.id)
                 if entry:
                     if entry.previous_act and entry.next_act:
                         entry.next_act.previous_act = entry.previous_act
@@ -240,7 +250,13 @@ class FirstSceneController(BaseAPIController):
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
 
-                act_id: int = data.get("act_id", None)
+                try:
+                    act_id = parse_optional_id(data.get("act_id"))
+                    scene_id = parse_optional_id(data.get("scene_id"))
+                except ValueError:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
                 if not act_id:
                     self.set_status(400)
                     await self.finish({"message": ERROR_ACT_ID_MISSING})
@@ -251,12 +267,23 @@ class FirstSceneController(BaseAPIController):
                     await self.finish({"message": ERROR_SCENE_ID_MISSING})
                     return
 
-                scene_id: int = data.get("scene_id", None)
+                act: Act = get_in_show(session, Act, act_id, show.id)
+                if not act:
+                    self.set_status(404)
+                    await self.finish({"message": ERROR_ACT_NOT_FOUND})
+                    return
+
                 if scene_id:
                     scene: Scene = session.get(Scene, scene_id)
                     if not scene:
                         self.set_status(404)
                         await self.finish({"message": ERROR_SCENE_NOT_FOUND})
+                        return
+                    if scene.act_id != act.id:
+                        self.set_status(400)
+                        await self.finish(
+                            {"message": "First scene must belong to the act"}
+                        )
                         return
                     if scene.previous_scene_id:
                         self.set_status(400)
@@ -266,12 +293,6 @@ class FirstSceneController(BaseAPIController):
                             }
                         )
                         return
-
-                act: Act = session.get(Act, act_id)
-                if not act:
-                    self.set_status(404)
-                    await self.finish({"message": "Act not found"})
-                    return
 
                 act.first_scene_id = scene_id
                 session.commit()

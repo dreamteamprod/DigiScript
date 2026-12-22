@@ -16,8 +16,10 @@ from typing import List, Set
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from digi_server.logger import get_logger
 from models.show import Scene, Show
 from models.stage import CrewAssignment, Props, Scenery
+from utils.show.chain import walk_chain
 
 
 @dataclass
@@ -52,16 +54,10 @@ def get_ordered_scenes_by_act(show: Show) -> dict[int, List[Scene]]:
     result: dict[int, List[Scene]] = {}
 
     # Traverse acts in order via linked list
-    act = show.first_act
-    while act:
-        scenes = []
-        scene = act.first_scene
-        while scene:
-            scenes.append(scene)
-            scene = scene.next_scene
+    for act in walk_chain(show.first_act, "next_act"):
+        scenes = list(walk_chain(act.first_scene, "next_scene"))
         if scenes:
             result[act.id] = scenes
-        act = act.next_act
 
     return result
 
@@ -242,6 +238,37 @@ def is_valid_boundary(
         return False
 
 
+def _unordered_allocations(show: Show, item: Props | Scenery) -> Set[int]:
+    """
+    Find scenes the item is allocated to which are not in any act's scene order.
+
+    Blocks cannot be computed for these, so their crew assignments can't be
+    judged and must be kept until the scene has been given a place in the order.
+
+    :param show: The show
+    :param item: The prop or scenery item
+    :returns: Set of scene IDs
+    """
+    ordered = {
+        scene.id
+        for scenes in get_ordered_scenes_by_act(show).values()
+        for scene in scenes
+    }
+    return {alloc.scene_id for alloc in item.scene_allocations} - ordered
+
+
+def _log_kept(assignment: CrewAssignment):
+    """
+    Record an assignment which is kept but which the stage views can't show.
+
+    :param assignment: Assignment on a scene which is in no scene order
+    """
+    get_logger().warning(
+        f"Keeping crew assignment {assignment.id} on scene {assignment.scene_id}, "
+        "which is not in any act's scene order"
+    )
+
+
 def find_orphaned_assignments_for_prop(
     session: Session, prop: Props, show: Show
 ) -> List[CrewAssignment]:
@@ -261,9 +288,13 @@ def find_orphaned_assignments_for_prop(
     assignments = session.scalars(
         select(CrewAssignment).where(CrewAssignment.prop_id == prop.id)
     ).all()
+    unordered = _unordered_allocations(show, prop)
 
     orphaned = []
     for assignment in assignments:
+        if assignment.scene_id in unordered:
+            _log_kept(assignment)
+            continue
         if assignment.assignment_type == "set":
             if assignment.scene_id not in valid_set_scenes:
                 orphaned.append(assignment)
@@ -293,9 +324,13 @@ def find_orphaned_assignments_for_scenery(
     assignments = session.scalars(
         select(CrewAssignment).where(CrewAssignment.scenery_id == scenery.id)
     ).all()
+    unordered = _unordered_allocations(show, scenery)
 
     orphaned = []
     for assignment in assignments:
+        if assignment.scene_id in unordered:
+            _log_kept(assignment)
+            continue
         if assignment.assignment_type == "set":
             if assignment.scene_id not in valid_set_scenes:
                 orphaned.append(assignment)

@@ -19,6 +19,7 @@ from models.script import Script, ScriptRevision
 from models.show import Act, Character, Scene, Show
 from rbac.role import Role
 from schemas.schemas import MicrophoneAllocationSchema, MicrophoneSchema
+from utils.show.chain import walk_chain
 from utils.show.mic_assignment import (
     SceneMetadata,
     collect_character_appearances,
@@ -326,23 +327,16 @@ class MicrophoneAutoAssignmentController(BaseAPIController):
 
                 # Get all scenes in the show, and construct a list of lists, where each inner list
                 # is a list of scenes in order which are not separated by an interval
-                ordered_acts: List[Act] = []
-                iter_act: Act = show.first_act
-                if not iter_act:
+                if not show.first_act:
                     self.set_status(400)
                     await self.finish({"message": "No acts in show"})
                     return
-                while iter_act:
-                    ordered_acts.append(iter_act)
-                    iter_act = iter_act.next_act
+                ordered_acts: List[Act] = list(walk_chain(show.first_act, "next_act"))
 
                 ordered_scenes: List[List[Scene]] = []
                 current_scenes = []
                 for act in ordered_acts:
-                    iter_scene = act.first_scene
-                    while iter_scene:
-                        current_scenes.append(iter_scene)
-                        iter_scene = iter_scene.next_scene
+                    current_scenes.extend(walk_chain(act.first_scene, "next_scene"))
                     if act.interval_after:
                         ordered_scenes.append(current_scenes)
                         current_scenes = []
