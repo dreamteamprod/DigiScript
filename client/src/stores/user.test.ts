@@ -4,6 +4,7 @@ import { useUserStore } from './user';
 import { useWebSocketStore } from './websocket';
 import setupHttpInterceptor from '@/js/http-interceptor';
 import { makeURL } from '@/js/utils';
+import type { User } from '@/types/api/user';
 
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock('@/js/toast', () => ({ toast }));
@@ -438,5 +439,41 @@ describe('user store: a refresh which overlaps other changes', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(store.tokenRefreshTimer).toBeNull();
     });
+  });
+});
+
+describe('user store: changePassword', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('reports success, and lifts the forced change, when the user cannot be reloaded', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, {}));
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const store = useUserStore();
+    store.currentUser = { id: 1, requires_password_change: true } as User;
+
+    await expect(store.changePassword('a-new-password')).resolves.toBe(true);
+
+    expect(store.currentUser.requires_password_change).toBe(false);
+    expect(toast.success).toHaveBeenCalledWith('Password changed successfully!');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('says so when the server cannot be reached', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    await expect(useUserStore().changePassword('a-new-password')).resolves.toBe(false);
+
+    expect(toast.error).toHaveBeenCalledWith('Failed to change password');
   });
 });

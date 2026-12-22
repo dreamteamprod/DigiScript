@@ -150,14 +150,15 @@ export const useSystemStore = defineStore('system', {
     },
   },
   actions: {
-    async getAvailableShows() {
+    async getAvailableShows(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/shows'));
       if (response.ok) {
         const data = await response.json();
         this.availableShows = data.shows;
-      } else {
-        log.error('Unable to get available shows');
+        return true;
       }
+      log.error('Unable to get available shows');
+      return false;
     },
     async getRawSettings() {
       const response = await fetch(makeURL('/api/v1/settings/raw'));
@@ -275,6 +276,8 @@ export const useSystemStore = defineStore('system', {
         this.versionStatus = await response.json();
       } else {
         log.error('Unable to check for updates');
+        // The caller reports this, and must not go on to read an older result
+        throw new Error(`Unable to check for updates (${response.status})`);
       }
     },
   },

@@ -57,6 +57,7 @@ import { makeURL, msToTimerString, contrastColor } from '@/js/utils';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
 import { useWebSocketStore } from '@/stores/websocket';
+import { reloadAfterSave } from '@/js/reloadAfterSave';
 import { toast } from '@/js/toast';
 import SessionTagDropdown from './SessionTagDropdown.vue';
 
@@ -100,12 +101,15 @@ async function startSession(): Promise<void> {
       body: JSON.stringify({ session_id: wsStore.internalUUID }),
     });
     if (response.ok) {
+      await reloadAfterSave(() => showStore.getShowSessionData());
       toast.success('Started new show session');
-      await showStore.getShowSessionData();
     } else {
       log.error('Unable to start new show session');
       toast.error('Unable to start new show session');
     }
+  } catch (error) {
+    log.error('Unable to start new show session:', error);
+    toast.error('Unable to start new show session');
   } finally {
     startingSession.value = false;
   }

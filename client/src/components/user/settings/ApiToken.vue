@@ -114,6 +114,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
+import log from 'loglevel';
 import { useUserStore } from '@/stores/user';
 import { baseURL } from '@/js/utils';
 import { toast } from '@/js/toast';
@@ -139,6 +140,9 @@ async function checkTokenStatus(): Promise<void> {
     if (data) {
       hasToken.value = data.has_token as boolean;
     }
+  } catch (error) {
+    log.error('Unable to get API token:', error);
+    toast.error('Unable to get API token!');
   } finally {
     loading.value = false;
   }
@@ -152,6 +156,9 @@ async function generateToken(): Promise<void> {
       hasToken.value = true;
       newlyGeneratedToken.value = data.api_token as string;
     }
+  } catch (error) {
+    log.error('Unable to generate API token:', error);
+    toast.error('Unable to generate API token');
   } finally {
     loading.value = false;
   }
@@ -166,6 +173,9 @@ async function regenerateToken(): Promise<void> {
       hasToken.value = true;
       newlyGeneratedToken.value = data.api_token as string;
     }
+  } catch (error) {
+    log.error('Unable to generate API token:', error);
+    toast.error('Unable to generate API token');
   } finally {
     loading.value = false;
   }
@@ -180,6 +190,9 @@ async function revokeToken(): Promise<void> {
       hasToken.value = false;
       newlyGeneratedToken.value = null;
     }
+  } catch (error) {
+    log.error('Unable to revoke API token:', error);
+    toast.error('Unable to revoke API token');
   } finally {
     loading.value = false;
   }

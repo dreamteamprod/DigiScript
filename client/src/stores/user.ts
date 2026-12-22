@@ -294,21 +294,34 @@ export const useUserStore = defineStore('user', {
     async changePassword(newPassword: string, oldPassword?: string): Promise<boolean> {
       const body: Record<string, string> = { new_password: newPassword };
       if (oldPassword) body.old_password = oldPassword;
-      const response = await fetch(makeURL('/api/v1/auth/change-password'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (response.ok) {
-        const data = await response.json();
-        if (data.access_token) this._setToken(data.access_token);
-        await this.getCurrentUser();
-        toast.success('Password changed successfully!');
-        return true;
+      let response: Response;
+      try {
+        response = await fetch(makeURL('/api/v1/auth/change-password'), {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      } catch (error) {
+        log.error('Unable to change password:', error);
+        toast.error('Failed to change password');
+        return false;
       }
-      const error = await response.json();
-      toast.error(error.message || 'Failed to change password');
-      return false;
+      if (!response.ok) {
+        toast.error(await errorMessage(response, 'Failed to change password'));
+        return false;
+      }
+      const data = await response.json();
+      if (data.access_token) this._setToken(data.access_token);
+      // The router sends a user who still has this flag back to the password form, so clear
+      // it here in case the reload below fails
+      if (this.currentUser) this.currentUser.requires_password_change = false;
+      try {
+        await this.getCurrentUser();
+      } catch (error) {
+        log.error('Unable to reload the current user:', error);
+      }
+      toast.success('Password changed successfully!');
+      return true;
     },
 
     async getUserSettings(): Promise<void> {
