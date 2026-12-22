@@ -513,7 +513,8 @@ describe('ScriptEditor', () => {
         w.unmount();
         wrapper = null;
         await finish();
-        // Newer cuts saved elsewhere, which the closed editor's own list would overwrite
+        // Newer cuts saved elsewhere, which the closed editor's own list would overwrite.
+        // Needed: without it a leaked tick has nothing to save, and this passes with the bug
         useScriptStore().cuts = [42, 43];
 
         vi.advanceTimersByTime(5 * 60_000);
