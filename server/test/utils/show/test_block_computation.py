@@ -1,5 +1,9 @@
 """Unit tests for block computation utilities."""
 
+import signal
+
+from sqlalchemy import select
+
 from models.show import Scene, Show
 from models.stage import (
     CrewAssignment,
@@ -474,6 +478,96 @@ class TestBoundaryValidation(DigiScriptTestCase):
                 session, self.scene1_id, "set", 99999, None, show
             )
             self.assertFalse(result)
+
+
+class TestOrphansOfUnorderedScenes(DigiScriptTestCase):
+    """Assignments on scenes which are in no act's scene order."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            self.show_id = create_show(session)
+            _, (first_id, self.scene_id) = create_act_with_scenes(
+                session, self.show_id, "Act 1", 2, link_to_show=True
+            )
+            # Detach the second scene, as the chain repair migration can
+            session.get(Scene, self.scene_id).previous_scene_id = None
+            crew_id = create_crew(session, self.show_id)
+            _, self.prop_id = create_prop(session, self.show_id)
+            _, self.scenery_id = create_scenery(session, self.show_id)
+            session.add_all(
+                [
+                    PropsAllocation(props_id=self.prop_id, scene_id=self.scene_id),
+                    SceneryAllocation(
+                        scenery_id=self.scenery_id, scene_id=self.scene_id
+                    ),
+                    CrewAssignment(
+                        crew_id=crew_id,
+                        scene_id=self.scene_id,
+                        assignment_type="set",
+                        prop_id=self.prop_id,
+                    ),
+                    CrewAssignment(
+                        crew_id=crew_id,
+                        scene_id=self.scene_id,
+                        assignment_type="set",
+                        scenery_id=self.scenery_id,
+                    ),
+                ]
+            )
+            session.commit()
+
+    def _orphans(self, session):
+        show = session.get(Show, self.show_id)
+        return (
+            find_orphaned_assignments_for_prop(
+                session, session.get(Props, self.prop_id), show
+            ),
+            find_orphaned_assignments_for_scenery(
+                session, session.get(Scenery, self.scenery_id), show
+            ),
+        )
+
+    def test_kept_while_the_item_is_allocated(self):
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertLogs("DigiScript", "WARNING") as logs:
+                self.assertEqual(([], []), self._orphans(session))
+            self.assertEqual(2, len(logs.output))
+
+    def test_orphaned_once_the_allocation_is_removed(self):
+        with self._app.get_db().sessionmaker() as session:
+            for model in (PropsAllocation, SceneryAllocation):
+                for allocation in session.scalars(select(model)):
+                    session.delete(allocation)
+            session.commit()
+
+            self.assertEqual([1, 1], [len(found) for found in self._orphans(session)])
+
+
+class TestLoopedChain(DigiScriptTestCase):
+    """A scene chain which loops must not hang block computation."""
+
+    def test_each_scene_listed_once(self):
+        with self._app.get_db().sessionmaker() as session:
+            show_id = create_show(session)
+            act_id, scene_ids = create_act_with_scenes(
+                session, show_id, "Act 1", 3, link_to_show=True
+            )
+            session.get(Scene, scene_ids[0]).previous_scene_id = scene_ids[2]
+            session.commit()
+
+            def timeout(*_):
+                raise AssertionError("the chain walk did not stop")
+
+            previous = signal.signal(signal.SIGALRM, timeout)
+            signal.alarm(10)
+            try:
+                ordered = get_ordered_scenes_by_act(session.get(Show, show_id))
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+
+            self.assertEqual(scene_ids, [scene.id for scene in ordered[act_id]])
 
 
 class TestOrphanDetection(DigiScriptTestCase):

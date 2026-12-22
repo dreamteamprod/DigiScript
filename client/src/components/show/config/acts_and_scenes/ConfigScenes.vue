@@ -290,6 +290,7 @@ const noSceneLoops = helpers.withMessage(
     let current = showStore.sceneById(value);
     while (current?.previous_scene != null) {
       if (visited.has(current.previous_scene)) return false;
+      visited.add(current.previous_scene);
       current = showStore.sceneById(current.previous_scene);
     }
     return true;

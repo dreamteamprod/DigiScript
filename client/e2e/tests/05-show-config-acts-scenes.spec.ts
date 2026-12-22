@@ -192,3 +192,51 @@ test('deletes Scene 2', async () => {
     timeout: 5_000,
   });
 });
+
+test('moving a scene to another act leaves the old act in order', async () => {
+  const actsTab = page.getByRole('tab', { name: 'Acts' });
+  const scenesTab = page.getByRole('tab', { name: 'Scenes' });
+  const sceneRow = (name: string) =>
+    page.locator('#scene-table tbody tr', {
+      has: page.locator(`td:first-child:text-is("${name}")`),
+    });
+  const firstSceneRow = (act: string) => page.locator('#first-scenes-table tr', { hasText: act });
+
+  // A temporary act and scene, removed at the end so later specs see only Act 1 and Scene 1
+  await actsTab.click();
+  await page.click('button:has-text("New Act")');
+  await waitForModal(page, 'New Act');
+  await page.fill('.modal.show input[type="text"]', 'Temp Act');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await scenesTab.click();
+  await page.click('button:has-text("New Scene")');
+  await waitForModal(page, 'New Scene');
+  await page.selectOption('#new-act-input', { label: 'Temp Act' });
+  await page.fill('.modal.show input[type="text"]', 'Temp Scene');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(firstSceneRow('Temp Act')).toContainText('Temp Scene');
+  await waitForToastsToClear(page);
+
+  await sceneRow('Temp Scene').locator('button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit Scene');
+  await page.locator('.modal.show select').first().selectOption({ label: 'Act 1' });
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await expect(firstSceneRow('Temp Act')).toContainText('N/A');
+  await expect(sceneRow('Scene 1')).toContainText('Temp Scene');
+  await waitForToastsToClear(page);
+
+  await sceneRow('Temp Scene').locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(sceneRow('Temp Scene')).toHaveCount(0);
+
+  await actsTab.click();
+  const actRow = page.locator('tr', { has: page.locator('td:text-is("Temp Act")') });
+  await actRow.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(actRow).toHaveCount(0);
+});
