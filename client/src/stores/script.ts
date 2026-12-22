@@ -70,6 +70,10 @@ let cueLoadApplied = 0;
 // Outlives the editor which started the save. Not state: nothing renders from it.
 let pendingCutSave: Promise<unknown> | null = null;
 
+// Numbers the cuts requests, so that a slow one cannot overwrite the result of a later one
+let cutsRequest = 0;
+let appliedCutsRequest = 0;
+
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
@@ -379,10 +383,15 @@ export const useScriptStore = defineStore('script', {
     },
 
     async getCuts(): Promise<boolean> {
+      cutsRequest += 1;
+      const request = cutsRequest;
       const response = await fetch(makeURL('/api/v1/show/script/cuts'));
       if (response.ok) {
         const data = await response.json();
-        this.cuts = data.cuts;
+        if (request > appliedCutsRequest) {
+          appliedCutsRequest = request;
+          this.cuts = data.cuts;
+        }
         return true;
       } else {
         log.error('Unable to load script cuts');
@@ -443,6 +452,8 @@ export const useScriptStore = defineStore('script', {
       if (!refreshed) {
         // The PUT replaces the whole list, so what was sent is what the server now has. Keeping
         // the old list would let the next save remove these cuts again.
+        cutsRequest += 1;
+        appliedCutsRequest = cutsRequest;
         this.cuts = sent;
         toast.warning('Script cuts saved, but could not be refreshed');
         return true;

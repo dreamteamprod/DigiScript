@@ -29,7 +29,6 @@ export function autoSaveSettings(userSettings: unknown): {
  */
 export function useAutoSave(onTick: () => void | Promise<void>) {
   let timer: ReturnType<typeof setInterval> | null = null;
-  let unmounted = false;
 
   function stop(): void {
     if (timer !== null) {
@@ -46,16 +45,12 @@ export function useAutoSave(onTick: () => void | Promise<void>) {
    */
   function restart(enabled: boolean, intervalMinutes: number): void {
     stop();
-    // A save finishing after unmount must not start a timer nothing would ever stop
-    if (!enabled || unmounted) return;
+    if (!enabled) return;
     const ms = Math.max(intervalMinutes, 1) * 60_000;
     timer = setInterval(() => void onTick(), ms);
   }
 
-  onUnmounted(() => {
-    unmounted = true;
-    stop();
-  });
+  onUnmounted(stop);
 
   return { restart, stop };
 }

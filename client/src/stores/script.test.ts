@@ -172,6 +172,54 @@ describe('script store saveCuts', () => {
   });
 });
 
+describe('script store getCuts', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('ignores a slow response which arrives after a newer one', async () => {
+    const responses: ((response: Response) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => responses.push(resolve)))
+    );
+    const store = useScriptStore();
+    const reply = (cuts: number[]) => new Response(JSON.stringify({ cuts }), { status: 200 });
+    const older = store.getCuts();
+    const newer = store.getCuts();
+
+    responses[1]!(reply([2]));
+    await newer;
+    responses[0]!(reply([1]));
+    await older;
+
+    expect(store.cuts).toEqual([2]);
+  });
+
+  it('applies responses which arrive in the order they were requested', async () => {
+    const responses: ((response: Response) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => responses.push(resolve)))
+    );
+    const store = useScriptStore();
+    const older = store.getCuts();
+    const newer = store.getCuts();
+
+    responses[0]!(new Response(JSON.stringify({ cuts: [1] }), { status: 200 }));
+    await older;
+    expect(store.cuts).toEqual([1]);
+
+    responses[1]!(new Response(JSON.stringify({ cuts: [2] }), { status: 200 }));
+    await newer;
+    expect(store.cuts).toEqual([2]);
+  });
+});
+
 describe('script store cue loading and results', () => {
   beforeEach(() => {
     setActivePinia(createPinia());

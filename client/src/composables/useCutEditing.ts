@@ -9,13 +9,14 @@ import { useScriptConfigStore } from '@/stores/scriptConfig';
  * The working list of cuts, shared by both script editors.
  *
  * Saving replaces every cut on the server, so the list may only be edited or saved once it
- * has been loaded while this client holds the cut lock: nobody else can change the cuts
- * from then on.
+ * has been loaded while this client holds the lock (the edit lock in the classic editor).
+ * That stops other editors cutting through the UI; the server does not enforce it on PUT.
  *
  * :param lockHeld: true while in cut mode and the server has granted this client the lock.
- * :param leaveCutMode: called if the cuts cannot be loaded, to give up the lock.
+ * :param leaveCutMode: gives up the lock and leaves cut mode. Resolves to false if it
+ *     could not.
  */
-export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unknown) {
+export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promise<boolean>) {
   const scriptStore = useScriptStore();
   const scriptConfigStore = useScriptConfigStore();
 
@@ -42,11 +43,17 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unkno
 
   async function loadForEditing(): Promise<void> {
     const started = generation;
+    if (scriptStore.isCutSavePending()) {
+      toast.info('Waiting for an earlier cuts save to finish…');
+    }
     const loaded = await fetchCuts();
     if (started !== generation) return;
     if (!loaded) {
-      toast.error('Could not load cuts, so cutting has been stopped. Please try again.');
-      await leaveCutMode();
+      if (await leaveCutMode()) {
+        toast.error('Could not load cuts, so cutting has been stopped. Please try again.');
+      } else {
+        toast.error('Could not load cuts. Stop cutting and try again once reconnected.');
+      }
       return;
     }
     linePartCuts.value = [...scriptStore.cuts];
@@ -105,12 +112,27 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unkno
     return saved;
   }
 
+  /** The server took the lock away, so the pending cuts can no longer be saved. */
+  async function lockLost(unsaved: boolean): Promise<void> {
+    toast.error(
+      unsaved
+        ? 'Cutting was interrupted and your unsaved cuts were discarded.'
+        : 'Cutting was interrupted.'
+    );
+    await leaveCutMode();
+  }
+
   watch(
     lockHeld,
-    (held) => {
+    (held, wasHeld) => {
+      // Leaving cut mode clears cutMode first, so still being in it means the lock was taken
+      const lost = wasHeld && !held && scriptConfigStore.cutMode;
+      // Read before cutsReady is cleared, which makes cutsChanged false
+      const unsaved = cutsChanged.value;
       generation += 1;
       cutsReady.value = false;
       if (held) void loadForEditing();
+      if (lost) void lockLost(unsaved);
     },
     // cutMode lives in a store, so an editor can mount with the lock already held
     { immediate: true }
@@ -119,6 +141,8 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => unkno
   onScopeDispose(() => {
     disposed = true;
     generation += 1;
+    // A save timer left running on a closed editor must not write its old list
+    cutsReady.value = false;
   });
 
   return {

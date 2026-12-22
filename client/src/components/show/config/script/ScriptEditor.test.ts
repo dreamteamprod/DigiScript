@@ -13,13 +13,14 @@ import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
 vi.mock('@/composables/useWebSocket', () => ({
-  useWebSocket: () => ({ sendObj: vi.fn(), connect: vi.fn() }),
+  useWebSocket: () => ({ sendObj: vi.fn(() => true), connect: vi.fn() }),
 }));
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
+const confirmMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock('@/composables/useConfirm', () => ({
-  useConfirm: () => ({ confirm: vi.fn().mockResolvedValue(true) }),
+  useConfirm: () => ({ confirm: confirmMock }),
 }));
 
 import { toast } from '@/js/toast';
@@ -32,6 +33,7 @@ const ViewerStub = defineComponent({
     line: { type: Object, required: true },
     lineIndex: { type: Number, default: 0 },
     selected: { type: Boolean, default: false },
+    canEdit: { type: Boolean, default: false },
     previewed: { type: Boolean, default: false },
   },
   emits: ['edit-line', 'toggle-select', 'hover-checkbox', 'unhover-checkbox', 'cut-line-part'],
@@ -347,6 +349,48 @@ describe('ScriptEditor', () => {
 
       expect(vm(w).editingLines.has('page_1_line_2')).toBe(true);
       expect(vm(w).editingLines.has('page_1_line_1')).toBe(false);
+    });
+  });
+
+  describe('cut lock', () => {
+    const cutLines = (w: VueWrapper) => w.findComponent(ViewerStub).props('canEdit');
+
+    it('does not load or allow cutting until the lock is granted', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      vi.mocked(useScriptStore().getCuts).mockClear();
+
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+      expect(cutLines(w)).toBe(false);
+
+      useScriptConfigStore().editStatus = { canRequestEdit: false, currentEditor: 'me' };
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).toHaveBeenCalledTimes(1);
+      expect(cutLines(w)).toBe(true);
+    });
+
+    it('leaves cut mode, saying the cuts were discarded, when the lock is lost', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      confirmMock.mockClear();
+
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      await flushPromises();
+
+      expect(toast.error).toHaveBeenCalledWith(
+        'Cutting was interrupted and your unsaved cuts were discarded.'
+      );
+      expect(useScriptConfigStore().cutMode).toBe(false);
+      expect(confirmMock).not.toHaveBeenCalled();
+      expect(vm(w).linePartCuts).toEqual([]);
     });
   });
 

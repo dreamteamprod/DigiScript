@@ -408,14 +408,20 @@ function requestCutEdit(): void {
   sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} });
 }
 
-async function stopEditing(): Promise<void> {
+/** :returns: false if editing was not stopped. */
+async function stopEditing(): Promise<boolean> {
   if (scriptChanges.value) {
     const ok = await confirm(
       'Are you sure you want to stop editing the script? This will cause all unsaved changes to be lost.'
     );
-    if (!ok) return;
+    if (!ok) return false;
   }
   const wasCutMode = scriptConfigStore.cutMode;
+  // Stay in cut mode if the server cannot be told, as it still holds the lock
+  if (wasCutMode && !sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
+    toast.error('Cannot stop cutting: not connected to the server');
+    return false;
+  }
   editingLines.value.clear();
   clearSelection();
   resetCuts();
@@ -424,11 +430,12 @@ async function stopEditing(): Promise<void> {
     canRequestEdit: scriptConfigStore.editStatus.canRequestEdit,
     currentEditor: null,
   });
-  sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
   if (!wasCutMode) {
+    sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
     scriptConfigStore.emptyScript();
     await loadPage(currentPage.value);
   }
+  return true;
 }
 
 async function loadPage(page: number): Promise<void> {

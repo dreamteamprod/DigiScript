@@ -41,6 +41,7 @@ const ViewerStub = defineComponent({
     lineIndex: { type: Number, default: 0 },
     remoteEditors: { type: Array, default: () => [] },
     selected: { type: Boolean, default: false },
+    canEdit: { type: Boolean, default: false },
     previewed: { type: Boolean, default: false },
   },
   emits: ['edit-line', 'toggle-select', 'hover-checkbox', 'unhover-checkbox'],
@@ -2166,6 +2167,45 @@ describe('CollabScriptEditor', () => {
       expect(button(w, 'Cuts')?.attributes('title')).toBeUndefined();
     });
 
+    it('does not load or allow cutting until the lock is granted', async () => {
+      useScriptStore().script = { '1': [restLine(1)] };
+      sendObj.mockImplementation(() => true);
+      const w = await mountEditor();
+      vi.mocked(useScriptStore().getCuts).mockClear();
+      const canEdit = () => w.findComponent(ViewerStub).props('canEdit');
+
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+      expect(canEdit()).toBe(false);
+
+      grantCutLock({ OP: 'REQUEST_SCRIPT_CUTS' });
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).toHaveBeenCalledTimes(1);
+      expect(canEdit()).toBe(true);
+    });
+
+    it('leaves cut mode, saying the cuts were discarded, when the lock is lost', async () => {
+      const w = await mountEditor();
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      confirmMock.mockClear();
+      const { toast } = await import('@/js/toast');
+
+      useScriptConfigStore().cutters = [];
+      await flushPromises();
+
+      expect(toast.error).toHaveBeenCalledWith(
+        'Cutting was interrupted and your unsaved cuts were discarded.'
+      );
+      expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+      expect(useScriptConfigStore().cutMode).toBe(false);
+      expect(confirmMock).not.toHaveBeenCalled();
+    });
+
     it('releases the lock, without a confirm, when the cuts cannot be loaded', async () => {
       const w = await mountEditor();
       vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
@@ -2211,29 +2251,24 @@ describe('CollabScriptEditor', () => {
       expect(toast.error).toHaveBeenCalledWith('Cannot cut script: not connected to the server');
     });
 
-    it('rolls cutMode back, and discards any clicked-during-the-wait cuts, when the server rejects REQUEST_SCRIPT_CUTS', async () => {
+    it('rolls cutMode back, ignoring clicks made while waiting, when the server rejects REQUEST_SCRIPT_CUTS', async () => {
       // The other half of the optimistic set-then-roll-back contract: a *successful*
       // send that the server later rejects (another editor/cutter won a race) arrives
       // as requestEditFailure(), not a false return from sendObj.
+      sendObj.mockImplementation(() => true);
       const w = await mountEditor();
       await button(w, 'Cuts')!.trigger('click');
       await flushPromises();
       vm(w).cutLinePart(42);
       await flushPromises();
-      expect(button(w, 'Save Cuts')?.attributes('disabled')).toBeUndefined();
+      expect(vm(w).linePartCuts).toEqual([]);
+      expect(button(w, 'Save Cuts')?.attributes('disabled')).toBeDefined();
 
-      // The real status refresh in requestEditFailure() drops the lock
-      useScriptConfigStore().cutters = [];
       await useScriptConfigStore().requestEditFailure({ reason: 'Another user is cutting' });
       await flushPromises();
 
       expect(useScriptConfigStore().cutMode).toBe(false);
       expect(button(w, 'Cuts')).toBeDefined();
-      // The click made during the rejected request must not leak into the next
-      // cut session.
-      await button(w, 'Cuts')!.trigger('click');
-      await flushPromises();
-      expect(button(w, 'Save Cuts')?.attributes('disabled')).toBeDefined();
     });
 
     it('Save Cuts is disabled until a line part is actually toggled', async () => {

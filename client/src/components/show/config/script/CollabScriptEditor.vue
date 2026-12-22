@@ -446,7 +446,9 @@ let jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 // shared with the classic editor and ScriptLineViewer (which reads it directly to
 // decide whether to render its cut-clickable UI) — not derived from the server's
 // `cutters` list, matching the classic editor's own optimistic set-then-roll-back
-// pattern (requestEditFailure already resets it to false on a rejected request).
+// pattern (requestEditFailure already resets it to false on a rejected request). Though
+// cutMode is set optimistically, lines are only clickable once `cutters` lists this
+// client and the cuts have loaded (see useCutEditing).
 const { linePartCuts, cutsReady, cutsChanged, cutLinePart, resetCuts, saveCuts, loadForDisplay } =
   useCutEditing(
     () =>
@@ -1105,20 +1107,21 @@ function requestCuts(): void {
 // Confirms first when there are unsaved cuts, matching the classic editor's
 // stopEditing() (ScriptEditor.vue) for the equivalent case — stopping without saving
 // would otherwise silently discard them.
-async function stopCutting(): Promise<void> {
+async function stopCutting(): Promise<boolean> {
   if (cutsChanged.value) {
     const ok = await confirm(
       'Are you sure you want to stop cutting? This will discard your unsaved cuts.'
     );
-    if (!ok) return;
+    if (!ok) return false;
   }
   // Only leave cut mode once the server has been told: if the send fails the server
   // still holds the cut slot, so flipping the UI first would strand us out of sync.
   if (!sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
     toast.error('Cannot stop cutting: not connected to the server');
-    return;
+    return false;
   }
   scriptConfigStore.setCutMode(false);
+  return true;
 }
 
 async function saveCutsOnly(): Promise<void> {
@@ -1315,11 +1318,9 @@ function onDeleteSelection(): void {
   clearSelection();
 }
 
-// Covers every way cutMode can go true -> false, not just our own stopCutting()/
-// saveCuts(): a server-side rejection of REQUEST_SCRIPT_CUTS (requestEditFailure()
-// in scriptConfig.ts) also resets cutMode, and any line part clicked during the
-// brief optimistic window before that rejection arrives must not leak into the
-// next cut session.
+// Covers every way cutMode can go true -> false, not just our own stopCutting(): a
+// server-side rejection of REQUEST_SCRIPT_CUTS (requestEditFailure() in
+// scriptConfig.ts) also resets cutMode. Unsaved toggles must not stay on screen.
 watch(
   () => scriptConfigStore.cutMode,
   (now, was) => {
