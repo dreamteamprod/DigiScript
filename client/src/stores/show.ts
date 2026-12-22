@@ -2,6 +2,8 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { sendWrite } from '@/js/sendWrite';
+import { reloadAfterSave } from '@/js/reloadAfterSave';
 import { useScriptStore } from '@/stores/script';
 import type { ActiveToast } from 'vue-toast-notification';
 
@@ -212,179 +214,163 @@ export const useShowStore = defineStore('show', {
 
   actions: {
     // Cast
-    async getCastList(): Promise<void> {
+    async getCastList(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/cast'));
       if (response.ok) {
         const data = await response.json();
         this.castList = data.cast;
+        return true;
       } else {
         log.error('Unable to get cast list');
+        return false;
       }
     },
-    async addCastMember(member: CastPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/cast'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(member),
-      });
-      if (response.ok) {
-        await this.getCastList();
-        toast.success('Added new cast member!');
-      } else {
-        log.error('Unable to add new cast member');
-        toast.error('Unable to add new cast member');
-      }
+    async addCastMember(member: CastPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/cast'),
+          method: 'POST',
+          body: member,
+          success: 'Added new cast member!',
+          failure: 'Unable to add new cast member',
+        },
+        () => this.getCastList()
+      );
     },
-    async updateCastMember(member: CastPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/cast'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(member),
-      });
-      if (response.ok) {
-        await this.getCastList();
-        toast.success('Updated cast member!');
-      } else {
-        log.error('Unable to edit cast member');
-        toast.error('Unable to edit cast member');
-      }
+    async updateCastMember(member: CastPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/cast'),
+          method: 'PATCH',
+          body: member,
+          success: 'Updated cast member!',
+          failure: 'Unable to edit cast member',
+        },
+        () => this.getCastList()
+      );
     },
-    async deleteCastMember(id: number): Promise<void> {
+    async deleteCastMember(id: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(`${makeURL('/api/v1/show/cast')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getCastList();
-        toast.success('Deleted cast member!');
-      } else {
-        log.error('Unable to delete cast member');
-        toast.error('Unable to delete cast member');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/cast')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted cast member!',
+          failure: 'Unable to delete cast member',
+        },
+        () => this.getCastList()
+      );
     },
 
     // Characters
-    async getCharacterList(): Promise<void> {
+    async getCharacterList(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/character'));
       if (response.ok) {
         const data = await response.json();
         this.characterList = data.characters;
+        return true;
       } else {
         log.error('Unable to get characters list');
+        return false;
       }
     },
-    async addCharacter(character: CharacterPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/character'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(character),
-      });
-      if (response.ok) {
-        await this.getCharacterList();
-        toast.success('Added new character!');
-      } else {
-        log.error('Unable to add new character');
-        toast.error('Unable to add new character');
-      }
+    async addCharacter(character: CharacterPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/character'),
+          method: 'POST',
+          body: character,
+          success: 'Added new character!',
+          failure: 'Unable to add new character',
+        },
+        () => this.getCharacterList()
+      );
     },
-    async updateCharacter(character: CharacterPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/character'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(character),
-      });
-      if (response.ok) {
-        await this.getCharacterList();
-        toast.success('Updated character!');
-      } else {
-        log.error('Unable to edit character');
-        toast.error('Unable to edit character');
-      }
+    async updateCharacter(character: CharacterPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/character'),
+          method: 'PATCH',
+          body: character,
+          success: 'Updated character!',
+          failure: 'Unable to edit character',
+        },
+        () => this.getCharacterList()
+      );
     },
-    async deleteCharacter(id: number): Promise<void> {
+    async deleteCharacter(id: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(`${makeURL('/api/v1/show/character')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getCharacterList();
-        toast.success('Deleted character!');
-      } else {
-        log.error('Unable to delete character');
-        toast.error('Unable to delete character');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/character')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted character!',
+          failure: 'Unable to delete character',
+        },
+        () => this.getCharacterList()
+      );
     },
 
-    async mergeCharacter(sourceId: number, destinationId: number): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/character/merge'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source_id: sourceId, destination_id: destinationId }),
-      });
-      if (response.ok) {
-        // getCharacterGroupList calls getCharacterList internally
-        await this.getCharacterGroupList();
-        toast.success('Merged character!');
-      } else {
-        log.error('Unable to merge characters');
-        toast.error('Unable to merge characters');
-      }
+    async mergeCharacter(sourceId: number, destinationId: number): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/character/merge'),
+          method: 'POST',
+          body: { source_id: sourceId, destination_id: destinationId },
+          success: 'Merged character!',
+          failure: 'Unable to merge characters',
+        },
+        () => this.getCharacterGroupList()
+      );
     },
 
     // Character Groups
-    async getCharacterGroupList(): Promise<void> {
+    async getCharacterGroupList(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/character/group'));
       if (response.ok) {
         const data = await response.json();
         this.characterGroupList = data.character_groups;
-        await this.getCharacterList();
+        return this.getCharacterList();
       } else {
         log.error('Unable to get character groups list');
+        return false;
       }
     },
-    async addCharacterGroup(group: CharacterGroupPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/character/group'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(group),
-      });
-      if (response.ok) {
-        await this.getCharacterGroupList();
-        toast.success('Added new character group!');
-      } else {
-        log.error('Unable to add new character group');
-        toast.error('Unable to add new character group');
-      }
+    async addCharacterGroup(group: CharacterGroupPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/character/group'),
+          method: 'POST',
+          body: group,
+          success: 'Added new character group!',
+          failure: 'Unable to add new character group',
+        },
+        () => this.getCharacterGroupList()
+      );
     },
-    async updateCharacterGroup(group: CharacterGroupPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/character/group'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(group),
-      });
-      if (response.ok) {
-        await this.getCharacterGroupList();
-        toast.success('Updated character group!');
-      } else {
-        log.error('Unable to edit character group');
-        toast.error('Unable to edit character group');
-      }
+    async updateCharacterGroup(group: CharacterGroupPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/character/group'),
+          method: 'PATCH',
+          body: group,
+          success: 'Updated character group!',
+          failure: 'Unable to edit character group',
+        },
+        () => this.getCharacterGroupList()
+      );
     },
-    async deleteCharacterGroup(id: number): Promise<void> {
+    async deleteCharacterGroup(id: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(`${makeURL('/api/v1/show/character/group')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getCharacterGroupList();
-        toast.success('Deleted character group!');
-      } else {
-        log.error('Unable to delete character group');
-        toast.error('Unable to delete character group');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/character/group')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted character group!',
+          failure: 'Unable to delete character group',
+        },
+        () => this.getCharacterGroupList()
+      );
     },
 
     // Acts
@@ -399,61 +385,53 @@ export const useShowStore = defineStore('show', {
       this.actList = data.acts;
       return true;
     },
-    async addAct(act: ActPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/act'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(act),
-      });
-      if (response.ok) {
-        await this.getActList();
-        toast.success('Added new act!');
-      } else {
-        log.error('Unable to add new act');
-        toast.error('Unable to add new act');
-      }
+    async addAct(act: ActPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/act'),
+          method: 'POST',
+          body: act,
+          success: 'Added new act!',
+          failure: 'Unable to add new act',
+        },
+        () => this.getActList()
+      );
     },
-    async updateAct(act: ActPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/act'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(act),
-      });
-      if (response.ok) {
-        await this.getActList();
-        toast.success('Updated act!');
-      } else {
-        log.error('Unable to edit act');
-        toast.error('Unable to edit act');
-      }
+    async updateAct(act: ActPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/act'),
+          method: 'PATCH',
+          body: act,
+          success: 'Updated act!',
+          failure: 'Unable to edit act',
+        },
+        () => this.getActList()
+      );
     },
-    async deleteAct(id: number): Promise<void> {
+    async deleteAct(id: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(`${makeURL('/api/v1/show/act')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getActList();
-        toast.success('Deleted act!');
-      } else {
-        log.error('Unable to delete act');
-        toast.error('Unable to delete act');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/act')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted act!',
+          failure: 'Unable to delete act',
+        },
+        () => this.getActList()
+      );
     },
-    async setActFirstScene(act: FirstScenePayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/act/first_scene'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(act),
-      });
-      if (response.ok) {
-        await this.getActList();
-        toast.success('Updated act!');
-      } else {
-        log.error('Unable to edit act');
-        toast.error('Unable to edit act');
-      }
+    async setActFirstScene(act: FirstScenePayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/act/first_scene'),
+          method: 'POST',
+          body: act,
+          success: 'Updated act!',
+          failure: 'Unable to edit act',
+        },
+        () => this.getActList()
+      );
     },
 
     // Scenes
@@ -468,50 +446,44 @@ export const useShowStore = defineStore('show', {
       this.sceneList = data.scenes;
       return true;
     },
-    async addScene(scene: ScenePayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/scene'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(scene),
-      });
-      if (response.ok) {
-        await this.getSceneList();
-        await this.getActList();
-        toast.success('Added new scene!');
-      } else {
-        log.error('Unable to add new scene');
-        toast.error('Unable to add new scene');
-      }
+    async addScene(scene: ScenePayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/scene'),
+          method: 'POST',
+          body: scene,
+          success: 'Added new scene!',
+          failure: 'Unable to add new scene',
+        },
+        () => this.getSceneList(),
+        () => this.getActList()
+      );
     },
-    async updateScene(scene: ScenePayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/scene'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(scene),
-      });
-      if (response.ok) {
-        await this.getSceneList();
-        await this.getActList();
-        toast.success('Updated scene!');
-      } else {
-        log.error('Unable to edit scene');
-        toast.error('Unable to edit scene');
-      }
+    async updateScene(scene: ScenePayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/scene'),
+          method: 'PATCH',
+          body: scene,
+          success: 'Updated scene!',
+          failure: 'Unable to edit scene',
+        },
+        () => this.getSceneList(),
+        () => this.getActList()
+      );
     },
-    async deleteScene(id: number): Promise<void> {
+    async deleteScene(id: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(`${makeURL('/api/v1/show/scene')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getSceneList();
-        await this.getActList();
-        toast.success('Deleted scene!');
-      } else {
-        log.error('Unable to delete scene');
-        toast.error('Unable to delete scene');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/scene')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted scene!',
+          failure: 'Unable to delete scene',
+        },
+        () => this.getSceneList(),
+        () => this.getActList()
+      );
     },
 
     // Cue Types
@@ -636,7 +608,7 @@ export const useShowStore = defineStore('show', {
     },
 
     // Sessions
-    async getShowSessionData(): Promise<void> {
+    async getShowSessionData(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/sessions'));
       if (response.ok) {
         const data = await response.json();
@@ -647,85 +619,83 @@ export const useShowStore = defineStore('show', {
           noLeaderToast?.dismiss();
           noLeaderToast = null;
         }
+        return true;
       } else {
         log.error('Unable to get show sessions');
+        return false;
       }
     },
 
     // Microphones
-    async getMicrophoneList(): Promise<void> {
+    async getMicrophoneList(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/microphones'));
       if (response.ok) {
         const data = await response.json();
         this.microphones = data.microphones;
+        return true;
       } else {
         log.error('Unable to get microphone list');
+        return false;
       }
     },
-    async addMicrophone(microphone: Partial<Microphone>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/microphones'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(microphone),
-      });
-      if (response.ok) {
-        await this.getMicrophoneList();
-        toast.success('Added new microphone!');
-      } else {
-        log.error('Unable to add new microphone');
-        toast.error('Unable to add new microphone');
-      }
+    async addMicrophone(microphone: Partial<Microphone>): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/microphones'),
+          method: 'POST',
+          body: microphone,
+          success: 'Added new microphone!',
+          failure: 'Unable to add new microphone',
+        },
+        () => this.getMicrophoneList()
+      );
     },
-    async updateMicrophone(microphone: Partial<Microphone>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/microphones'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(microphone),
-      });
-      if (response.ok) {
-        await this.getMicrophoneList();
-        toast.success('Updated microphone!');
-      } else {
-        log.error('Unable to edit microphone');
-        toast.error('Unable to edit microphone');
-      }
+    async updateMicrophone(microphone: Partial<Microphone>): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/microphones'),
+          method: 'PATCH',
+          body: microphone,
+          success: 'Updated microphone!',
+          failure: 'Unable to edit microphone',
+        },
+        () => this.getMicrophoneList()
+      );
     },
-    async deleteMicrophone(id: number): Promise<void> {
+    async deleteMicrophone(id: number): Promise<boolean> {
       const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(`${makeURL('/api/v1/show/microphones')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getMicrophoneList();
-        toast.success('Deleted microphone!');
-      } else {
-        log.error('Unable to delete microphone');
-        toast.error('Unable to delete microphone');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/microphones')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted microphone!',
+          failure: 'Unable to delete microphone',
+        },
+        () => this.getMicrophoneList()
+      );
     },
-    async getMicAllocations(): Promise<void> {
+    async getMicAllocations(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/microphones/allocations'));
       if (response.ok) {
         const data = await response.json();
         this.micAllocations = data.allocations;
+        return true;
       } else {
         log.error('Unable to get microphone allocations');
+        return false;
       }
     },
-    async updateMicAllocations(allocations: unknown): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/microphones/allocations'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(allocations),
-      });
-      if (response.ok) {
-        await this.getMicAllocations();
-        toast.success('Updated microphone allocations!');
-      } else {
-        log.error('Unable to edit microphone allocations');
-        toast.error('Unable to edit microphone allocations');
-      }
+    async updateMicAllocations(allocations: unknown): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/microphones/allocations'),
+          method: 'PATCH',
+          body: allocations,
+          success: 'Updated microphone allocations!',
+          failure: 'Unable to edit microphone allocations',
+        },
+        () => this.getMicAllocations()
+      );
     },
 
     // Script Modes
@@ -740,55 +710,51 @@ export const useShowStore = defineStore('show', {
     },
 
     // Session Tags
-    async getSessionTags(): Promise<void> {
+    async getSessionTags(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/session/tags'));
       if (response.ok) {
         const data = await response.json();
         this.sessionTags = data.tags;
+        return true;
       } else {
         log.error('Unable to get session tags');
+        return false;
       }
     },
-    async addSessionTag(tag: SessionTagPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/session/tags'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tag),
-      });
-      if (response.ok) {
-        await this.getSessionTags();
-        toast.success('Added new session tag!');
-      } else {
-        log.error('Unable to add session tag');
-        toast.error('Unable to add session tag');
-      }
+    async addSessionTag(tag: SessionTagPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/session/tags'),
+          method: 'POST',
+          body: tag,
+          success: 'Added new session tag!',
+          failure: 'Unable to add session tag',
+        },
+        () => this.getSessionTags()
+      );
     },
-    async updateSessionTag(tag: SessionTagPayload): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/session/tags'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tag),
-      });
-      if (response.ok) {
-        await this.getSessionTags();
-        toast.success('Updated session tag!');
-      } else {
-        log.error('Unable to edit session tag');
-        toast.error('Unable to edit session tag');
-      }
+    async updateSessionTag(tag: SessionTagPayload): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/session/tags'),
+          method: 'PATCH',
+          body: tag,
+          success: 'Updated session tag!',
+          failure: 'Unable to edit session tag',
+        },
+        () => this.getSessionTags()
+      );
     },
-    async deleteSessionTag(id: number): Promise<void> {
-      const response = await fetch(`${makeURL('/api/v1/show/session/tags')}?id=${id}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getSessionTags();
-        toast.success('Deleted session tag!');
-      } else {
-        log.error('Unable to delete session tag');
-        toast.error('Unable to delete session tag');
-      }
+    async deleteSessionTag(id: number): Promise<boolean> {
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/session/tags')}?id=${id}`,
+          method: 'DELETE',
+          success: 'Deleted session tag!',
+          failure: 'Unable to delete session tag',
+        },
+        () => this.getSessionTags()
+      );
     },
     async getImportableSessionTags(): Promise<unknown> {
       const response = await fetch(makeURL('/api/v1/show/session/tags/import'));
@@ -811,7 +777,7 @@ export const useShowStore = defineStore('show', {
         body: JSON.stringify({ session_id: sessionId, tag_ids: tagIds }),
       });
       if (response.ok) {
-        await this.getShowSessionData();
+        await reloadAfterSave(() => this.getShowSessionData());
         toast.success('Updated session tags!');
       } else {
         const errorData: { message?: string } = await response.json().catch(() => ({}));
@@ -821,14 +787,16 @@ export const useShowStore = defineStore('show', {
       }
     },
 
-    async getScriptRevisions(): Promise<void> {
+    async getScriptRevisions(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/revisions'));
       if (response.ok) {
         const data = await response.json();
         this.scriptRevisions = data.revisions ?? [];
         this.currentRevision = data.current_revision ?? null;
+        return true;
       } else {
         log.error('Unable to get script revisions');
+        return false;
       }
     },
 
@@ -836,70 +804,46 @@ export const useShowStore = defineStore('show', {
       description: string;
       parent_revision_id?: number | null;
       set_as_current?: boolean | null;
-    }): Promise<void> {
+    }): Promise<boolean> {
       const body: Record<string, unknown> = { description: payload.description };
       if (payload.parent_revision_id != null) body.parent_revision_id = payload.parent_revision_id;
       if (payload.set_as_current != null) body.set_as_current = payload.set_as_current;
-      const response = await fetch(makeURL('/api/v1/show/script/revisions'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (response.ok) {
-        await this.getScriptRevisions();
-        toast.success('Added new script revision!');
-      } else {
-        let message = 'Unable to add new script revision';
-        try {
-          const data = await response.json();
-          if (data.message) message = data.message;
-        } catch {
-          /* non-JSON body */
-        }
-        toast.error(message);
-      }
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/revisions'),
+          method: 'POST',
+          body: body,
+          success: 'Added new script revision!',
+          failure: 'Unable to add new script revision',
+        },
+        () => this.getScriptRevisions()
+      );
     },
 
-    async deleteScriptRevision(revisionId: number): Promise<void> {
+    async deleteScriptRevision(revisionId: number): Promise<boolean> {
       const params = new URLSearchParams({ rev_id: String(revisionId) });
-      const response = await fetch(`${makeURL('/api/v1/show/script/revisions')}?${params}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (response.ok) {
-        await this.getScriptRevisions();
-        toast.success('Deleted script revision!');
-      } else {
-        let message = 'Unable to delete script revision';
-        try {
-          const data = await response.json();
-          if (data.message) message = data.message;
-        } catch {
-          /* non-JSON body */
-        }
-        toast.error(message);
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/script/revisions')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted script revision!',
+          failure: 'Unable to delete script revision',
+        },
+        () => this.getScriptRevisions()
+      );
     },
 
-    async loadScriptRevision(revisionId: number): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/revisions/current'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ new_rev_id: revisionId }),
-      });
-      if (response.ok) {
-        await this.getScriptRevisions();
-        toast.success('Loaded script revision!');
-      } else {
-        let message = 'Unable to load script revision';
-        try {
-          const data = await response.json();
-          if (data.message) message = data.message;
-        } catch {
-          /* non-JSON body */
-        }
-        toast.error(message);
-      }
+    async loadScriptRevision(revisionId: number): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/revisions/current'),
+          method: 'POST',
+          body: { new_rev_id: revisionId },
+          success: 'Loaded script revision!',
+          failure: 'Unable to load script revision',
+        },
+        () => this.getScriptRevisions()
+      );
     },
 
     async scriptRevisionChanged(): Promise<void> {

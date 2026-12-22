@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { sendWrite } from '@/js/sendWrite';
 import type { Show } from '@/types/api/show';
 import type { SystemSettings } from '@/types/api/settings';
 import { useUserStore } from '@/stores/user';
@@ -210,19 +211,17 @@ export const useSystemStore = defineStore('system', {
       this.currentShow = await response.json();
       return true;
     },
-    async updateShow(showDetails: Partial<Show>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(showDetails),
-      });
-      if (response.ok) {
-        await this.getShowDetails();
-        toast.success('Updated show!');
-      } else {
-        log.error('Unable to edit show');
-        toast.error('Unable to edit show');
-      }
+    async updateShow(showDetails: Partial<Show>): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show'),
+          method: 'PATCH',
+          body: showDetails,
+          success: 'Updated show!',
+          failure: 'Unable to edit show',
+        },
+        () => this.getShowDetails()
+      );
     },
     async getRbacRoles() {
       const response = await fetch(makeURL('/api/v1/rbac/roles'));

@@ -4,6 +4,8 @@ Heading over to the **Show Config** navigation option at the top of the page wil
 
 ![](../images/config_show/config_overview.png)
 
+When you add or edit something in one of these sections, the dialog only closes once the server has accepted the change. If saving fails, it stays open with what you typed, and a message tells you why.
+
 ### Configuration Sections
 
 The Show Config page is organized into several sections, each accessible from the left sidebar:

@@ -333,39 +333,42 @@
       <BModal
         ref="addSceneryModal"
         title="Add Scenery to Scene"
-        @hidden="resetAddSceneryForm"
+        :ok-disabled="savingScenery"
+        @hide="resetAddSceneryForm"
         @ok.prevent="onSubmitAddScenery"
       >
         <BForm>
-          <BFormGroup label="Scenery" label-for="add-scenery-select">
-            <BFormSelect
-              id="add-scenery-select"
-              v-model="addSceneryForm.scenery_id"
-              :state="validationState(vAddScenery$.scenery_id)"
-            >
-              <template #first>
-                <BFormSelectOption :value="null" disabled
-                  >Please select scenery...</BFormSelectOption
-                >
-              </template>
-              <BFormSelectOptionGroup
-                v-for="group in sceneryOptionsByType"
-                :key="group.label"
-                :label="group.label"
+          <fieldset :disabled="lockedScenery">
+            <BFormGroup label="Scenery" label-for="add-scenery-select">
+              <BFormSelect
+                id="add-scenery-select"
+                v-model="addSceneryForm.scenery_id"
+                :state="validationState(vAddScenery$.scenery_id)"
               >
-                <BFormSelectOption
-                  v-for="option in group.options"
-                  :key="option.value"
-                  :value="option.value"
+                <template #first>
+                  <BFormSelectOption :value="null" disabled
+                    >Please select scenery...</BFormSelectOption
+                  >
+                </template>
+                <BFormSelectOptionGroup
+                  v-for="group in sceneryOptionsByType"
+                  :key="group.label"
+                  :label="group.label"
                 >
-                  {{ option.text }}
-                </BFormSelectOption>
-              </BFormSelectOptionGroup>
-            </BFormSelect>
-            <BFormInvalidFeedback>
-              {{ vAddScenery$.scenery_id.$errors[0]?.$message }}
-            </BFormInvalidFeedback>
-          </BFormGroup>
+                  <BFormSelectOption
+                    v-for="option in group.options"
+                    :key="option.value"
+                    :value="option.value"
+                  >
+                    {{ option.text }}
+                  </BFormSelectOption>
+                </BFormSelectOptionGroup>
+              </BFormSelect>
+              <BFormInvalidFeedback>
+                {{ vAddScenery$.scenery_id.$errors[0]?.$message }}
+              </BFormInvalidFeedback>
+            </BFormGroup>
+          </fieldset>
         </BForm>
       </BModal>
 
@@ -373,39 +376,42 @@
       <BModal
         ref="addPropModal"
         title="Add Prop to Scene"
-        @hidden="resetAddPropForm"
+        :ok-disabled="savingProp"
+        @hide="resetAddPropForm"
         @ok.prevent="onSubmitAddProp"
       >
         <BForm>
-          <BFormGroup label="Prop" label-for="add-prop-select">
-            <BFormSelect
-              id="add-prop-select"
-              v-model="addPropForm.props_id"
-              :state="validationState(vAddProp$.props_id)"
-            >
-              <template #first>
-                <BFormSelectOption :value="null" disabled
-                  >Please select a prop...</BFormSelectOption
-                >
-              </template>
-              <BFormSelectOptionGroup
-                v-for="group in propOptionsByType"
-                :key="group.label"
-                :label="group.label"
+          <fieldset :disabled="lockedProp">
+            <BFormGroup label="Prop" label-for="add-prop-select">
+              <BFormSelect
+                id="add-prop-select"
+                v-model="addPropForm.props_id"
+                :state="validationState(vAddProp$.props_id)"
               >
-                <BFormSelectOption
-                  v-for="option in group.options"
-                  :key="option.value"
-                  :value="option.value"
+                <template #first>
+                  <BFormSelectOption :value="null" disabled
+                    >Please select a prop...</BFormSelectOption
+                  >
+                </template>
+                <BFormSelectOptionGroup
+                  v-for="group in propOptionsByType"
+                  :key="group.label"
+                  :label="group.label"
                 >
-                  {{ option.text }}
-                </BFormSelectOption>
-              </BFormSelectOptionGroup>
-            </BFormSelect>
-            <BFormInvalidFeedback>
-              {{ vAddProp$.props_id.$errors[0]?.$message }}
-            </BFormInvalidFeedback>
-          </BFormGroup>
+                  <BFormSelectOption
+                    v-for="option in group.options"
+                    :key="option.value"
+                    :value="option.value"
+                  >
+                    {{ option.text }}
+                  </BFormSelectOption>
+                </BFormSelectOptionGroup>
+              </BFormSelect>
+              <BFormInvalidFeedback>
+                {{ vAddProp$.props_id.$errors[0]?.$message }}
+              </BFormInvalidFeedback>
+            </BFormGroup>
+          </fieldset>
         </BForm>
       </BModal>
     </template>
@@ -424,9 +430,10 @@
 </template>
 
 <script setup lang="ts">
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import type { Scene } from '@/types/api/show';
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import type { BModal } from 'bootstrap-vue-next';
+import type { BModal, BvTriggerableEvent } from 'bootstrap-vue-next';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { useStageStore } from '@/stores/stage';
@@ -460,6 +467,18 @@ const { perPage: propsAllocPerPage, currentPage: currentPropsAllocPage } = usePa
   'config_stage_props_alloc'
 );
 
+const {
+  saving: savingScenery,
+  locked: lockedScenery,
+  save: saveScenery,
+  dismiss: dismissScenery,
+} = useModalSave('scenery allocation');
+const {
+  saving: savingProp,
+  locked: lockedProp,
+  save: saveProp,
+  dismiss: dismissProp,
+} = useModalSave('prop allocation');
 const goToSceneModal = ref<InstanceType<typeof BModal>>();
 const addSceneryModal = ref<InstanceType<typeof BModal>>();
 const addPropModal = ref<InstanceType<typeof BModal>>();
@@ -714,17 +733,22 @@ function resetGoToSceneForm(): void {
   vGoTo$.value.$reset();
 }
 
-function resetAddSceneryForm(): void {
+function resetAddSceneryForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
+  dismissScenery();
   addSceneryForm.value = { scenery_id: null };
   vAddScenery$.value.$reset();
 }
 
-function resetAddPropForm(): void {
+function resetAddPropForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
+  dismissProp();
   addPropForm.value = { props_id: null };
   vAddProp$.value.$reset();
 }
 
 async function onSubmitGoToScene(): Promise<void> {
+  // Saves nothing: it only changes which scene is shown.
   const valid = await vGoTo$.value.$validate();
   if (!valid) return;
   currentSceneIndex.value = goToSceneForm.value.scene_index!;
@@ -744,15 +768,11 @@ async function onSubmitAddScenery(): Promise<void> {
     });
     if (!ok) return;
   }
-  try {
-    await stageStore.addSceneryAllocation({
-      scenery_id: sceneryId,
-      scene_id: currentScene.value.id,
-    });
-    addSceneryModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding scenery allocation:', e);
-  }
+  const sceneId = currentScene.value.id;
+  await saveScenery(
+    () => stageStore.addSceneryAllocation({ scenery_id: sceneryId, scene_id: sceneId }),
+    () => addSceneryModal.value?.hide()
+  );
 }
 
 async function onSubmitAddProp(): Promise<void> {
@@ -768,12 +788,11 @@ async function onSubmitAddProp(): Promise<void> {
     });
     if (!ok) return;
   }
-  try {
-    await stageStore.addPropsAllocation({ props_id: propsId, scene_id: currentScene.value.id });
-    addPropModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding prop allocation:', e);
-  }
+  const sceneId = currentScene.value.id;
+  await saveProp(
+    () => stageStore.addPropsAllocation({ props_id: propsId, scene_id: sceneId }),
+    () => addPropModal.value?.hide()
+  );
 }
 
 async function deleteSceneryAllocation(allocation: SceneryAllocation): Promise<void> {
