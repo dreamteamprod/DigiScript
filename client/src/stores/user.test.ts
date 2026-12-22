@@ -666,16 +666,24 @@ describe('user store: updateTablePageSize', () => {
     vi.clearAllMocks();
   });
 
-  it('says nothing when the size is saved', async () => {
+  it('sends the new size alongside the others, and says nothing', async () => {
     fetchMock.mockResolvedValueOnce(response(200, {}));
+    const store = useUserStore();
+    store.userSettings = { table_page_sizes: { config_scenes: 50 } };
 
-    await useUserStore().updateTablePageSize('config_acts', 25);
+    await store.updateTablePageSize('config_acts', 25);
 
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(makeURL('/api/v1/user/settings'));
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body)).toEqual({
+      table_page_sizes: { config_scenes: 50, config_acts: 25 },
+    });
     expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['the server rejects the save', () => Promise.resolve(response(500, {}))],
+    ['the server rejects the save', () => Promise.resolve(response(500, { message: 'Boom' }))],
     [
       'the rejection has no JSON body',
       () =>

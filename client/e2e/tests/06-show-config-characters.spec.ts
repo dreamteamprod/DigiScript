@@ -184,6 +184,7 @@ test('a page size which cannot be saved warns, and stays applied', async () => {
     }
   );
   await expect(select).toHaveValue('10');
+  await expect(page.locator('button[aria-controls="character-table"]').first()).toBeVisible();
   await select.selectOption('15');
 });
 
