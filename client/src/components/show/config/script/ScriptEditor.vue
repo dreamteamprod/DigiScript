@@ -229,6 +229,7 @@ import { useWebSocketStore } from '@/stores/websocket';
 import { useConfirm } from '@/composables/useConfirm';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
 import { toast } from '@/js/toast';
+import { sameCuts } from '@/js/scriptUtils';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
 import { nextSelectionRange, type SelectionRange } from '@/js/scriptSelectionModel';
@@ -296,7 +297,7 @@ const pagesWithOpenEdits = computed(() =>
 
 const scriptChanges = computed<boolean>(() => {
   if (scriptConfigStore.cutMode) {
-    return JSON.stringify(linePartCuts.value) !== JSON.stringify(scriptStore.cuts);
+    return !sameCuts(linePartCuts.value, scriptStore.cuts);
   }
   return Object.keys(scriptConfigStore.tmpScript).some((pageStr) => {
     const actual = scriptStore.getScriptPage(pageStr);
@@ -646,12 +647,17 @@ function cutLinePart(linePartId: number): void {
 }
 
 /** The cut-mode half of `saveScript`: persists the cut line parts. The store toasts its
- * own failures, so on failure the user's pending cuts are simply kept. */
+ * own failures, so on failure the user's pending cuts are simply kept. Cuts toggled
+ * while the save is in flight are kept too, as unsaved changes. */
 async function saveCutsOnly(): Promise<boolean> {
   savingInProgress.value = true;
   try {
-    const saved = await scriptStore.saveCuts(linePartCuts.value);
-    if (saved) linePartCuts.value = [...scriptStore.cuts];
+    const sent = [...linePartCuts.value];
+    const saved = await scriptStore.saveCuts(sent);
+    // If cut mode ended mid-save the list was reset to the old cuts, so replace it anyway
+    if (saved && (!scriptConfigStore.cutMode || sameCuts(linePartCuts.value, sent))) {
+      linePartCuts.value = [...scriptStore.cuts];
+    }
     return saved;
   } finally {
     setupAutoSave();

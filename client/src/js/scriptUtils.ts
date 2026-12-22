@@ -19,3 +19,11 @@ export function isWholeLineCut(line: ScriptLine, cuts: readonly (number | null)[
 }
 
 export default { isWholeLineCut };
+
+/** Whether two lists of cut line part ids hold the same cuts. Order is ignored: it changes
+ * when a cut is toggled off and on again, and the server does not guarantee one. */
+export function sameCuts(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  const ids = new Set(b);
+  return a.every((id) => ids.has(id));
+}

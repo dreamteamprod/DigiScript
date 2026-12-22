@@ -2307,6 +2307,64 @@ describe('CollabScriptEditor', () => {
       expect(vm(w).linePartCuts).toEqual([42]);
     });
 
+    /** Starts a save of [42] which stays in flight until the returned `finish` is called. */
+    async function startSlowCutSave() {
+      const scriptStore = useScriptStore();
+      scriptStore.cuts = [];
+      let finishSave: () => void = () => {};
+      const saveCuts = vi.spyOn(scriptStore, 'saveCuts').mockImplementation((cuts) => {
+        const sent = [...cuts];
+        return new Promise<boolean>((resolve) => {
+          finishSave = () => {
+            scriptStore.cuts = sent;
+            resolve(true);
+          };
+        });
+      });
+      const w = await mountEditor();
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      await flushPromises();
+      await button(w, 'Save Cuts')!.trigger('click');
+      return {
+        w,
+        saveCuts,
+        finish: async () => {
+          finishSave();
+          await flushPromises();
+        },
+      };
+    }
+
+    it('keeps a cut added while the save is in flight as an unsaved change', async () => {
+      const { w, saveCuts, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(43);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42, 43]);
+      await button(w, 'Save Cuts')!.trigger('click');
+      expect(saveCuts).toHaveBeenLastCalledWith([42, 43]);
+    });
+
+    it('keeps a cut removed while the save is in flight as an unsaved change', async () => {
+      const { w, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(42);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([]);
+      expect(button(w, 'Save Cuts')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('shows the saved cuts if cut mode ends while the save is in flight', async () => {
+      const { w, finish } = await startSlowCutSave();
+      useScriptConfigStore().setCutMode(false);
+      await flushPromises();
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42]);
+    });
+
     it('disables Stop Cutting while a save is in flight, when the cuts still read as unsaved', async () => {
       let finishSave: (saved: boolean) => void = () => {};
       vi.spyOn(useScriptStore(), 'saveCuts').mockImplementation(
