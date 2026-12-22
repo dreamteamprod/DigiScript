@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { flushPromises, shallowMount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import ApiToken from './ApiToken.vue';
 import { useUserStore } from '@/stores/user';
 
@@ -13,50 +13,60 @@ describe('ApiToken', () => {
     vi.clearAllMocks();
   });
 
-  type Vm = {
-    statusUnknown: boolean;
-    hasToken: boolean;
-    checkTokenStatus: () => Promise<void>;
-    generateToken: () => Promise<void>;
-    revokeToken: () => Promise<void>;
-  };
+  type Vm = { regenerateToken: () => Promise<void>; revokeToken: () => Promise<void> };
 
-  async function mountToken(): Promise<Vm> {
-    const wrapper = shallowMount(ApiToken);
+  // BVN components aren't resolved in unit tests, so buttons render as <bbutton> elements
+  async function mountToken() {
+    const wrapper = mount(ApiToken);
     await flushPromises();
-    return wrapper.vm as unknown as Vm;
+    const button = (label: string) => wrapper.findAll('bbutton').find((b) => b.text() === label);
+    const click = async (label: string) => {
+      await button(label)!.trigger('click');
+      await flushPromises();
+    };
+    return { wrapper, vm: wrapper.vm as unknown as Vm, button, click };
   }
 
   it.each([
     ['is rejected', () => Promise.reject(new TypeError('offline'))],
     ['is refused', () => Promise.resolve(null)],
-  ])('does not claim there is no token when the check %s', async (_, failure) => {
+  ])('offers Retry rather than Generate when the check %s', async (_, failure) => {
     const get = vi.spyOn(useUserStore(), 'getApiToken').mockImplementationOnce(failure);
-    const vm = await mountToken();
+    const { button, click } = await mountToken();
 
-    expect(vm.statusUnknown).toBe(true);
+    expect(button('Generate API Token')).toBeUndefined();
 
     get.mockResolvedValue({ has_token: true });
-    await vm.checkTokenStatus();
+    await click('Retry');
 
-    expect(vm.statusUnknown).toBe(false);
-    expect(vm.hasToken).toBe(true);
+    expect(button('Retry')).toBeUndefined();
+    expect(button('Regenerate Token')).toBeDefined();
   });
 
   it.each([
-    ['generateToken', 'generateApiToken', 'generated'],
+    ['regenerateToken', 'generateApiToken', 'generated'],
     ['revokeToken', 'revokeApiToken', 'revoked'],
-  ] as const)('says the outcome of %s is unconfirmed', async (handler, action, outcome) => {
+  ] as const)('drops the old token when %s is unconfirmed', async (handler, action, outcome) => {
     const userStore = useUserStore();
     vi.spyOn(userStore, 'getApiToken').mockResolvedValue({ has_token: false });
-    vi.spyOn(userStore, action).mockRejectedValue(new TypeError('offline'));
-    const vm = await mountToken();
+    vi.spyOn(userStore, 'generateApiToken').mockResolvedValueOnce({ api_token: 'first-token' });
+    const { wrapper, vm, button, click } = await mountToken();
+    await click('Generate API Token');
+    expect(wrapper.html()).toContain('first-token');
 
+    vi.spyOn(userStore, action).mockRejectedValueOnce(new TypeError('offline'));
     await vm[handler]();
+    await flushPromises();
 
     expect(toast.error).toHaveBeenCalledWith(
       expect.stringContaining(`Couldn't confirm whether the token was ${outcome}`)
     );
-    expect(vm.statusUnknown).toBe(true);
+    expect(button('Regenerate Token')).toBeUndefined();
+
+    vi.mocked(userStore.getApiToken).mockResolvedValue({ has_token: true });
+    await click('Retry');
+
+    expect(button('Regenerate Token')).toBeDefined();
+    expect(wrapper.html()).not.toContain('first-token');
   });
 });

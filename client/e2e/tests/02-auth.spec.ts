@@ -87,6 +87,20 @@ test('can log back in after logout', async () => {
   await expect(page.locator('nav').getByText(ADMIN_USERNAME)).toBeVisible({ timeout: 15_000 });
 });
 
+test('a server error during startup offers a retry', async () => {
+  const roles = '**/api/v1/rbac/roles';
+  await page.route(roles, (route) => route.fulfill({ status: 502 }));
+  try {
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+  } finally {
+    await page.unroute(roles);
+  }
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByRole('button', { name: 'Retry' })).not.toBeVisible();
+  await waitForAppReady(page);
+});
+
 test('the retired Vue 2 UI has no switch link and its URLs redirect here', async () => {
   // The "Switch to Classic UI" nav link is gone, and /ui-old/<path> now redirects to
   // the equivalent /<path> (backend behaviour added in #1498).

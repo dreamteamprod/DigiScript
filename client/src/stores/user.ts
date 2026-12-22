@@ -104,15 +104,17 @@ export const useUserStore = defineStore('user', {
         if (data.access_token) this._setToken(data.access_token);
 
         try {
-          await useSystemStore().getRbacRoles();
+          const answered = [await useSystemStore().getRbacRoles()];
           await useSystemStore().getRawSettings();
-          await this.getCurrentUser();
-          await this.getCurrentRbac();
+          answered.push(await this.getCurrentUser(), await this.getCurrentRbac());
+          if (answered.includes(false)) throw new Error('The server failed to answer');
           await this.getUserSettings();
           this.setupTokenRefresh();
         } catch (e) {
           log.error('Error loading user data after login:', e);
           this._clearToken();
+          this.currentUser = null;
+          this.currentRbac = null;
           toast.error('Login failed — unable to load user data. Please try again.');
           return false;
         }
@@ -124,9 +126,9 @@ export const useUserStore = defineStore('user', {
         return true;
       }
 
-      const responseBody = await response.json();
-      log.error('Unable to log in');
-      toast.error(`Unable to log in! ${responseBody.message}.`);
+      // A proxy can answer with a page rather than JSON
+      const reason = await errorMessage(response, 'The server returned an error');
+      toast.error(`Unable to log in! ${reason}.`);
       return false;
     },
 
@@ -378,7 +380,8 @@ export const useUserStore = defineStore('user', {
 
     /**
      * Keep the token fresh. Pass the result of a refresh which has just been attempted, so
-     * that a failed one is retried soon rather than a whole interval later.
+     * that one which failed because the server was unreachable or returned a 5xx is retried
+     * soon rather than a whole interval later.
      */
     setupTokenRefresh(lastResult?: RefreshResult): void {
       this._stopTokenRefresh();

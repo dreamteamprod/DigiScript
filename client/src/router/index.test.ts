@@ -64,6 +64,39 @@ describe('router: the user cannot be loaded', () => {
     await router.push('/me');
 
     expect(router.currentRoute.value.path).toBe('/login');
+    expect(toast.error).toHaveBeenCalledWith("Couldn't reach the server");
+  });
+
+  it.each(['getRbacRoles', 'getSettings', 'getCurrentRbac'] as const)(
+    'tries again when %s gets no answer',
+    async (getter) => {
+      const { router, getCurrentUser } = await setUp();
+      const { useSystemStore } = await import('@/stores/system');
+      const { useUserStore } = await import('@/stores/user');
+      const spy =
+        getter === 'getCurrentRbac'
+          ? vi.mocked(useUserStore().getCurrentRbac)
+          : vi.mocked(useSystemStore()[getter]);
+      spy.mockResolvedValueOnce(false);
+
+      await router.push('/me');
+      await router.push('/about');
+
+      expect(getCurrentUser).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('still enforces a forced password change on a user who did load', async () => {
+    const { router, userStore, getCurrentUser } = await setUp();
+    getCurrentUser.mockImplementation(async () => {
+      userStore.currentUser = { id: 1, requires_password_change: true } as User;
+      return true;
+    });
+    vi.mocked(userStore.getCurrentRbac).mockResolvedValue(false);
+
+    await router.push('/me');
+
+    expect(router.currentRoute.value.path).toBe('/force-password-change');
   });
 
   it('does not open the live view', async () => {
@@ -73,5 +106,6 @@ describe('router: the user cannot be loaded', () => {
     await router.push('/live');
 
     expect(router.currentRoute.value.path).toBe('/');
+    expect(toast.error).toHaveBeenCalledWith("Couldn't reach the server");
   });
 });

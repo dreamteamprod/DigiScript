@@ -219,7 +219,7 @@ onMounted(async () => {
       userStore.setupTokenRefresh(await userStore.refreshToken());
     }
 
-    await systemStore.getSettings();
+    await loadSettings();
     connect();
     await awaitWSConnect();
   } catch (e) {
@@ -232,10 +232,23 @@ onBeforeUnmount(() => {
   if (loadTimer) clearTimeout(loadTimer);
 });
 
+/** The getters log a server error and resolve to false. Startup needs to stop and offer Retry. */
+function requireAnswer(...answered: boolean[]): void {
+  if (answered.includes(false)) throw new Error('The server failed to answer');
+}
+
+async function loadSettings(): Promise<void> {
+  requireAnswer(await systemStore.getSettings());
+}
+
 async function loadInitialUserData(): Promise<void> {
   if (!userStore.authToken) return;
-  await userStore.getCurrentUser();
-  await Promise.all([userStore.getCurrentRbac(), userStore.getUserSettings()]);
+  requireAnswer(await userStore.getCurrentUser());
+  const [rbacAnswered] = await Promise.all([
+    userStore.getCurrentRbac(),
+    userStore.getUserSettings(),
+  ]);
+  requireAnswer(rbacAnswered);
 }
 
 async function loadShowDataAndNavigate(): Promise<void> {
@@ -254,7 +267,7 @@ async function awaitWSConnect(): Promise<void> {
       loadTimer = setTimeout(resolve, 150);
     });
   }
-  await systemStore.getRbacRoles();
+  requireAnswer(await systemStore.getRbacRoles());
   await loadInitialUserData();
   await loadShowDataAndNavigate();
   loaded.value = true;
@@ -266,7 +279,7 @@ async function retryStartup(): Promise<void> {
     if (userStore.authToken) {
       userStore.setupTokenRefresh(await userStore.refreshToken());
     }
-    await systemStore.getSettings();
+    await loadSettings();
     connect();
     await awaitWSConnect();
   } catch (e) {

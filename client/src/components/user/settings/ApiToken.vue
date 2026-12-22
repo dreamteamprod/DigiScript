@@ -174,6 +174,8 @@ async function generateToken(): Promise<void> {
     log.error('Unable to generate API token:', error);
     // The server may have replaced the key before the reply was lost
     toast.error("Couldn't confirm whether the token was generated. Any old token may not work.");
+    // One shown earlier may be dead, and must not come back as the new one after a retry
+    newlyGeneratedToken.value = null;
     statusUnknown.value = true;
   } finally {
     loading.value = false;
@@ -193,6 +195,8 @@ async function regenerateToken(): Promise<void> {
     log.error('Unable to generate API token:', error);
     // The server may have replaced the key before the reply was lost
     toast.error("Couldn't confirm whether the token was generated. Any old token may not work.");
+    // One shown earlier may be dead, and must not come back as the new one after a retry
+    newlyGeneratedToken.value = null;
     statusUnknown.value = true;
   } finally {
     loading.value = false;
@@ -211,6 +215,7 @@ async function revokeToken(): Promise<void> {
   } catch (error) {
     log.error('Unable to revoke API token:', error);
     toast.error("Couldn't confirm whether the token was revoked. Check before relying on it.");
+    newlyGeneratedToken.value = null;
     statusUnknown.value = true;
   } finally {
     loading.value = false;

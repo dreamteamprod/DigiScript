@@ -485,6 +485,18 @@ describe('user store: a refresh which overlaps other changes', () => {
       expect(vi.getTimerCount()).toBe(1);
     });
 
+    it('retries after a minute when the server returned a 5xx', async () => {
+      fetchMock.mockImplementation(async () => refreshed());
+
+      loggedIn().setupTokenRefresh({
+        status: 'failed',
+        response: new Response('{}', { status: 502 }),
+      });
+      await vi.advanceTimersByTimeAsync(minute);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
     it('does not retry a refusal early', async () => {
       fetchMock.mockImplementation(async () => refreshed());
 
@@ -580,5 +592,43 @@ describe('user store: whether the server answered', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(status, {})));
 
     await expect(useUserStore().getCurrentUser()).resolves.toBe(answered);
+  });
+});
+
+describe('user store: login when the server fails', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('does not report success when the user cannot then be loaded', async () => {
+    fetchMock.mockImplementation(async (resource) => {
+      const url = String(resource);
+      if (url.endsWith('/auth/login')) return new Response('{"access_token":"a-token"}');
+      if (url.endsWith('/api/v1/auth')) return new Response('', { status: 502 });
+      return new Response('{}');
+    });
+    const store = useUserStore();
+
+    await expect(store.login('sam', 'password')).resolves.toBe(false);
+
+    expect(store.authToken).toBeNull();
+    expect(store.currentUser).toBeNull();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('says so when the reply is not JSON', async () => {
+    fetchMock.mockResolvedValue(new Response('<html></html>', { status: 502 }));
+
+    await expect(useUserStore().login('sam', 'password')).resolves.toBe(false);
+
+    expect(toast.error).toHaveBeenCalledWith('Unable to log in! The server returned an error.');
   });
 });
