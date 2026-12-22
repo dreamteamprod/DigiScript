@@ -213,9 +213,8 @@
 
 <script setup lang="ts">
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
-import type { BvTriggerableEvent } from 'bootstrap-vue-next';
 import { ref, computed, watch, onMounted } from 'vue';
-import type { BModal } from 'bootstrap-vue-next';
+import type { BModal, BvTriggerableEvent } from 'bootstrap-vue-next';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import log from 'loglevel';
