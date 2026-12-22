@@ -33,6 +33,21 @@ from utils.web.web_decorators import no_live_session, requires_show
 @ApiRoute("show/scene", ApiVersion.V1)
 class SceneController(BaseAPIController):
     @staticmethod
+    def _successors_in_act(session: Session, scene: Scene) -> List[Scene]:
+        """
+        Find the scenes which follow a scene within its act.
+
+        :param session: Database session
+        :param scene: The scene being followed
+        :returns: The following scenes, more than one if the chain has forked
+        """
+        return session.scalars(
+            select(Scene).where(
+                Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
+            )
+        ).all()
+
+    @staticmethod
     def _unlink_from_act(session: Session, scene: Scene):
         """
         Close the gap a scene leaves in its act's chain when it moves to another act.
@@ -40,11 +55,7 @@ class SceneController(BaseAPIController):
         :param session: Database session
         :param scene: The scene, still assigned to its old act
         """
-        successors = session.scalars(
-            select(Scene).where(
-                Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
-            )
-        ).all()
+        successors = SceneController._successors_in_act(session, scene)
         for successor in successors:
             successor.previous_scene_id = scene.previous_scene_id
 
@@ -288,14 +299,19 @@ class SceneController(BaseAPIController):
                             )
                             return
 
-                        # Only for a new link, so an already forked scene can
-                        # still be edited
-                        if (
-                            previous_scene_id != entry.previous_scene_id
-                            and has_successor(
+                        # An unchanged link is allowed, so an already forked scene
+                        # can still be edited. A link kept when moving act (one which
+                        # crossed acts) would be shared with the scenes left behind,
+                        # as they are relinked to it.
+                        if previous_scene_id != entry.previous_scene_id:
+                            forks = has_successor(
                                 session, Scene.previous_scene_id, previous_scene_id
                             )
-                        ):
+                        else:
+                            forks = act_id != entry.act_id and bool(
+                                self._successors_in_act(session, entry)
+                            )
+                        if forks:
                             self.set_status(400)
                             await self.finish(
                                 {"message": ERROR_PREVIOUS_SCENE_FOLLOWED}

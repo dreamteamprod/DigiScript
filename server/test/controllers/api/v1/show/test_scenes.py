@@ -327,3 +327,24 @@ class TestSceneChains(DigiScriptTestCase):
                 self.assertEqual(200, self._edit(name, self.act_1, "A").code)
         self.assertEqual(200, self._edit("C", self.act_1, "B").code)
         self.assertEqual(["A", "B", "C"], self._chain(self.act_1))
+
+    def test_moving_cross_act_scene_cannot_fork_chain(self):
+        # A link left between acts: B follows D, and C follows B
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["B"]).previous_scene_id = self.scenes["D"]
+            session.commit()
+
+        response = self._edit("B", self.act_2, "D")
+        self.assertEqual(400, response.code)
+        self.assertIn(b"already followed", response.body)
+        with self._app.get_db().sessionmaker() as session:
+            scene = session.get(Scene, self.scenes["C"])
+            self.assertEqual(self.scenes["B"], scene.previous_scene_id)
+
+    def test_moving_cross_act_scene_without_successor_is_allowed(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["C"]).previous_scene_id = self.scenes["D"]
+            session.commit()
+
+        self.assertEqual(200, self._edit("C", self.act_2, "D").code)
+        self.assertEqual(["D", "C"], self._chain(self.act_2))
