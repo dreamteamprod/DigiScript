@@ -50,15 +50,16 @@ def _get_flag(data, key):
 
 def _default_style_nulls(changes, current):
     """
-    Replace null values in a stage direction style update, as on creation.
+    Replace null flags, and a null colour for a disabled background, as on creation.
 
     Fields which were not sent are left out, so that they keep their stored value.
     A null background colour is only replaced if the background will be disabled,
-    so that an enabled background without a colour is still rejected.
+    so that an enabled background without a colour is still rejected. Other nulls
+    are left in place, to be rejected by the later checks.
 
     :param changes: Field values sent in the request
     :param current: Field values currently stored
-    :returns: A copy of the changes with defaults in place of nulls.
+    :returns: A copy of the changes with those defaults applied.
     """
     result = dict(changes)
     for field in ("bold", "italic", "underline", "enable_background_colour"):
@@ -118,7 +119,7 @@ def _patch_value_error(settings_type, changes, current):
     which is already stored.
 
     :param settings_type: Settings type of the stored override
-    :param changes: Field values sent in the request
+    :param changes: Field values sent in the request, after any defaults for nulls
     :param current: Field values currently stored
     :returns: An error message, or None if the changes are acceptable.
     """

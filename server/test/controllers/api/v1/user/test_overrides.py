@@ -730,6 +730,17 @@ class TestStageDirectionOverridesController(OverrideRequestMixin, DigiScriptTest
                 self.assertIs(False, settings["enable_background_colour"])
                 self.assertEqual("#000000", settings["background_colour"])
 
+    def test_patch_stage_direction_override_omitted_disabled_colour_is_kept(self):
+        """Test an omitted colour is kept while the background is disabled."""
+        self._store_settings(
+            enable_background_colour=False, background_colour="#123456"
+        )
+
+        response = self._send("PATCH", {"id": self.override_id, "text_format": "lower"})
+
+        self.assertEqual(200, response.code)
+        self.assertEqual("#123456", self._stored_settings()["background_colour"])
+
     def test_patch_stage_direction_override_null_enabled_background_colour(self):
         """Test a null colour is rejected if the background ends up enabled."""
         for name, stored_enabled, extra in (
