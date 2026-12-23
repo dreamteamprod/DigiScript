@@ -389,6 +389,24 @@ describe('user store: a refresh which overlaps other changes', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('goes on sharing a newer refresh when an older one finishes', async () => {
+    const answerFirst = holdRequest();
+    const answerSecond = holdRequest();
+    const store = loggedIn();
+
+    const first = store.refreshToken();
+    store._setToken('other-token');
+    const second = store.refreshToken();
+    answerFirst(refreshed());
+    await first;
+    const third = store.refreshToken();
+    answerSecond(refreshed());
+    await Promise.all([second, third]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    store._stopTokenRefresh();
+  });
+
   it('discards a token which arrives after logging out', async () => {
     const answer = holdRequest();
     const store = loggedIn();

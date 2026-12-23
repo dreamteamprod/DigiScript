@@ -187,12 +187,12 @@ export const useUserStore = defineStore('user', {
       if (!token) return { status: 'unauthorised' };
       if (pendingRefresh?.token === token) return pendingRefresh.promise;
 
-      const promise = this._requestRefresh(token);
-      pendingRefresh = { token, promise };
+      const refresh = { token, promise: this._requestRefresh(token) };
+      pendingRefresh = refresh;
       try {
-        return await promise;
+        return await refresh.promise;
       } finally {
-        if (pendingRefresh?.promise === promise) pendingRefresh = null;
+        if (pendingRefresh === refresh) pendingRefresh = null;
       }
     },
 
