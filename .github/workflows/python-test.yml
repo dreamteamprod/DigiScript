@@ -4,11 +4,14 @@ on:
   push:
     branches: [main]
 permissions:
-  checks: write
-  pull-requests: write
+  contents: read
 jobs:
   run-python-tests:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
     defaults:
       run:
         working-directory: ./server
@@ -42,24 +45,14 @@ jobs:
           check_name: 'Python Test Results'
           junit_files: '**/server/junit/*.xml'
 
-  sonarcloud:
-    name: SonarCloud Scan
-    needs: run-python-tests
+  client-coverage:
+    name: Client Coverage
     runs-on: ubuntu-latest
-    # Pull requests from forks are not given SONAR_TOKEN
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        working-directory: ./client
     steps:
       - uses: actions/checkout@v4
-        with:
-          # Full history is needed to work out which code is new
-          fetch-depth: 0
-      - name: Download server coverage
-        uses: actions/download-artifact@v4
-        with:
-          name: server-coverage
-          path: server
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           package_json_file: client/package.json
@@ -70,11 +63,48 @@ jobs:
           cache-dependency-path: 'client/pnpm-lock.yaml'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-        working-directory: ./client
-      - name: Run client tests with coverage
+      - name: Run tests with coverage
         run: pnpm run test:coverage
-        working-directory: ./client
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-coverage
+          path: client/coverage/lcov.info
+          retention-days: 1
+
+  # Keep project and dependency code out of this job: id-token lets any step in it
+  # obtain a SonarCloud token.
+  sonarcloud:
+    name: SonarCloud Scan
+    needs: [run-python-tests, client-coverage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    # Pull requests from forks cannot request an OIDC token
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history is needed to work out which code is new
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-coverage
+          path: server
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-coverage
+          path: client/coverage
+      - name: Authenticate with SonarCloud
+        id: auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+        with:
+          export-env: false
       - name: SonarCloud scan
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}
