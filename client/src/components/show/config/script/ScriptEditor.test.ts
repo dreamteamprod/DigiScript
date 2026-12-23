@@ -718,9 +718,18 @@ describe('ScriptEditor', () => {
         vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
         const save = vi.spyOn(store, method).mockResolvedValue(true);
         vi.mocked(store.loadScriptPage).mockResolvedValue(false);
+        const dialogs = w.vm as unknown as {
+          setCharDialog: { hide: () => void };
+          moveToSceneModal: { hide: () => void };
+        };
+        const hideCharacter = vi.spyOn(dialogs.setCharDialog, 'hide');
+        const hideScene = vi.spyOn(dialogs.moveToSceneModal, 'hide');
 
         expect(await vm(w).saveScript()).toBe(true);
         await flushPromises();
+
+        expect(hideCharacter).toHaveBeenCalled();
+        expect(hideScene).toHaveBeenCalled();
 
         expect(save).toHaveBeenCalledTimes(1);
         expect(toast.warning).toHaveBeenCalledWith('Page 1 was saved, but could not be reloaded.');

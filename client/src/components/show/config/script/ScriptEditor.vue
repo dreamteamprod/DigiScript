@@ -741,8 +741,9 @@ async function saveCutsOnly(): Promise<boolean> {
 }
 
 /** Saves one page of `saveScript`'s page loop. `'skipped'` when the page is empty or has
- * nothing to send, `'ok'` once it is saved and its local copy refreshed, `'failed'` if
- * the server rejected it (the caller reports that and stops). */
+ * nothing to send, `'ok'` once it is saved and its local copy refreshed (or dropped, if it
+ * could not be reloaded), `'failed'` if the server rejected it (the caller reports that and
+ * stops). */
 async function savePage(pageNo: number): Promise<'skipped' | 'ok' | 'failed'> {
   const tmpPage = scriptConfigStore.getTmpPage(pageNo);
   if (tmpPage.length === 0) return 'skipped';
@@ -780,7 +781,12 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | 'failed'> {
     // The local copy no longer matches what is stored, so it must not be edited or
     // saved again. It is fetched afresh when next needed
     scriptConfigStore.removePage(pageNo);
-    if (pageNo === currentPage.value) clearSelection();
+    if (pageNo === currentPage.value) {
+      // A bulk dialog open on those lines would have nothing left to apply to
+      setCharDialog.value?.hide();
+      moveToSceneModal.value?.hide();
+      clearSelection();
+    }
     toast.warning(`Page ${pageNo} was saved, but could not be reloaded.`);
   }
   return 'ok';
