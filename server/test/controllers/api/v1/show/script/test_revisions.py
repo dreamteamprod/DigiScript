@@ -996,7 +996,7 @@ class TestScriptRevisionBranchingWithLines(DigiScriptTestCase):
                 "id": None,
                 "act_id": self.act_id,
                 "scene_id": self.scene_id,
-                "page": 1,
+                "page": 2,
                 "line_type": 1,
                 "line_parts": [
                     {
@@ -1013,7 +1013,7 @@ class TestScriptRevisionBranchingWithLines(DigiScriptTestCase):
         ]
 
         response = self.fetch(
-            "/api/v1/show/script?page=1",
+            "/api/v1/show/script?page=2",
             method="POST",
             body=tornado.escape.json_encode(lines_rev2_additional),
             headers={"Authorization": f"Bearer {self.token}"},

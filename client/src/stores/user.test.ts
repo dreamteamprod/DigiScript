@@ -651,3 +651,53 @@ describe('user store: login when the server fails', () => {
     expect(toast.error).toHaveBeenCalledWith('Unable to log in! The server returned an error.');
   });
 });
+
+describe('user store: updateTablePageSize', () => {
+  const warning = "Couldn't remember your page size";
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('sends the new size alongside the others, and says nothing', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, {}));
+    const store = useUserStore();
+    store.userSettings = { table_page_sizes: { config_scenes: 50, config_acts: 10 } };
+
+    await store.updateTablePageSize('config_acts', 25);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(makeURL('/api/v1/user/settings'));
+    expect(init.method).toBe('PATCH');
+    expect(JSON.parse(init.body)).toEqual({
+      table_page_sizes: { config_scenes: 50, config_acts: 25 },
+    });
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the server rejects the save', () => Promise.resolve(response(500, { message: 'Boom' }))],
+    [
+      'the rejection has no JSON body',
+      () =>
+        Promise.resolve({
+          ...response(502, null),
+          json: () => Promise.reject(new SyntaxError('Unexpected token')),
+        }),
+    ],
+    ['the server cannot be reached', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('warns when %s', async (_, outcome) => {
+    fetchMock.mockImplementationOnce(outcome);
+
+    await expect(useUserStore().updateTablePageSize('config_acts', 25)).resolves.toBeUndefined();
+
+    expect(toast.warning).toHaveBeenCalledWith(warning);
+  });
+});
