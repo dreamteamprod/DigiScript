@@ -23,7 +23,7 @@ from models.script import (
     ScriptLineRevisionAssociation,
 )
 from utils.script.line_helpers import create_new_line, validate_line
-from utils.script.line_to_ydoc import numeric_page_keys
+from utils.script.line_to_ydoc import is_usable_page, numeric_page_keys
 
 
 if TYPE_CHECKING:
@@ -468,9 +468,9 @@ def _save_changed_line(
     curr_line = curr_assoc.line
     old_line_id = curr_line.id
     ctx.changed_pages.add(ctx.page_number)
-    # A line moved between pages leaves its old page too. `page` is
-    # nullable on legacy rows; a NULL is not a page anyone can be told about.
-    if curr_line.page is not None:
+    # A line moved between pages leaves its old page too. Legacy rows can hold
+    # NULL or a number below 1, which is not a page anyone can be told about.
+    if is_usable_page(curr_line.page):
         ctx.changed_pages.add(curr_line.page)
     _, line_object = create_new_line(
         session, ctx.revision, line_dict, previous_line, with_association=False
@@ -646,7 +646,9 @@ def _delete_marked_lines(ctx: _PageSaveContext, deleted_line_ids: list[int]) -> 
             )
             continue
         line = session.get(ScriptLine, deleted_id)
-        if not line or line.page != page_number:
+        # A line with no usable page is on no page of its own, so whichever page
+        # is saved first deletes it
+        if not line or (is_usable_page(line.page) and line.page != page_number):
             log.debug(
                 f"  [del] Skipping deleted_id={deleted_id}: "
                 f"line={'not found' if not line else f'page={line.page} != {page_number}'}"

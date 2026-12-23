@@ -36,6 +36,7 @@ from utils.script.line_to_ydoc import (
     build_ydoc,
     ensure_trailing_page,
     fetch_script_line_data,
+    fold_unusable_pages,
     numeric_page_keys,
 )
 from utils.script.ydoc_to_lines import _save_script_page, extract_lines_from_ydoc
@@ -1121,6 +1122,8 @@ class RoomManager:
                     doc.get("pages", type=pycrdt.Map)
                     doc.get("deleted_line_ids", type=pycrdt.Array)
                     doc.apply_update(data)
+                    # Before the trailing page check, as this can fill page 1
+                    fold_unusable_pages(doc)
                     # A draft checkpointed before the trailing-page rule existed may
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.

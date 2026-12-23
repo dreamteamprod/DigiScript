@@ -705,6 +705,82 @@ class TestScriptRoomSaveDraft(_ScriptTestSetup):
             lines = session.scalars(select(ScriptLine)).all()
         self.assertEqual(2, len(lines))
 
+    def _seed_chain(self, pages):
+        """Seed one line per entry of *pages*, linked in order; return their ids."""
+        ids = []
+        with self._app.get_db().sessionmaker() as session:
+            previous = None
+            for index, page in enumerate(pages):
+                previous = self._seed_line(
+                    session, previous, text=f"Line {index}", page=page
+                )
+                ids.append(previous.line_id)
+            session.commit()
+        return ids
+
+    def _stored_script(self):
+        """``(page, text)`` for each line of the revision, in linked-list order."""
+        with self._app.get_db().sessionmaker() as session:
+            assocs = session.scalars(
+                select(ScriptLineRevisionAssociation).where(
+                    ScriptLineRevisionAssociation.revision_id == self.revision_id
+                )
+            ).all()
+            by_id = {a.line_id: a for a in assocs}
+            current = next(a for a in assocs if a.previous_line_id is None)
+            script = []
+            while current:
+                script.append((current.line.page, current.line.line_parts[0].line_text))
+                current = by_id.get(current.next_line_id)
+            self.assertEqual(len(assocs), len(script))
+            return script
+
+    def _build_room(self):
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        return ScriptRoom(self.revision_id, build_ydoc(data, self.revision_id))
+
+    @gen_test
+    async def test_save_draft_gives_lines_without_a_usable_page_their_neighbours_page(
+        self,
+    ):
+        self._seed_chain([-1, 1, None, 1, 2, 0, 2])
+        room = self._build_room()
+
+        with self._app.get_db().sessionmaker() as session:
+            _, saved = await room.save_draft(session)
+
+        self.assertEqual([1, 2], saved)
+        self.assertEqual(
+            [(page, f"Line {i}") for i, page in enumerate([1, 1, 1, 1, 2, 2, 2])],
+            self._stored_script(),
+        )
+
+    @gen_test
+    async def test_save_draft_deletes_a_line_which_had_no_page(self):
+        ids = self._seed_chain([1, None, 1])
+        room = self._build_room()
+        del room.doc.get("pages", type=pycrdt.Map)["1"][1]
+        room.doc.get("deleted_line_ids", type=pycrdt.Array).append(str(ids[1]))
+
+        with self._app.get_db().sessionmaker() as session:
+            await room.save_draft(session)
+
+        self.assertEqual([(1, "Line 0"), (1, "Line 2")], self._stored_script())
+
+    @gen_test
+    async def test_save_draft_refuses_lines_written_to_page_zero(self):
+        doc = _build_empty_doc()
+        _add_line_to_doc(doc, "0", str(uuid.uuid4()))
+        room = ScriptRoom(self.revision_id, doc)
+
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertRaisesRegex(ValueError, "non-page key '0'"):
+                await room.save_draft(session)
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual([], session.scalars(select(ScriptLine)).all())
+
     @gen_test
     async def test_save_draft_leaves_the_doc_clean_and_names_the_pages_it_changed(self):
         """The id patch dirties the doc, so the reset must come after it — inside the
@@ -1553,6 +1629,33 @@ class TestRoomManagerCleanupStaleDrafts(_ScriptTestSetup):
 
 class TestRoomManagerLoadOrBuildDocRecovery(_ScriptTestSetup):
     """Tests for the corrupt-draft-file recovery path in ``_load_or_build_doc`` (Group F: F8)."""
+
+    @gen_test
+    async def test_a_stored_draft_with_pages_below_one_loads_and_saves(self):
+        """Older versions wrote these keys, and such a draft holds unsaved work."""
+        stored = _build_empty_doc()
+        _add_line_to_doc(stored, "0", str(uuid.uuid4()))
+        _add_line_to_doc(stored, "-1", str(uuid.uuid4()))
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(stored.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+        with self._app.get_db().sessionmaker() as session:
+            _, saved = await ScriptRoom(self.revision_id, doc).save_draft(session)
+
+        self.assertEqual([1], saved)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                [1, 1], [line.page for line in session.scalars(select(ScriptLine))]
+            )
 
     @gen_test
     async def test_corrupt_draft_file_falls_back_to_db_rebuild(self):
