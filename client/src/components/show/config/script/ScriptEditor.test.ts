@@ -9,6 +9,7 @@ import { mockCommonScriptStores } from './scriptEditorTestMocks';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import { useScriptStore } from '@/stores/script';
 import { useSystemStore } from '@/stores/system';
+import { useUserStore } from '@/stores/user';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
@@ -499,6 +500,29 @@ describe('ScriptEditor', () => {
       await saving;
       await flushPromises();
       expect(findButton(w, 'Cuts')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('does not autosave again once closed during a save', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        useUserStore().userSettings = {
+          enable_script_auto_save: true,
+          script_auto_save_interval: 1,
+        };
+        const { w, saveCuts, finish } = await startSlowCutSave();
+        w.unmount();
+        wrapper = null;
+        await finish();
+        // Newer cuts saved elsewhere, which the closed editor's own list would overwrite.
+        // Needed: without it a leaked tick has nothing to save, and this passes with the bug
+        useScriptStore().cuts = [42, 43];
+
+        vi.advanceTimersByTime(5 * 60_000);
+
+        expect(saveCuts).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('shows the saved cuts if cut mode ends while the save is in flight', async () => {
