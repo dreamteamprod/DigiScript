@@ -13,6 +13,9 @@ import {
   waitForModalClosed,
   confirmDialog,
   expectUnreachableToast,
+  apiLogin,
+  ADMIN_USERNAME,
+  ADMIN_PASSWORD,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -188,42 +191,43 @@ test('a page size which cannot be saved warns, and stays applied', async () => {
   await select.selectOption('15');
 });
 
-test('a page size change keeps sizes this tab has not fetched yet', async () => {
+test('a page size change keeps sizes this tab has not fetched yet', async ({ request }) => {
   const url = '**/api/v1/user/settings';
+  const select = page.locator('select#character-table-per-page');
+  const savedSize = (size: number) =>
+    page.waitForResponse(
+      (res) =>
+        res.request().method() === 'PATCH' &&
+        res.request().postDataJSON()?.table_page_sizes?.config_characters === size
+    );
+  const token = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
+
   // Hold back the refetch, so that this tab's copy of the settings stays out of date
   await page.route(url, (route) =>
     route.request().method() === 'GET' ? route.abort() : route.fallback()
   );
-  const isSave = (res: Response) =>
-    res.url().endsWith('/api/v1/user/settings') && res.request().method() === 'PATCH';
-
-  await Promise.all([
-    page.waitForResponse(isSave),
-    page.locator('select#character-table-per-page').selectOption('25'),
-  ]);
-  await page.getByRole('tab', { name: 'Character Groups' }).click();
-  await Promise.all([
-    page.waitForResponse(isSave),
-    page.locator('select#character-group-table-per-page').selectOption('50'),
-  ]);
-
+  const elsewhere = await request.patch(`${UI_BASE}/api/v1/user/settings`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { table_page_sizes: { config_cast: 50 } },
+  });
+  expect(elsewhere.ok()).toBe(true);
+  await Promise.all([savedSize(25), select.selectOption('25')]);
   await page.unroute(url);
-  const [saved] = await Promise.all([
-    page.waitForResponse(
-      (res) => res.url().endsWith('/api/v1/user/settings') && res.request().method() === 'GET'
-    ),
-    page.reload(),
-  ]);
-  expect((await saved.json()).table_page_sizes).toMatchObject({
+
+  const stored = await request.get(`${UI_BASE}/api/v1/user/settings`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect((await stored.json()).table_page_sizes).toMatchObject({
     config_characters: 25,
-    config_character_groups: 50,
+    config_cast: 50,
   });
 
-  await waitForAppReady(page);
-  await page.locator('select#character-table-per-page').selectOption('15');
-  await page.getByRole('tab', { name: 'Character Groups' }).click();
-  await page.locator('select#character-group-table-per-page').selectOption('15');
-  await page.getByRole('tab', { name: 'Characters', exact: true }).click();
+  // Put both tables back to the default for the tests which follow
+  await request.patch(`${UI_BASE}/api/v1/user/settings`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { table_page_sizes: { config_cast: 15 } },
+  });
+  await Promise.all([savedSize(15), select.selectOption('15')]);
 });
 
 // ── Character Merge ────────────────────────────────────────────────────────
