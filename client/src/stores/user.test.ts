@@ -684,10 +684,13 @@ describe('user store: updateTablePageSize', () => {
     vi.clearAllMocks();
   });
 
-  it('sends the new size alongside the others, and says nothing', async () => {
+  it.each([
+    ['other sizes are saved', { table_page_sizes: { config_scenes: 50, config_acts: 10 } }],
+    ['the settings are not loaded', {}],
+  ])('sends only the changed table and says nothing when %s', async (_, settings) => {
     fetchMock.mockResolvedValueOnce(response(200, {}));
     const store = useUserStore();
-    store.userSettings = { table_page_sizes: { config_scenes: 50, config_acts: 10 } };
+    store.userSettings = settings;
 
     await store.updateTablePageSize('config_acts', 25);
 
@@ -695,7 +698,7 @@ describe('user store: updateTablePageSize', () => {
     expect(url).toBe(makeURL('/api/v1/user/settings'));
     expect(init.method).toBe('PATCH');
     expect(JSON.parse(init.body)).toEqual({
-      table_page_sizes: { config_scenes: 50, config_acts: 25 },
+      table_page_sizes: { config_acts: 25 },
     });
     expect(toast.warning).not.toHaveBeenCalled();
   });

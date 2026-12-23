@@ -17,7 +17,10 @@ describe('UserSettingsConfig', () => {
     setActivePinia(createPinia());
   });
 
-  it('PATCHes exactly the current settings fields, with no stray keys', async () => {
+  it.each([
+    ['as first loaded', false],
+    ['after the settings are refetched', true],
+  ])('PATCHes exactly the fields the form edits %s', async (_, refetched) => {
     const userStore = useUserStore();
     userStore.userSettings = {
       enable_script_auto_save: true,
@@ -27,7 +30,7 @@ describe('UserSettingsConfig', () => {
       console_log_level: 'WARN',
       character_mru_sort: false,
       character_combined_dropdown: false,
-      table_page_sizes: null,
+      table_page_sizes: { config_cast: 50 },
       default_sd_text_colour: null,
       default_sd_background_colour: null,
       show_current_cue_footer: true,
@@ -41,6 +44,10 @@ describe('UserSettingsConfig', () => {
 
     const wrapper = mount(UserSettingsConfig);
     await flushPromises();
+    if (refetched) {
+      userStore.userSettings = { ...userStore.userSettings, script_auto_save_interval: 20 };
+      await flushPromises();
+    }
 
     // BForm doesn't resolve in this unit-test environment (no BVN resolver registered),
     // so it renders as a literal <bform> custom element rather than a real <form>.
@@ -52,8 +59,18 @@ describe('UserSettingsConfig', () => {
     expect(patchInit.method).toBe('PATCH');
 
     const sentBody = JSON.parse(patchInit.body as string);
-    expect(Object.keys(sentBody).sort()).toEqual(Object.keys(userStore.userSettings).sort());
-    expect(sentBody.preferred_ui).toBeUndefined();
+    // The page sizes and colours are saved from elsewhere, so sending them back could
+    // overwrite a newer value
+    expect(sentBody).toEqual({
+      enable_script_auto_save: true,
+      script_auto_save_interval: refetched ? 20 : 15,
+      cue_position_right: true,
+      script_text_alignment: 2,
+      console_log_level: 'WARN',
+      character_mru_sort: false,
+      character_combined_dropdown: false,
+      show_current_cue_footer: true,
+    });
 
     vi.unstubAllGlobals();
   });

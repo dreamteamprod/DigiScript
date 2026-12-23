@@ -177,6 +177,16 @@ const defaultState = (): FormSettings => ({
   show_current_cue_footer: true,
 });
 
+/**
+ * The fields this form edits, taken from the stored settings. The others are left out, so that
+ * saving the form cannot put back an out of date value for them.
+ */
+function formSettings(): FormSettings {
+  const settings = { ...defaultState(), ...(userStore.userSettings as Partial<FormSettings>) };
+  const keys = Object.keys(defaultState()) as Array<keyof FormSettings>;
+  return Object.fromEntries(keys.map((key) => [key, settings[key]])) as FormSettings;
+}
+
 const state = ref<FormSettings>(defaultState());
 
 const textAlignmentOptions: Array<{ value: number; text: string }> = [
@@ -219,9 +229,8 @@ const formDirty = computed(
 
 function resetForm(): void {
   loaded.value = false;
-  const settings = userStore.userSettings as FormSettings;
-  savedSettings.value = { ...defaultState(), ...settings };
-  state.value = { ...defaultState(), ...settings };
+  savedSettings.value = formSettings();
+  state.value = formSettings();
   v$.value.$reset();
   loaded.value = true;
 }
@@ -229,9 +238,8 @@ function resetForm(): void {
 watch(() => userStore.userSettings, resetForm, { deep: true });
 
 onMounted(() => {
-  const settings = userStore.userSettings as FormSettings;
-  savedSettings.value = { ...defaultState(), ...settings };
-  state.value = { ...defaultState(), ...settings };
+  savedSettings.value = formSettings();
+  state.value = formSettings();
   loaded.value = true;
 });
 
