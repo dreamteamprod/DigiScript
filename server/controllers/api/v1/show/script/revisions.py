@@ -7,6 +7,7 @@ from tornado.web import MissingArgumentError
 
 from controllers.api.constants import (
     ERROR_DESCRIPTION_MISSING,
+    ERROR_REVISION_SWITCH_BLOCKED,
     ERROR_ROOM_OPEN_LOAD,
     ERROR_ROOM_OPEN_OR_DRAFT,
     ERROR_SCRIPT_NOT_FOUND,
@@ -23,12 +24,25 @@ from models.script import (
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
+from models.session import Session
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import ScriptRevisionsSchema
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
+
+
+def _has_script_writer(session) -> bool:
+    """Cutters and classic editors work against the current revision without a room."""
+    return (
+        session.scalar(
+            select(Session.internal_id)
+            .where(Session.is_cutting | Session.is_editor)
+            .limit(1)
+        )
+        is not None
+    )
 
 
 def _revision_is_locked(session, application, rev_id: int) -> bool:
@@ -144,6 +158,11 @@ class ScriptRevisionsController(BaseAPIController):
                 if _revision_is_locked(session, self.application, parent_rev.id):
                     self.set_status(409)
                     await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
+                    return
+
+                if set_as_current and _has_script_writer(session):
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_REVISION_SWITCH_BLOCKED})
                     return
 
                 max_rev = session.scalar(
@@ -266,6 +285,11 @@ class ScriptRevisionsController(BaseAPIController):
                 if _revision_is_locked(session, self.application, rev.id):
                     self.set_status(409)
                     await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
+                    return
+
+                if script.current_revision == rev.id and _has_script_writer(session):
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_REVISION_SWITCH_BLOCKED})
                     return
 
                 changed_rev = False
@@ -392,6 +416,11 @@ class ScriptCurrentRevisionController(BaseAPIController):
                 ):
                     self.set_status(409)
                     await self.finish({"message": ERROR_ROOM_OPEN_LOAD})
+                    return
+
+                if _has_script_writer(session):
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_REVISION_SWITCH_BLOCKED})
                     return
 
                 script.current_revision = new_rev.id
