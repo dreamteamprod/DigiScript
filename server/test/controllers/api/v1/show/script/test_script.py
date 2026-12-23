@@ -2492,6 +2492,14 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
         with self._app.get_db().sessionmaker() as session:
             return session.scalars(select(ScriptLine.id)).one()
 
+    def _seed_lines(self, *pages):
+        """POST one line for each entry, grouped by page, and return their ids."""
+        for page in sorted(set(pages)):
+            lines = [self._make_line(page, None) for p in pages if p == page]
+            self.assertEqual(200, self._send("POST", page, lines).code)
+        with self._app.get_db().sessionmaker() as session:
+            return session.scalars(select(ScriptLine.id).order_by(ScriptLine.id)).all()
+
     def _assert_rejected(self, response, message, before):
         self.assertEqual(400, response.code)
         self.assertEqual(message, tornado.escape.json_decode(response.body)["message"])
@@ -2535,29 +2543,70 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
                 )
 
     def test_patch_line_for_a_different_page_than_requested_is_rejected(self):
-        line_id = self._seed_first_page()
+        line_id, second_id = self._seed_lines(1, 1)
         before = self._snapshot()
         # A valid change first, so the rejection has something to roll back
         valid = self._make_line(1, line_id, text="Changed")
         cases = {
             "added": self._make_line(0, None),
             "inserted": self._make_line(0, None),
-            "updated": self._make_line(0, line_id),
+            "updated": self._make_line(0, second_id),
         }
 
         for change, bad_line in cases.items():
             with self.subTest(change=change):
-                if change == "updated":
-                    lines = [bad_line]
-                    status = {"added": [], "updated": [0], "inserted": []}
-                else:
-                    lines = [valid, bad_line]
-                    status = {"added": [], "updated": [0], "inserted": []}
-                    status[change] = [1]
-                status["deleted"] = []
+                lines = [valid, bad_line]
+                status = {"added": [], "updated": [0], "inserted": [], "deleted": []}
+                status[change].append(1)
 
                 self._assert_rejected(
                     self._send("PATCH", 1, {"page": lines, "status": status}),
                     "Line page does not match the requested page",
                     before,
                 )
+
+    def test_patch_cannot_put_an_existing_line_on_another_page(self):
+        """Otherwise any page number can be created, and compiling walks every
+        page up to the highest one on the event loop."""
+        _, second_id = self._seed_lines(1, 2)
+        before = self._snapshot()
+        cases = {
+            "moved": ([self._make_line(40000, second_id)], {"updated": [0]}),
+            "added after an unchanged line": (
+                [self._make_line(2, second_id), self._make_line(5000, None)],
+                {"added": [1]},
+            ),
+        }
+        pages = {"moved": 40000, "added after an unchanged line": 5000}
+
+        for name, (lines, changes) in cases.items():
+            with self.subTest(name):
+                status = {"added": [], "updated": [], "deleted": [], "inserted": []}
+                status.update(changes)
+                self._assert_rejected(
+                    self._send("PATCH", pages[name], {"page": lines, "status": status}),
+                    "Line is not stored on the requested page",
+                    before,
+                )
+
+    def test_page_too_large_to_store_is_rejected(self):
+        before = self._snapshot()
+
+        for method, body in (("GET", None), ("POST", []), ("PATCH", {})):
+            with self.subTest(method=method):
+                self._assert_rejected(
+                    self._send(method, 2**63, body),
+                    "Page must be a whole number of 1 or more",
+                    before,
+                )
+
+    def test_patch_of_a_later_page_with_no_lines_is_rejected(self):
+        self._seed_lines(1, 2)
+        before = self._snapshot()
+        status = {"added": [], "updated": [], "deleted": [], "inserted": []}
+
+        self._assert_rejected(
+            self._send("PATCH", 2, {"page": [], "status": status}),
+            "Cannot establish line order as first line has no ID",
+            before,
+        )

@@ -172,6 +172,52 @@ class TestScriptModels(DigiScriptTestCase):
             with gzip.open(compiled.data_path) as compiled_file:
                 self.assertEqual({}, json.load(compiled_file))
 
+    @gen_test
+    async def test_compile_script_includes_every_page_from_one(self):
+        """Every page from 1 to the highest is compiled, and nothing below it."""
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.flush()
+
+            script = Script(show_id=show.id)
+            session.add(script)
+            session.flush()
+
+            revision = ScriptRevision(
+                script_id=script.id, revision=1, description="Test Revision"
+            )
+            first, second, stray = (
+                ScriptLine(page=page, line_type=ScriptLineType.DIALOGUE)
+                for page in (1, 2, -1)
+            )
+            session.add_all([revision, first, second, stray])
+            session.flush()
+            associations = {
+                line: ScriptLineRevisionAssociation(
+                    revision_id=revision.id, line_id=line.id
+                )
+                for line in (first, second, stray)
+            }
+            session.add_all(associations.values())
+            session.flush()
+            associations[first].next_line_id = second.id
+            associations[second].previous_line_id = first.id
+            session.commit()
+            revision_id = revision.id
+            expected = {"1": [first.id], "2": [second.id]}
+
+        await CompiledScript.compile_script(self._app, revision_id)
+
+        with self._app.get_db().sessionmaker() as session:
+            compiled = session.get(CompiledScript, revision_id)
+            with gzip.open(compiled.data_path) as compiled_file:
+                pages = json.load(compiled_file)
+        self.assertEqual(
+            expected,
+            {page: [line["id"] for line in lines] for page, lines in pages.items()},
+        )
+
     def test_load_compiled_script_returns_data(self):
         """Test that CompiledScript.load_compiled_script() returns script data.
 
