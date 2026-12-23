@@ -669,7 +669,7 @@ describe('user store: updateTablePageSize', () => {
   it('sends the new size alongside the others, and says nothing', async () => {
     fetchMock.mockResolvedValueOnce(response(200, {}));
     const store = useUserStore();
-    store.userSettings = { table_page_sizes: { config_scenes: 50 } };
+    store.userSettings = { table_page_sizes: { config_scenes: 50, config_acts: 10 } };
 
     await store.updateTablePageSize('config_acts', 25);
 
