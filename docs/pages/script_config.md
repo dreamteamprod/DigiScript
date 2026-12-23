@@ -250,7 +250,9 @@ Click the green plus button in the line editor to add additional line parts. The
 
 #### Page Navigation
 
-Use the **Prev Page** and **Next Page** buttons at the top of the editor to navigate between pages of your script as it grows.
+Use the **Prev Page** and **Next Page** buttons at the top of the editor to navigate between pages of your script as it grows, or **Go to Page** to jump straight to one. Page numbers are whole numbers starting at 1.
+
+In the classic editor, a page which cannot be loaded is not opened for editing: you stay on the page you were on. If it is the page the editor is opening on, or reloading after you save it or stop editing, you are shown **Unable to load page** with a **Retry** button instead.
 
 #### Cut Mode
 

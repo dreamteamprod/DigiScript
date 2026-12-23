@@ -704,21 +704,40 @@ describe('ScriptEditor', () => {
       expect(toast.warning).not.toHaveBeenCalled();
     });
 
-    it('warns, and still counts the save, when a saved page cannot be reloaded', async () => {
-      const w = await mountWithAChange();
-      const store = useScriptStore();
-      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
-      vi.spyOn(store, 'saveChangedPage').mockResolvedValue(true);
-      vi.mocked(store.loadScriptPage).mockResolvedValue(false);
-      const reset = vi.spyOn(useScriptConfigStore(), 'resetTracking');
+    it.each([
+      ['a changed page', [makeLine(1)], 'saveChangedPage'],
+      ['a new page', [], 'saveNewPage'],
+    ] as const)(
+      'offers a retry when %s is saved but cannot be reloaded',
+      async (_, saved, method) => {
+        seedSavedPage(1, [...saved]);
+        const w = await mountEditor();
+        useScriptConfigStore().addBlankLine(1, makeLine(null));
+        await flushPromises();
+        const store = useScriptStore();
+        vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+        const save = vi.spyOn(store, method).mockResolvedValue(true);
+        vi.mocked(store.loadScriptPage).mockResolvedValue(false);
+        const dialogs = w.vm as unknown as {
+          setCharDialog: { hide: () => void };
+          moveToSceneModal: { hide: () => void };
+        };
+        const hideCharacter = vi.spyOn(dialogs.setCharDialog, 'hide');
+        const hideScene = vi.spyOn(dialogs.moveToSceneModal, 'hide');
 
-      expect(await vm(w).saveScript()).toBe(true);
+        expect(await vm(w).saveScript()).toBe(true);
+        await flushPromises();
 
-      expect(toast.warning).toHaveBeenCalledWith(
-        'Page 1 was saved, but could not be reloaded. Reload the page before editing further.'
-      );
-      expect(reset).toHaveBeenCalledWith(1);
-    });
+        expect(hideCharacter).toHaveBeenCalled();
+        expect(hideScene).toHaveBeenCalled();
+
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(toast.warning).toHaveBeenCalledWith('Page 1 was saved, but could not be reloaded.');
+        expect(useScriptConfigStore().tmpScript['1']).toBeUndefined();
+        expect(w.text()).toContain('Unable to load page 1.');
+        expect(w.text()).not.toContain('Add Dialogue');
+      }
+    );
 
     it.each([
       ['rejected', false, 0],
@@ -874,6 +893,220 @@ describe('ScriptEditor', () => {
       await flushPromises();
 
       expect(vm(w).firstInvalidLine).not.toBeNull();
+    });
+  });
+
+  describe('page navigation', () => {
+    type Navigation = {
+      currentPage: number;
+      pageInputNo: number | string;
+      pageError: string | null;
+      changingPage: boolean;
+      goToPage: () => Promise<void>;
+      incrPage: () => Promise<void>;
+      decrPage: () => Promise<void>;
+    };
+    const nav = (w: VueWrapper) => w.vm as unknown as Navigation;
+
+    /** Every page loads except the given ones. */
+    function failPages(...pages: number[]): void {
+      vi.mocked(useScriptStore().loadScriptPage).mockImplementation(
+        async (page) => !pages.includes(Number(page))
+      );
+    }
+
+    it.each([1.5, 0, -1, ''])('refuses to go to page %j', async (page) => {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      const load = vi.mocked(useScriptStore().loadScriptPage);
+      load.mockClear();
+
+      nav(w).pageInputNo = page;
+      await nav(w).goToPage();
+
+      expect(load).not.toHaveBeenCalled();
+      expect(nav(w).currentPage).toBe(1);
+      expect(nav(w).pageError).toBe('Enter a whole page number of 1 or more.');
+    });
+
+    it('stays put, and says why, when the target page cannot be loaded', async () => {
+      const w = await mountEditor();
+      failPages(9);
+
+      nav(w).pageInputNo = 9;
+      await nav(w).goToPage();
+
+      expect(nav(w).currentPage).toBe(1);
+      expect(nav(w).pageError).toContain('Could not load that page');
+      expect(nav(w).changingPage).toBe(false);
+      expect(useScriptConfigStore().tmpScript['9']).toBeUndefined();
+    });
+
+    it('goes to the page when only its neighbours fail to load', async () => {
+      const w = await mountEditor();
+      failPages(8, 10);
+
+      nav(w).pageInputNo = 9;
+      await nav(w).goToPage();
+
+      expect(nav(w).currentPage).toBe(9);
+      expect(nav(w).pageError).toBeNull();
+    });
+
+    it('does not move to a next or previous page which cannot be loaded', async () => {
+      localStorage.setItem('scriptEditPage', '3');
+      failPages(2, 4);
+      const w = await mountEditor();
+
+      await nav(w).incrPage();
+      await nav(w).decrPage();
+
+      expect(nav(w).currentPage).toBe(3);
+      expect(toast.error).toHaveBeenCalledWith('Unable to load page 4. Please try again.');
+      expect(toast.error).toHaveBeenCalledWith('Unable to load page 2. Please try again.');
+    });
+
+    it('asks again for a page whose preload failed', async () => {
+      failPages(2);
+      const w = await mountEditor();
+      failPages();
+
+      await nav(w).incrPage();
+
+      expect(nav(w).currentPage).toBe(2);
+      expect(useScriptConfigStore().tmpScript['2']).toEqual([]);
+    });
+
+    it.each(['1.5', '0', 'nonsense'])('opens page 1 for a stored page of %s', async (stored) => {
+      localStorage.setItem('scriptEditPage', stored);
+      const w = await mountEditor();
+
+      expect(nav(w).currentPage).toBe(1);
+    });
+
+    it('offers a retry, and no way to add lines, when the page fails to load', async () => {
+      localStorage.setItem('scriptEditPage', '3');
+      failPages(3);
+      const w = await mountEditor();
+
+      expect(nav(w).currentPage).toBe(3);
+      expect(w.text()).toContain('Unable to load page 3.');
+      expect(w.text()).not.toContain('Add Dialogue');
+
+      failPages();
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Retry')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(w.text()).not.toContain('Unable to load page');
+      expect(w.text()).toContain('Add Dialogue');
+    });
+
+    it.each([
+      ['next', 1, 2],
+      ['previous', 3, 2],
+    ])(
+      'does not open Move to Scene when the %s page cannot be loaded',
+      async (_, current, failing) => {
+        localStorage.setItem('scriptEditPage', String(current));
+        seedSavedPage(current, [makeLine(1)]);
+        failPages(failing);
+        const w = await mountEditor();
+        vm(w).onToggleSelect(0);
+        const editor = w.vm as unknown as {
+          openMoveToSceneDialog: () => Promise<void>;
+          moveToSceneModal: { show: () => void };
+        };
+        const show = vi.spyOn(editor.moveToSceneModal, 'show');
+
+        await editor.openMoveToSceneDialog();
+
+        expect(show).not.toHaveBeenCalled();
+        expect(toast.error).toHaveBeenCalledWith(
+          'Unable to load the surrounding pages. Please try again.'
+        );
+      }
+    );
+
+    /** Holds back every load of `page` until the returned function says how it ended. */
+    function deferPage(page: number): (ok: boolean) => Promise<void> {
+      const waiting: ((ok: boolean) => void)[] = [];
+      vi.mocked(useScriptStore().loadScriptPage).mockImplementation((requested) =>
+        Number(requested) === page
+          ? new Promise<boolean>((resolve) => waiting.push(resolve))
+          : Promise.resolve(true)
+      );
+      return async (ok) => {
+        waiting.splice(0).forEach((resolve) => resolve(ok));
+        await flushPromises();
+      };
+    }
+
+    it.each([
+      ['Next', 4, 'Prev', 2],
+      ['Prev', 2, 'Next', 4],
+    ])(
+      'ignores a slow %s once the user has gone the other way',
+      async (slow, slowPage, other, expected) => {
+        localStorage.setItem('scriptEditPage', '3');
+        const w = await mountEditor();
+        useScriptConfigStore().removePage(slowPage);
+        const finish = deferPage(slowPage);
+        const press = { Next: () => nav(w).incrPage(), Prev: () => nav(w).decrPage() };
+
+        const pending = press[slow as 'Next' | 'Prev']();
+        await press[other as 'Next' | 'Prev']();
+        await finish(true);
+        await pending;
+
+        expect(nav(w).currentPage).toBe(expected);
+      }
+    );
+
+    it('does not replace a page which a second load finds already edited', async () => {
+      const w = await mountEditor();
+      useScriptConfigStore().removePage(2);
+      const waiting: ((ok: boolean) => void)[] = [];
+      vi.mocked(useScriptStore().loadScriptPage).mockImplementation(
+        () => new Promise<boolean>((resolve) => waiting.push(resolve))
+      );
+
+      const presses = [nav(w).incrPage(), nav(w).incrPage()];
+      waiting[0]!(true);
+      await flushPromises();
+      useScriptConfigStore().addBlankLine(2, makeLine(null, { page: 2 }));
+      waiting[1]!(true);
+      await flushPromises();
+      waiting.forEach((resolve) => resolve(true));
+      await Promise.all(presses);
+
+      expect(useScriptConfigStore().getTmpPage(2)).toHaveLength(1);
+    });
+
+    it('does not pull the user back when they leave during a slow Retry', async () => {
+      localStorage.setItem('scriptEditPage', '3');
+      failPages(3);
+      const w = await mountEditor();
+      const finish = deferPage(3);
+
+      const retry = (w.vm as unknown as { retryPageLoad: () => Promise<void> }).retryPageLoad();
+      await nav(w).decrPage();
+      await finish(true);
+      await retry;
+
+      expect(nav(w).currentPage).toBe(2);
+    });
+
+    it('offers a retry when the page cannot be reloaded after editing stops', async () => {
+      const w = await mountEditor();
+      failPages(1);
+
+      await (w.vm as unknown as { stopEditing: () => Promise<unknown> }).stopEditing();
+      await flushPromises();
+
+      expect(w.text()).toContain('Unable to load page 1.');
     });
   });
 });

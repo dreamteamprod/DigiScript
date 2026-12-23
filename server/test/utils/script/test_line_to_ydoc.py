@@ -11,9 +11,11 @@ import pycrdt
 import pytest
 
 from utils.script.line_to_ydoc import (
+    _fill_line_map,
     backfill_uids,
     build_ydoc,
     ensure_trailing_page,
+    fold_unusable_pages,
     numeric_page_keys,
 )
 
@@ -54,6 +56,12 @@ def _make_line_data(
             "line_parts": parts,
         },
     }
+
+
+def _page_ids(doc):
+    """The line ids on each page of a built doc."""
+    pages = doc.get("pages", type=pycrdt.Map)
+    return {key: [line["_id"] for line in pages[key]] for key in pages.keys()}
 
 
 class TestBuildYdocEmpty:
@@ -191,13 +199,27 @@ class TestBuildYdocLineParts:
 
 
 class TestBuildYdocNullHandling:
-    def test_null_page_becomes_page_zero(self):
-        data = [_make_line_data(line_id=1, page=None)]
+    @pytest.mark.parametrize("page", [None, 0, -2])
+    def test_leading_line_without_a_usable_page_goes_on_page_one(self, page):
+        data = [
+            _make_line_data(line_id=1, page=page, next_line_id=2),
+            _make_line_data(line_id=2, page=1, previous_line_id=1),
+        ]
         doc = build_ydoc(data, revision_id=1)
 
-        pages = doc.get("pages", type=pycrdt.Map)
-        assert "0" in pages
-        assert len(pages["0"]) == 1
+        assert _page_ids(doc) == {"1": ["1", "2"], "2": []}
+
+    @pytest.mark.parametrize("page", [None, 0, -2])
+    def test_line_without_a_usable_page_joins_the_previous_lines_page(self, page):
+        data = [
+            _make_line_data(line_id=1, page=1, next_line_id=2),
+            _make_line_data(line_id=2, page=2, previous_line_id=1, next_line_id=3),
+            _make_line_data(line_id=3, page=page, previous_line_id=2, next_line_id=4),
+            _make_line_data(line_id=4, page=2, previous_line_id=3),
+        ]
+        doc = build_ydoc(data, revision_id=1)
+
+        assert _page_ids(doc) == {"1": ["1"], "2": ["2", "3", "4"], "3": []}
 
     def test_null_act_id_becomes_zero(self):
         data = [_make_line_data(line_id=1, act_id=None)]
@@ -587,8 +609,8 @@ class TestNumericPageKeys:
             pages[key] = pycrdt.Array()
 
         # "01" would read as page 1 beside a real "1"; "٣" is a digit int() accepts
-        # but pages[str(3)] can never find; "0" is the canonical form of page 0.
-        assert sorted(numeric_page_keys(pages)) == ["0", "1", "10"]
+        # but pages[str(3)] can never find; pages start at 1.
+        assert sorted(numeric_page_keys(pages)) == ["1", "10"]
 
     def test_a_stray_key_does_not_confuse_the_trailing_page_check(self):
         doc = build_ydoc([], revision_id=1)
@@ -676,6 +698,65 @@ class TestRepairAndBackfill:
         backfill_uids(doc)
 
         assert line["_uid"] == "7"
+
+
+class TestFoldUnusablePages:
+    def test_lines_the_database_does_not_hold_go_to_the_start_of_page_one(self):
+        doc = build_ydoc(
+            [
+                _make_line_data(line_id=1, page=1, next_line_id=2),
+                _make_line_data(line_id=2, page=2, previous_line_id=1),
+            ],
+            revision_id=1,
+        )
+        pages = doc.get("pages", type=pycrdt.Map)
+        for key, line_id in (("0", 3), ("-1", 4)):
+            pages[key] = pycrdt.Array()
+            pages[key].append(pycrdt.Map())
+            _fill_line_map(pages[key][0], _make_line_data(line_id=line_id)["line"])
+
+        fold_unusable_pages(doc, [], 1)
+
+        assert _page_ids(doc) == {"1": ["4", "3", "1"], "2": ["2"], "3": []}
+        moved = pages["1"][0]
+        assert moved["_uid"] == "4"
+        assert moved["parts"][0]["_id"] == "40"
+        assert str(moved["parts"][0]["line_text"]) == "Line 4 text"
+
+    def test_page_one_is_created_and_empty_stray_pages_are_dropped(self):
+        doc = pycrdt.Doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        pages["-3"] = pycrdt.Array()
+        pages["0"] = pycrdt.Array()
+        pages["0"].append(pycrdt.Map())
+        _fill_line_map(pages["0"][0], _make_line_data(line_id=1)["line"])
+
+        fold_unusable_pages(doc, [], 1)
+
+        assert _page_ids(doc) == {"1": ["1"]}
+
+    @pytest.mark.parametrize("second_id", [None, "1"])
+    def test_items_without_a_unique_id_are_left_for_save_to_refuse(self, second_id):
+        doc = pycrdt.Doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        pages["0"] = pycrdt.Array()
+        pages["0"].append(pycrdt.Map())
+        _fill_line_map(pages["0"][0], _make_line_data(line_id=1)["line"])
+        pages["0"].append(pycrdt.Map({"_id": second_id} if second_id else {}))
+
+        fold_unusable_pages(doc, [], 1)
+
+        assert list(pages.keys()) == ["0"]
+        assert len(pages["0"]) == 2
+
+    def test_content_which_is_not_a_page_array_is_left_for_save_to_refuse(self):
+        doc = pycrdt.Doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        pages["0"] = pycrdt.Map({"junk": "value"})
+
+        fold_unusable_pages(doc, [], 1)
+
+        assert "0" in pages
 
 
 class TestEnsureTrailingPageConcurrency:

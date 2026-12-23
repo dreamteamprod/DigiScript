@@ -10,6 +10,7 @@ all necessary data before Phase B runs in an executor.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 import pycrdt
@@ -81,6 +82,14 @@ def _or_zero(value):
     return value if value is not None else 0
 
 
+def is_usable_page(page: int | None) -> bool:
+    """Whether a stored page number names a real page (pages start at 1).
+
+    Older rows can hold NULL, 0 or a negative number.
+    """
+    return page is not None and page >= 1
+
+
 def _walk_linked_list(script_data: list[dict], revision_id: int):
     """Yield each script line's data in linked-list order, starting at the head.
 
@@ -150,6 +159,10 @@ def _fill_part_map(part_map: pycrdt.Map, part_data: dict) -> None:
 def _build_ydoc_content(script_data: list[dict], revision_id: int) -> pycrdt.Doc:
     """Build a Y.Doc holding the script's lines (no trailing page — see build_ydoc).
 
+    A line without a usable page joins the page of the line before it (page 1 if
+    there is none), which keeps the script order. Saving the draft then stores
+    that page on the line.
+
     CPU-bound — safe to run in a background thread via run_in_executor.
     No SQLAlchemy Session or ORM objects are used.
 
@@ -172,9 +185,16 @@ def _build_ydoc_content(script_data: list[dict], revision_id: int) -> pycrdt.Doc
     for entry in _walk_linked_list(script_data, revision_id):
         line_data = entry["line"]
         page = line_data["page"]
+        if is_usable_page(page):
+            page_key = str(page)
+        else:
+            page_key = current_page or "1"
+            get_logger().warning(
+                f"build_ydoc: line {entry['line_id']} has page {page!r}; "
+                f"placing it on page {page_key}"
+            )
 
         # Create new page array if page changed
-        page_key = str(page) if page is not None else "0"
         if page_key != current_page:
             current_page = page_key
             current_page_array = pycrdt.Array()
@@ -188,11 +208,14 @@ def _build_ydoc_content(script_data: list[dict], revision_id: int) -> pycrdt.Doc
 
 
 def numeric_page_keys(pages: pycrdt.Map) -> list[str]:
-    """The page keys of a ``pages`` map that are canonical page numbers.
+    """The page keys of a ``pages`` map that are canonical page numbers of 1 or more.
 
     The one definition of "a page key" shared by the trailing-page check, save and
     the extractor, so a stray key is ignored everywhere rather than tolerated in one
-    place and raising in another. Canonical means ``str(int(key)) == key``: that
+    place and raising in another. Pages start at 1, so ``"0"`` is not one, and save
+    refuses to drop a non-empty array or map filed under it.
+
+    Canonical means ``str(int(key)) == key``: that
     excludes ``"01"`` (which ``int()`` reads as page 1 next to a real ``"1"``) and
     keys such as ``"٣"`` (ASCII-only, since ``int()`` accepts non-ASCII digits but
     ``pages[str(n)]`` would then never find them).
@@ -204,7 +227,183 @@ def numeric_page_keys(pages: pycrdt.Map) -> list[str]:
         and key.isascii()
         and key.isdecimal()
         and str(int(key)) == key
+        and int(key) >= 1
     ]
+
+
+def _unusable_page_keys(pages: pycrdt.Map) -> list[str]:
+    """Keys which are whole numbers below 1, in ascending page order."""
+    return sorted(
+        (
+            key
+            for key in pages.keys()
+            if key == "0" or re.fullmatch(r"-[1-9]\d*", key, re.ASCII)
+        ),
+        key=int,
+    )
+
+
+def _clone_shared(value):
+    """Copy a shared type into a new, unintegrated one (Yjs cannot move them)."""
+    if isinstance(value, pycrdt.Map):
+        return pycrdt.Map({key: _clone_shared(value[key]) for key in value.keys()})
+    if isinstance(value, pycrdt.Array):
+        return pycrdt.Array([_clone_shared(item) for item in value])
+    if isinstance(value, pycrdt.Text):
+        return pycrdt.Text(str(value))
+    return value
+
+
+def _page_arrays(pages: pycrdt.Map) -> list[tuple[str, pycrdt.Array]]:
+    """``(key, array)`` for each well-formed page, in page order."""
+    return [
+        (key, pages[key])
+        for key in sorted(numeric_page_keys(pages), key=int)
+        if isinstance(pages[key], pycrdt.Array)
+    ]
+
+
+def _line_id(line) -> str | None:
+    """The ``_id`` of an item in a page array, or None if it has none."""
+    if isinstance(line, pycrdt.Map) and "_id" in line:
+        return str(line["_id"])
+    return None
+
+
+class _DraftLines:
+    """Where each line of a draft is, held in plain Python.
+
+    Reading a line out of a Y.Array is slow enough that searching the draft again
+    for every line moved would stall the event loop on a long script.
+    """
+
+    def __init__(self, pages: pycrdt.Map):
+        self.pages = pages
+        self.ids = {
+            key: [_line_id(line) for line in array]
+            for key, array in _page_arrays(pages)
+        }
+        self.page_of = {
+            line_id: key for key, ids in self.ids.items() for line_id in ids if line_id
+        }
+
+    def insert(
+        self,
+        line: pycrdt.Map,
+        line_id: str,
+        after: str | None,
+        page_key: str | None,
+    ) -> bool:
+        """Insert *line* into the draft.
+
+        :param line_id: The id of *line*.
+        :param after: Id of the line it follows, if there is one.
+        :param page_key: The page it must be on. None to stay with the line before
+            it, or go to page 1 if the draft holds none.
+        :returns: False if that page is not an array, so nothing was inserted.
+        """
+        key = self.page_of.get(after)
+        if key is not None and page_key in (None, key):
+            index = self.ids[key].index(after) + 1
+        else:
+            key, index = page_key or "1", 0
+            if key not in self.pages:
+                self.pages[key] = pycrdt.Array()
+                self.ids[key] = []
+            if key not in self.ids:
+                return False
+        self.pages[key].insert(index, line)
+        self.ids[key].insert(index, line_id)
+        self.page_of[line_id] = key
+        return True
+
+
+def _restore_stored_lines(
+    draft: _DraftLines,
+    stray: dict[str, pycrdt.Map],
+    deleted: set[str],
+    script_data: list[dict],
+    revision_id: int,
+) -> None:
+    """Put the revision's lines back into the draft, in their stored order.
+
+    Takes the ones filed under a stray page out of *stray*. Lines the draft holds
+    nowhere were lost when the old builder replaced a page array, and are rebuilt
+    from the database unless the draft records them as deleted.
+    """
+    previous: str | None = None
+    for entry in _walk_linked_list(script_data, revision_id):
+        line_id = str(entry["line_id"])
+        if line_id in stray:
+            # Its stored page was not usable, whatever it was filed under
+            draft.insert(_clone_shared(stray.pop(line_id)), line_id, previous, None)
+        elif line_id not in draft.page_of:
+            if line_id in deleted:
+                continue
+            get_logger().warning(
+                f"fold_unusable_pages: restoring line {line_id}, which the draft "
+                f"had lost"
+            )
+            page = entry["line"]["page"]
+            page_key = str(page) if is_usable_page(page) else None
+            line = pycrdt.Map()
+            if not draft.insert(line, line_id, previous, page_key):
+                continue
+            _fill_line_map(line, entry["line"])
+        previous = line_id
+
+
+def fold_unusable_pages(
+    doc: pycrdt.Doc, script_data: list[dict], revision_id: int
+) -> None:
+    """Move lines stored under a page below 1 onto real pages.
+
+    Drafts built by older versions filed lines with no page under ``"0"``, and kept
+    negative page numbers as they were. Neither can be saved. Saved lines go back
+    after the line they follow in the database; new ones stay with the line before
+    them, or go to the start of page 1. Only for drafts being loaded, before any
+    client has joined.
+
+    :param doc: The loaded draft.
+    :param script_data: ``fetch_script_line_data`` for the revision.
+    :param revision_id: The draft's revision.
+    """
+    pages = doc.get("pages", type=pycrdt.Map)
+    # Content which is not an array is left where it is
+    stray_keys = [
+        key
+        for key in _unusable_page_keys(pages)
+        if isinstance(pages[key], pycrdt.Array)
+    ]
+    if not stray_keys or ("1" in pages and not isinstance(pages["1"], pycrdt.Array)):
+        return  # nothing to do, or ensure_trailing_page reports the malformed draft
+
+    stray_lines = [line for key in stray_keys for line in pages[key]]
+    stray = {_line_id(line): line for line in stray_lines if _line_id(line)}
+    if len(stray) != len(stray_lines):
+        # Moving only some would lose the rest; left as it is, save refuses it
+        get_logger().warning(
+            f"fold_unusable_pages: pages {stray_keys} hold items without a unique "
+            f"line id; leaving them in place"
+        )
+        return
+    stray_ids = list(stray)
+    deleted = {str(i) for i in doc.get("deleted_line_ids", type=pycrdt.Array)}
+    draft = _DraftLines(pages)
+    _restore_stored_lines(draft, stray, deleted, script_data, revision_id)
+
+    # What is left was never saved, or is not in the stored order
+    previous: str | None = None
+    for line_id, line in zip(stray_ids, stray_lines):
+        if line_id in stray:
+            get_logger().warning(
+                f"fold_unusable_pages: moving line {line_id} off a page below 1"
+            )
+            draft.insert(_clone_shared(line), line_id, previous, None)
+        previous = line_id
+
+    for key in stray_keys:
+        del pages[key]
 
 
 def _repair_non_array_pages(
