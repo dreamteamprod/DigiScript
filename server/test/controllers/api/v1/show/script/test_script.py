@@ -2623,8 +2623,24 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
                     revision_id=self.revision_id, line_id=unpaged.id
                 )
             )
+
+            # A line which only another revision has
+            other_revision = ScriptRevision(
+                script_id=session.scalars(select(Script.id)).one(),
+                revision=2,
+                description="Other",
+            )
+            other_line = ScriptLine(page=1, line_type=ScriptLineType.DIALOGUE)
+            session.add_all([other_revision, other_line])
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=other_revision.id, line_id=other_line.id
+                )
+            )
             session.commit()
             unpaged_id = unpaged.id
+            other_revision_line_id = other_line.id
         before = self._snapshot()
         cases = {
             "from a later page": [
@@ -2634,6 +2650,10 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
             "with no page": [
                 self._make_line(1, first_id),
                 self._make_line(1, unpaged_id),
+            ],
+            "only in another revision": [
+                self._make_line(1, first_id),
+                self._make_line(1, other_revision_line_id),
             ],
             "not in the revision": [
                 self._make_line(1, 9999),
