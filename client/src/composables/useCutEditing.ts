@@ -4,6 +4,7 @@ import { sameCuts } from '@/js/scriptUtils';
 import { toast } from '@/js/toast';
 import { useScriptStore } from '@/stores/script';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
+import { useWebSocket } from '@/composables/useWebSocket';
 
 /**
  * The working list of cuts, shared by both script editors.
@@ -13,18 +14,21 @@ import { useScriptConfigStore } from '@/stores/scriptConfig';
  * That stops other editors cutting through the UI; the server does not enforce it on PUT.
  *
  * :param lockHeld: true while in cut mode and the server has granted this client the lock.
- * :param leaveCutMode: gives up the lock and leaves cut mode. Resolves to false if it
+ * :param leaveCutMode: gives up a held lock and leaves cut mode. Resolves to false if it
  *     could not.
  */
 export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promise<boolean>) {
   const scriptStore = useScriptStore();
   const scriptConfigStore = useScriptConfigStore();
+  const { sendObj } = useWebSocket();
 
   const linePartCuts = ref<number[]>([]);
   const cutsReady = ref(false);
   // Bumped whenever the lock changes hands, so a slow load cannot apply to a later session
   let generation = 0;
   let disposed = false;
+  // True while still in a cut mode which began before this editor was mounted
+  let mountedInCutMode = scriptConfigStore.cutMode;
 
   const cutsChanged = computed(
     () => cutsReady.value && !sameCuts(linePartCuts.value, scriptStore.cuts)
@@ -67,8 +71,8 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
   async function refreshForDisplay(): Promise<void> {
     const loaded = await fetchCuts();
     if (disposed) return;
-    // In cut mode the lock's own load reports failure and owns the list
-    if (!loaded && !scriptConfigStore.cutMode) {
+    // With the lock held, its own load reports the failure
+    if (!loaded && !lockHeld()) {
       toast.error('Could not load cuts — try refreshing the page');
     }
     showStoredCuts();
@@ -112,14 +116,34 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
     return saved;
   }
 
+  /** Leave cut mode without the lock, whether or not the server can be told. */
+  function abandonCutMode(message: string): void {
+    toast.error(message);
+    // In case a request or the lock is still there; harmless if not
+    sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
+    resetCuts();
+    scriptConfigStore.setCutMode(false);
+  }
+
   /** The server took the lock away, so the pending cuts can no longer be saved. */
-  async function lockLost(unsaved: boolean): Promise<void> {
-    toast.error(
-      unsaved
-        ? 'Cutting was interrupted and your unsaved cuts were discarded.'
-        : 'Cutting was interrupted.'
-    );
-    await leaveCutMode();
+  function lockLost(unsaved: boolean): void {
+    if (scriptStore.isCutSavePending()) {
+      abandonCutMode(
+        'Cutting was interrupted while your cuts were saving. Any later changes were discarded.'
+      );
+    } else if (unsaved) {
+      abandonCutMode('Cutting was interrupted and your unsaved cuts were discarded.');
+    } else {
+      abandonCutMode('Cutting was interrupted.');
+    }
+  }
+
+  /**
+   * Call once the lock status has been loaded on mount. The lock may have been lost while
+   * no editor was mounted to notice.
+   */
+  function checkLockOnMount(): void {
+    if (!disposed && mountedInCutMode && !lockHeld()) lockLost(false);
   }
 
   watch(
@@ -132,10 +156,18 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
       generation += 1;
       cutsReady.value = false;
       if (held) void loadForEditing();
-      if (lost) void lockLost(unsaved);
+      if (lost) lockLost(unsaved);
     },
     // cutMode lives in a store, so an editor can mount with the lock already held
     { immediate: true }
+  );
+
+  watch(
+    () => scriptConfigStore.cutMode,
+    (cutMode) => {
+      if (!cutMode) mountedInCutMode = false;
+    },
+    { flush: 'sync' }
   );
 
   onScopeDispose(() => {
@@ -153,5 +185,6 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
     resetCuts,
     saveCuts,
     loadForDisplay,
+    checkLockOnMount,
   };
 }

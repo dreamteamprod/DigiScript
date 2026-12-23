@@ -2206,6 +2206,34 @@ describe('CollabScriptEditor', () => {
       expect(confirmMock).not.toHaveBeenCalled();
     });
 
+    async function mountInCutMode(holdsLock: boolean, statusLoads = true) {
+      useScriptConfigStore().setCutMode(true);
+      if (holdsLock) grantCutLock({ OP: 'REQUEST_SCRIPT_CUTS' });
+      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      sendObj.mockClear();
+      return mountEditor();
+    }
+
+    it('leaves a cut mode whose lock was lost while the editor was closed', async () => {
+      const w = await mountInCutMode(false);
+      const { toast } = await import('@/js/toast');
+
+      expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+      expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+      expect(useScriptConfigStore().cutMode).toBe(false);
+      expect(button(w, 'Cuts')).toBeDefined();
+    });
+
+    it.each([
+      ['the lock is still held', true, true],
+      ['the status cannot be loaded', false, false],
+    ])('stays in cut mode on mount when %s', async (_, holdsLock, statusLoads) => {
+      await mountInCutMode(holdsLock, statusLoads);
+
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+    });
+
     it('releases the lock, without a confirm, when the cuts cannot be loaded', async () => {
       const w = await mountEditor();
       vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);

@@ -13,11 +13,12 @@ import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
 vi.mock('@/composables/useWebSocket', () => ({
-  useWebSocket: () => ({ sendObj: vi.fn(() => true), connect: vi.fn() }),
+  useWebSocket: () => ({ sendObj, connect: vi.fn() }),
 }));
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
+const sendObj = vi.hoisted(() => vi.fn((_data: object) => true));
 const confirmMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock('@/composables/useConfirm', () => ({
   useConfirm: () => ({ confirm: confirmMock }),
@@ -354,6 +355,69 @@ describe('ScriptEditor', () => {
 
   describe('cut lock', () => {
     const cutLines = (w: VueWrapper) => w.findComponent(ViewerStub).props('canEdit');
+    const STOP = { OP: 'STOP_SCRIPT_EDIT', DATA: {} };
+
+    beforeEach(() => sendObj.mockClear());
+
+    async function mountInCutMode(currentEditor: string | null, statusLoads = true) {
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor };
+      useScriptConfigStore().setCutMode(true);
+      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      return mountEditor();
+    }
+
+    it('leaves a cut mode whose lock was lost while the editor was closed', async () => {
+      await mountInCutMode(null);
+
+      expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it.each([
+      ['the lock is still held', 'me', true],
+      ['the status cannot be loaded', null, false],
+    ])('stays in cut mode on mount when %s', async (_, editor, statusLoads) => {
+      await mountInCutMode(editor, statusLoads);
+
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(sendObj).not.toHaveBeenCalledWith(STOP);
+    });
+
+    it('does not open cut mode from Edit after a failed status load', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const w = await mountInCutMode(null, false);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Edit')!
+        .trigger('click');
+
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it('stays in cut mode, keeping the toggles, when the stop cannot be sent', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      await flushPromises();
+      sendObj.mockReturnValueOnce(false);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Stop Editing')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(toast.error).toHaveBeenCalledWith('Cannot stop cutting: not connected to the server');
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(useScriptConfigStore().editStatus.currentEditor).toBe('me');
+      expect(vm(w).linePartCuts).toEqual([42]);
+    });
 
     it('does not load or allow cutting until the lock is granted', async () => {
       seedSavedPage(1, [makeLine(1)]);

@@ -25,5 +25,5 @@ export function mockCommonScriptStores(): void {
   vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(true);
   vi.spyOn(useScriptStore(), 'getCuts').mockResolvedValue(true);
   vi.spyOn(useScriptStore(), 'loadScriptPage').mockResolvedValue(true);
-  vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue();
+  vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue(true);
 }

@@ -170,7 +170,7 @@ describe('requestEditFailure', () => {
 
   it('shows the server reason when there is one', async () => {
     const store = useScriptConfigStore();
-    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue(true);
 
     await store.requestEditFailure({ reason: 'Collaborative editing is enabled' });
 
@@ -181,7 +181,7 @@ describe('requestEditFailure', () => {
 
   it('falls back to a generic message with no reason', async () => {
     const store = useScriptConfigStore();
-    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue(true);
 
     await store.requestEditFailure();
 

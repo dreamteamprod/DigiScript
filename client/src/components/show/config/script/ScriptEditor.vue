@@ -290,8 +290,16 @@ const isEditor = computed(
     wsStore.internalUUID !== null &&
     wsStore.internalUUID === scriptConfigStore.editStatus.currentEditor
 );
-const { linePartCuts, cutsReady, cutsChanged, cutLinePart, resetCuts, saveCuts, loadForDisplay } =
-  useCutEditing(() => scriptConfigStore.cutMode && isEditor.value, stopEditing);
+const {
+  linePartCuts,
+  cutsReady,
+  cutsChanged,
+  cutLinePart,
+  resetCuts,
+  saveCuts,
+  loadForDisplay,
+  checkLockOnMount,
+} = useCutEditing(() => scriptConfigStore.cutMode && isEditor.value, stopEditing);
 const canEdit = computed(() => isEditor.value);
 
 const pagesWithOpenEdits = computed(() =>
@@ -400,6 +408,7 @@ function getNextLine(lineIndex: number): ScriptLine | null {
 }
 
 function requestEdit(): void {
+  scriptConfigStore.setCutMode(false);
   sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} });
 }
 
@@ -993,7 +1002,9 @@ onMounted(async () => {
     showStore.getCharacterList(),
     showStore.getCharacterGroupList(),
     scriptStore.getStageDirectionStyles(),
-    scriptConfigStore.getScriptConfigStatus(),
+    scriptConfigStore.getScriptConfigStatus().then((loadedStatus) => {
+      if (loadedStatus) checkLockOnMount();
+    }),
     loadForDisplay(),
   ]);
 

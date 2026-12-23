@@ -449,13 +449,21 @@ let jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 // pattern (requestEditFailure already resets it to false on a rejected request). Though
 // cutMode is set optimistically, lines are only clickable once `cutters` lists this
 // client and the cuts have loaded (see useCutEditing).
-const { linePartCuts, cutsReady, cutsChanged, cutLinePart, resetCuts, saveCuts, loadForDisplay } =
-  useCutEditing(
-    () =>
-      scriptConfigStore.cutMode &&
-      scriptConfigStore.cutters.some((c) => c.internal_id === wsStore.internalUUID),
-    stopCutting
-  );
+const {
+  linePartCuts,
+  cutsReady,
+  cutsChanged,
+  cutLinePart,
+  resetCuts,
+  saveCuts,
+  loadForDisplay,
+  checkLockOnMount,
+} = useCutEditing(
+  () =>
+    scriptConfigStore.cutMode &&
+    scriptConfigStore.cutters.some((c) => c.internal_id === wsStore.internalUUID),
+  stopCutting
+);
 const cuttingSaveInProgress = ref(false);
 // D6: a stable key, not an index — an insert/delete elsewhere in the draft (ours or
 // another editor's) must not silently shift which lines a bulk edit lands on. Resolved
@@ -1468,7 +1476,12 @@ onMounted(async () => {
     ['characters', showStore.getCharacterList()],
     ['character groups', showStore.getCharacterGroupList()],
     ['stage direction styles', scriptStore.getStageDirectionStyles()],
-    ['editor status', scriptConfigStore.getScriptConfigStatus()],
+    [
+      'editor status',
+      scriptConfigStore.getScriptConfigStatus().then((loadedStatus) => {
+        if (loadedStatus) checkLockOnMount();
+      }),
+    ],
   ];
   const [results] = await Promise.all([
     Promise.allSettled(referenceLoads.map(([, load]) => load)),

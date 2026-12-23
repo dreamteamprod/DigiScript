@@ -200,6 +200,26 @@ describe('script store getCuts', () => {
     expect(store.cuts).toEqual([2]);
   });
 
+  it('keeps saved cuts which could not be reloaded over an earlier slow response', async () => {
+    let finishOlder: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (finishOlder = resolve)))
+        .mockResolvedValueOnce(new Response(null, { status: 200 }))
+        .mockResolvedValueOnce(new Response(null, { status: 500 }))
+    );
+    const store = useScriptStore();
+    const older = store.getCuts();
+
+    await store.saveCuts([2]);
+    finishOlder(new Response(JSON.stringify({ cuts: [1] }), { status: 200 }));
+    await older;
+
+    expect(store.cuts).toEqual([2]);
+  });
+
   it('applies responses which arrive in the order they were requested', async () => {
     const responses: ((response: Response) => void)[] = [];
     vi.stubGlobal(

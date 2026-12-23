@@ -11,6 +11,11 @@ vi.mock('@/js/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
+const sendObj = vi.hoisted(() => vi.fn((_data: object) => true));
+vi.mock('@/composables/useWebSocket', () => ({
+  useWebSocket: () => ({ sendObj }),
+}));
+
 describe('useCutEditing', () => {
   let scope: EffectScope;
   /** The cuts the server currently holds. */
@@ -171,6 +176,8 @@ describe('useCutEditing', () => {
     expect(cuts.linePartCuts.value).toEqual([1, 2]);
   });
 
+  const STOP = { OP: 'STOP_SCRIPT_EDIT', DATA: {} };
+
   it.each([
     ['with', [5], 'Cutting was interrupted and your unsaved cuts were discarded.'],
     ['without', [], 'Cutting was interrupted.'],
@@ -183,7 +190,82 @@ describe('useCutEditing', () => {
     await flushPromises();
 
     expect(toast.error).toHaveBeenCalledWith(message);
-    expect(leaveCutMode).toHaveBeenCalledTimes(1);
+    expect(sendObj).toHaveBeenCalledWith(STOP);
+    expect(useScriptConfigStore().cutMode).toBe(false);
+    expect(cuts.linePartCuts.value).toEqual([1]);
+  });
+
+  it('leaves cut mode after losing the lock even if the server cannot be told', async () => {
+    const cuts = setup();
+    await grantLock();
+    cuts.cutLinePart(5);
+    sendObj.mockReturnValueOnce(false);
+
+    lockHeld.value = false;
+    await flushPromises();
+
+    expect(useScriptConfigStore().cutMode).toBe(false);
+    expect(cuts.linePartCuts.value).toEqual([1]);
+  });
+
+  it('does not say the cuts were discarded when the lock is lost during a save', async () => {
+    const finishPut = holdPut();
+    const cuts = setup();
+    await grantLock();
+    cuts.cutLinePart(5);
+    const save = cuts.saveCuts();
+
+    lockHeld.value = false;
+    await flushPromises();
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'Cutting was interrupted while your cuts were saving. Any later changes were discarded.'
+    );
+    finishPut();
+    await save;
+  });
+
+  it('leaves a cut mode it mounted in without the lock', () => {
+    const cuts = setup();
+
+    cuts.checkLockOnMount();
+
+    expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+    expect(sendObj).toHaveBeenCalledWith(STOP);
+    expect(useScriptConfigStore().cutMode).toBe(false);
+  });
+
+  it('keeps a cut mode it mounted in with the lock', async () => {
+    lockHeld.value = true;
+    const cuts = setup();
+    await flushPromises();
+
+    cuts.checkLockOnMount();
+
+    expect(useScriptConfigStore().cutMode).toBe(true);
+    expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  it('leaves alone a cut mode requested after it mounted', async () => {
+    useScriptConfigStore().setCutMode(false);
+    const cuts = setup();
+    useScriptConfigStore().setCutMode(true);
+    useScriptConfigStore().setCutMode(false);
+    useScriptConfigStore().setCutMode(true);
+
+    cuts.checkLockOnMount();
+
+    expect(useScriptConfigStore().cutMode).toBe(true);
+    expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed display load when cut mode is left over without the lock', async () => {
+    vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+    const cuts = setup();
+
+    await cuts.loadForDisplay();
+
+    expect(toast.error).toHaveBeenCalledWith('Could not load cuts — try refreshing the page');
   });
 
   it('says nothing when the user leaves cut mode themselves', async () => {
