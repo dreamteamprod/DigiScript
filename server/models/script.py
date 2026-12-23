@@ -398,9 +398,9 @@ class CompiledScript(db.Model):
                 max_page = 0
 
             page_info = {}
-            current_page = 0
-            while current_page != max_page:
-                current_page += 1
+            # range() rather than counting up to max_page, which would never be
+            # reached if every line in the revision sat below page 1
+            for current_page in range(1, max_page + 1):
                 revision_lines: List[ScriptLineRevisionAssociation] = session.scalars(
                     select(ScriptLineRevisionAssociation).where(
                         ScriptLineRevisionAssociation.revision_id == revision.id,

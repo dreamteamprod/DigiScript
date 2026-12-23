@@ -1,10 +1,20 @@
+import gzip
+import json
 import os
 import tempfile
 
 from sqlalchemy import func, select
 from tornado.testing import gen_test
 
-from models.script import CompiledScript, Script, ScriptRevision, StageDirectionStyle
+from models.script import (
+    CompiledScript,
+    Script,
+    ScriptLine,
+    ScriptLineRevisionAssociation,
+    ScriptLineType,
+    ScriptRevision,
+    StageDirectionStyle,
+)
 from models.show import Show, ShowScriptType
 from models.user import User, UserOverrides
 from test.conftest import DigiScriptTestCase
@@ -126,6 +136,41 @@ class TestScriptModels(DigiScriptTestCase):
                     os.path.exists(compiled.data_path),
                     "Compiled script file should exist",
                 )
+
+    @gen_test
+    async def test_compile_script_returns_when_every_page_is_below_one(self):
+        """A revision holding only negative pages must compile to nothing.
+
+        Such rows can exist from before page numbers were validated (issue #1691),
+        and counting up to a negative max page never ended, hanging the server.
+        """
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.flush()
+
+            script = Script(show_id=show.id)
+            session.add(script)
+            session.flush()
+
+            revision = ScriptRevision(
+                script_id=script.id, revision=1, description="Test Revision"
+            )
+            line = ScriptLine(page=-1, line_type=ScriptLineType.DIALOGUE)
+            session.add_all([revision, line])
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(revision_id=revision.id, line_id=line.id)
+            )
+            session.commit()
+            revision_id = revision.id
+
+        await CompiledScript.compile_script(self._app, revision_id)
+
+        with self._app.get_db().sessionmaker() as session:
+            compiled = session.get(CompiledScript, revision_id)
+            with gzip.open(compiled.data_path) as compiled_file:
+                self.assertEqual({}, json.load(compiled_file))
 
     def test_load_compiled_script_returns_data(self):
         """Test that CompiledScript.load_compiled_script() returns script data.

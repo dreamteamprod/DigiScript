@@ -2461,3 +2461,103 @@ class TestPostPageThatAlreadyHasLines(_ScriptPatchTestSetup):
 
         self.assertEqual(400, response.code)
         self.assertEqual(before, self._snapshot())
+
+
+class TestPageNumberBounds(_ScriptPatchTestSetup):
+    """Page numbers start at 1. A line stored below that sits outside the line
+    order, and its page cannot be loaded (issue #1691)."""
+
+    def _send(self, method, page, body=None):
+        return self.fetch(
+            f"/api/v1/show/script?page={page}",
+            method=method,
+            body=None if body is None else tornado.escape.json_encode(body),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _snapshot(self):
+        with self._app.get_db().sessionmaker() as session:
+            lines = {
+                (line.id, line.page) for line in session.scalars(select(ScriptLine))
+            }
+            order = {
+                (a.revision_id, a.line_id, a.previous_line_id, a.next_line_id)
+                for a in session.scalars(select(ScriptLineRevisionAssociation))
+            }
+        return lines, order
+
+    def _seed_first_page(self):
+        response = self._send("POST", 1, [self._make_line(1, None, text="First")])
+        self.assertEqual(200, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            return session.scalars(select(ScriptLine.id)).one()
+
+    def _assert_rejected(self, response, message, before):
+        self.assertEqual(400, response.code)
+        self.assertEqual(message, tornado.escape.json_decode(response.body)["message"])
+        self.assertEqual(before, self._snapshot())
+
+    def test_page_below_one_is_rejected(self):
+        line_id = self._seed_first_page()
+        before = self._snapshot()
+
+        for page in (0, -1):
+            requests = {
+                "GET": None,
+                "POST": [self._make_line(page, None)],
+                "PATCH": {
+                    "page": [self._make_line(page, line_id)],
+                    "status": {
+                        "added": [],
+                        "updated": [0],
+                        "deleted": [],
+                        "inserted": [],
+                    },
+                },
+            }
+            for method, body in requests.items():
+                with self.subTest(method=method, page=page):
+                    self._assert_rejected(
+                        self._send(method, page, body),
+                        "Page must be a whole number of 1 or more",
+                        before,
+                    )
+
+    def test_page_which_is_not_a_number_is_rejected(self):
+        before = self._snapshot()
+
+        for method, body in (("GET", None), ("POST", []), ("PATCH", {})):
+            with self.subTest(method=method):
+                self._assert_rejected(
+                    self._send(method, "one", body),
+                    "Page must be a whole number of 1 or more",
+                    before,
+                )
+
+    def test_patch_line_for_a_different_page_than_requested_is_rejected(self):
+        line_id = self._seed_first_page()
+        before = self._snapshot()
+        # A valid change first, so the rejection has something to roll back
+        valid = self._make_line(1, line_id, text="Changed")
+        cases = {
+            "added": self._make_line(0, None),
+            "inserted": self._make_line(0, None),
+            "updated": self._make_line(0, line_id),
+        }
+
+        for change, bad_line in cases.items():
+            with self.subTest(change=change):
+                if change == "updated":
+                    lines = [bad_line]
+                    status = {"added": [], "updated": [0], "inserted": []}
+                else:
+                    lines = [valid, bad_line]
+                    status = {"added": [], "updated": [0], "inserted": []}
+                    status[change] = [1]
+                status["deleted"] = []
+
+                self._assert_rejected(
+                    self._send("PATCH", 1, {"page": lines, "status": status}),
+                    "Line page does not match the requested page",
+                    before,
+                )
