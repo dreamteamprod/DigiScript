@@ -144,9 +144,29 @@ class ScriptController(BaseAPIController):
                     )
                     return
 
+                # POST only creates a page. A second copy of one would leave the
+                # revision with two competing line orders for it
+                page_has_lines = session.scalars(
+                    select(ScriptLineRevisionAssociation).where(
+                        ScriptLineRevisionAssociation.revision_id == revision.id,
+                        ScriptLineRevisionAssociation.line.has(page=page),
+                    )
+                ).first()
+                if page_has_lines:
+                    self.set_status(409)
+                    await self.finish(
+                        {
+                            "message": f"Page {page} already has lines, "
+                            "so it cannot be created again."
+                        }
+                    )
+                    return
+
                 lines = escape.json_decode(self.request.body)
 
                 previous_line: Optional[ScriptLineRevisionAssociation] = None
+                # First line after this page, linked once the page's last line is known
+                next_association: Optional[ScriptLineRevisionAssociation] = None
                 for index, line in enumerate(lines):
                     # Validate each line before we do anything with it
                     valid_status, valid_reason = self._validate_line(show, line)
@@ -154,6 +174,16 @@ class ScriptController(BaseAPIController):
                         session.rollback()
                         self.set_status(400)
                         await self.finish({"message": valid_reason})
+                        return
+
+                    # The check above covers the requested page only, so lines
+                    # must not be stored under any other one
+                    if line["page"] != page:
+                        session.rollback()
+                        self.set_status(400)
+                        await self.finish(
+                            {"message": "Line page does not match the requested page"}
+                        )
                         return
 
                     # Create the initial line object, and flush it to the database as we need
@@ -237,22 +267,18 @@ class ScriptController(BaseAPIController):
                         # previous_lines[-1].next_line_id may already point to
                         # a real page after this one (e.g. POSTing a fresh page
                         # back in after every one of its lines was deleted) —
-                        # preserve it on the new line, or the chain to
-                        # everything after this page is silently severed even
-                        # though those associations still exist in the table
-                        # (the same bug create_new_line had, fixed below).
+                        # remember it, or the chain to everything after this
+                        # page is silently severed even though those
+                        # associations still exist in the table
                         old_next_id = previous_lines[-1].next_line_id
                         previous_lines[-1].next_line_id = line_obj.id
                         line_revision.previous_line_id = previous_lines[-1].line_id
-                        line_revision.next_line_id = old_next_id
                         if old_next_id is not None:
                             next_association = session.get(
                                 ScriptLineRevisionAssociation,
                                 (revision.id, old_next_id),
                             )
-                            if next_association is not None:
-                                next_association.previous_line_id = line_obj.id
-                            else:
+                            if next_association is None:
                                 get_logger().error(
                                     f"POST script page: previous line's "
                                     f"next_line_id={old_next_id} has no "
@@ -296,6 +322,10 @@ class ScriptController(BaseAPIController):
                     session.flush()
 
                     previous_line = line_revision
+
+                if next_association:
+                    previous_line.next_line_id = next_association.line_id
+                    next_association.previous_line_id = previous_line.line_id
 
                 # Update the revision edit time
                 revision.edited_at = datetime.now(UTC)
