@@ -2610,3 +2610,43 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
             "Cannot establish line order as first line has no ID",
             before,
         )
+
+    def test_patch_line_not_stored_on_the_requested_page_is_rejected(self):
+        first_id, second_id = self._seed_lines(1, 2)
+        with self._app.get_db().sessionmaker() as session:
+            # Legacy data: a line with no page at all
+            unpaged = ScriptLine(page=None, line_type=ScriptLineType.DIALOGUE)
+            session.add(unpaged)
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=unpaged.id
+                )
+            )
+            session.commit()
+            unpaged_id = unpaged.id
+        before = self._snapshot()
+        cases = {
+            "from a later page": [
+                self._make_line(1, first_id),
+                self._make_line(1, second_id),
+            ],
+            "with no page": [
+                self._make_line(1, first_id),
+                self._make_line(1, unpaged_id),
+            ],
+            "not in the revision": [
+                self._make_line(1, 9999),
+                self._make_line(1, None),
+            ],
+        }
+
+        for name, lines in cases.items():
+            with self.subTest(name):
+                status = {"added": [], "updated": [], "deleted": [], "inserted": []}
+                status["added" if lines[1]["id"] is None else "updated"].append(1)
+                self._assert_rejected(
+                    self._send("PATCH", 1, {"page": lines, "status": status}),
+                    "Line is not stored on the requested page",
+                    before,
+                )

@@ -424,16 +424,18 @@ class ScriptController(BaseAPIController):
 
                 # Every existing line must already be on this page. Otherwise a line
                 # could be moved, or new ones added after it, on any page number
-                misplaced_line = session.scalars(
-                    select(ScriptLineRevisionAssociation).where(
-                        ScriptLineRevisionAssociation.revision_id == revision.id,
-                        ScriptLineRevisionAssociation.line_id.in_(
-                            [line["id"] for line in lines if line.get("id") is not None]
-                        ),
-                        ScriptLineRevisionAssociation.line.has(ScriptLine.page != page),
+                sent_ids = {line["id"] for line in lines if line.get("id") is not None}
+                page_ids = set(
+                    session.scalars(
+                        select(ScriptLineRevisionAssociation.line_id).where(
+                            ScriptLineRevisionAssociation.revision_id == revision.id,
+                            ScriptLineRevisionAssociation.line.has(
+                                ScriptLine.page == page
+                            ),
+                        )
                     )
-                ).first()
-                if misplaced_line:
+                )
+                if not sent_ids <= page_ids:
                     self.set_status(400)
                     await self.finish(
                         {"message": "Line is not stored on the requested page"}

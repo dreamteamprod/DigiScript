@@ -398,8 +398,8 @@ class CompiledScript(db.Model):
                 max_page = 0
 
             page_info = {}
-            # Stored data may hold negative page numbers (#1691), in which case
-            # the range is simply empty
+            # Stored data may hold negative page numbers (#1691). If every line
+            # is below page 1 the range is empty
             for current_page in range(1, max_page + 1):
                 revision_lines: List[ScriptLineRevisionAssociation] = session.scalars(
                     select(ScriptLineRevisionAssociation).where(
@@ -441,7 +441,7 @@ class CompiledScript(db.Model):
             if compiled_count != line_count:
                 get_logger().warning(
                     f"Compiled {compiled_count} of {line_count} lines for script "
-                    f"revision {revision.id}; the rest are outside the line order"
+                    f"revision {revision.id}; the rest could not be placed on a page"
                 )
 
             # Save compiled script to disk
