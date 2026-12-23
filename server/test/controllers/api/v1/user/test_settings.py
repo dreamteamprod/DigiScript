@@ -63,3 +63,45 @@ class TestUserSettingsController(DigiScriptTestCase):
             admin = session.scalars(select(User).where(User.username == "admin")).one()
             settings = session.get(UserSettings, admin.id)
             self.assertTrue(settings.cue_position_right)
+
+    def _stored_page_sizes(self, token):
+        response = self.fetch(
+            "/api/v1/user/settings", headers={"Authorization": f"Bearer {token}"}
+        )
+        return escape.json_decode(response.body)["table_page_sizes"]
+
+    def test_patch_merges_table_page_sizes(self):
+        token = self._create_and_login_admin()
+
+        for sizes in ({"config_cast": 50}, {"config_acts": 25}, {"config_cast": 10}):
+            self.assertEqual(200, self._patch({"table_page_sizes": sizes}, token).code)
+
+        self.assertEqual(
+            {"config_cast": 10, "config_acts": 25}, self._stored_page_sizes(token)
+        )
+
+    def test_patch_null_table_page_sizes_keeps_the_saved_ones(self):
+        token = self._create_and_login_admin()
+        self._patch({"table_page_sizes": {"config_cast": 50}}, token)
+
+        response = self._patch(
+            {"table_page_sizes": None, "cue_position_right": True}, token
+        )
+
+        self.assertEqual(200, response.code)
+        self.assertEqual({"config_cast": 50}, self._stored_page_sizes(token))
+
+    def test_patch_non_object_table_page_sizes_saves_nothing(self):
+        token = self._create_and_login_admin()
+        self._patch({"table_page_sizes": {"config_cast": 50}}, token)
+
+        for value in ([], "x", 0):
+            response = self._patch(
+                {"table_page_sizes": value, "cue_position_right": True}, token
+            )
+            self.assertEqual(400, response.code)
+
+        self.assertEqual({"config_cast": 50}, self._stored_page_sizes(token))
+        with self._app.get_db().sessionmaker() as session:
+            admin = session.scalars(select(User).where(User.username == "admin")).one()
+            self.assertFalse(session.get(UserSettings, admin.id).cue_position_right)

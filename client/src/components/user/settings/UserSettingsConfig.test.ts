@@ -17,7 +17,7 @@ describe('UserSettingsConfig', () => {
     setActivePinia(createPinia());
   });
 
-  it('PATCHes exactly the current settings fields, with no stray keys', async () => {
+  it('PATCHes exactly the fields the form edits, with no stray keys', async () => {
     const userStore = useUserStore();
     userStore.userSettings = {
       enable_script_auto_save: true,
@@ -27,7 +27,7 @@ describe('UserSettingsConfig', () => {
       console_log_level: 'WARN',
       character_mru_sort: false,
       character_combined_dropdown: false,
-      table_page_sizes: null,
+      table_page_sizes: { config_cast: 50 },
       default_sd_text_colour: null,
       default_sd_background_colour: null,
       show_current_cue_footer: true,
@@ -52,7 +52,14 @@ describe('UserSettingsConfig', () => {
     expect(patchInit.method).toBe('PATCH');
 
     const sentBody = JSON.parse(patchInit.body as string);
-    expect(Object.keys(sentBody).sort()).toEqual(Object.keys(userStore.userSettings).sort());
+    // These are saved from elsewhere, so sending them back could overwrite a newer value
+    const elsewhere = [
+      'table_page_sizes',
+      'default_sd_text_colour',
+      'default_sd_background_colour',
+    ];
+    const edited = Object.keys(userStore.userSettings).filter((key) => !elsewhere.includes(key));
+    expect(Object.keys(sentBody).sort()).toEqual(edited.sort());
     expect(sentBody.preferred_ui).toBeUndefined();
 
     vi.unstubAllGlobals();

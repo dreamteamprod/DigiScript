@@ -47,6 +47,11 @@ class UserSettingsController(BaseAPIController):
     async def patch(self):
         log = get_logger()
         data = get_json_object(self)
+        page_sizes = data.pop("table_page_sizes", None)
+        if page_sizes is not None and not isinstance(page_sizes, dict):
+            self.set_status(400)
+            await self.finish({"message": "table_page_sizes must be an object"})
+            return
         with self.make_session() as session:
             user_settings = session.get(UserSettings, self.current_user["id"])
             if not user_settings:
@@ -62,6 +67,14 @@ class UserSettingsController(BaseAPIController):
                     log.warning(
                         f"User attempted to set non-editable setting: {k}. Ignoring."
                     )
+
+            # Merged rather than replaced, so a client only needs to know about the
+            # tables it is changing. A new dict, as in-place changes are not tracked.
+            if page_sizes:
+                user_settings.table_page_sizes = {
+                    **(user_settings.table_page_sizes or {}),
+                    **page_sizes,
+                }
 
             session.commit()
 

@@ -1,7 +1,7 @@
 /**
  * Show Config — Characters tab: character CRUD, character groups, cast CRUD.
  */
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page, type Response } from '@playwright/test';
 import {
   UI_BASE,
   loginAsAdmin,
@@ -186,6 +186,44 @@ test('a page size which cannot be saved warns, and stays applied', async () => {
   await expect(select).toHaveValue('10');
   await expect(page.locator('button[aria-controls="character-table"]').first()).toBeVisible();
   await select.selectOption('15');
+});
+
+test('a page size change keeps sizes this tab has not fetched yet', async () => {
+  const url = '**/api/v1/user/settings';
+  // Hold back the refetch, so that this tab's copy of the settings stays out of date
+  await page.route(url, (route) =>
+    route.request().method() === 'GET' ? route.abort() : route.fallback()
+  );
+  const isSave = (res: Response) =>
+    res.url().endsWith('/api/v1/user/settings') && res.request().method() === 'PATCH';
+
+  await Promise.all([
+    page.waitForResponse(isSave),
+    page.locator('select#character-table-per-page').selectOption('25'),
+  ]);
+  await page.getByRole('tab', { name: 'Character Groups' }).click();
+  await Promise.all([
+    page.waitForResponse(isSave),
+    page.locator('select#character-group-table-per-page').selectOption('50'),
+  ]);
+
+  await page.unroute(url);
+  const [saved] = await Promise.all([
+    page.waitForResponse(
+      (res) => res.url().endsWith('/api/v1/user/settings') && res.request().method() === 'GET'
+    ),
+    page.reload(),
+  ]);
+  expect((await saved.json()).table_page_sizes).toMatchObject({
+    config_characters: 25,
+    config_character_groups: 50,
+  });
+
+  await waitForAppReady(page);
+  await page.locator('select#character-table-per-page').selectOption('15');
+  await page.getByRole('tab', { name: 'Character Groups' }).click();
+  await page.locator('select#character-group-table-per-page').selectOption('15');
+  await page.getByRole('tab', { name: 'Characters', exact: true }).click();
 });
 
 // ── Character Merge ────────────────────────────────────────────────────────
