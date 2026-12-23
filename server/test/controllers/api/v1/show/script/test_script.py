@@ -2461,3 +2461,212 @@ class TestPostPageThatAlreadyHasLines(_ScriptPatchTestSetup):
 
         self.assertEqual(400, response.code)
         self.assertEqual(before, self._snapshot())
+
+
+class TestPageNumberBounds(_ScriptPatchTestSetup):
+    """Page numbers start at 1. A line stored below that sits outside the line
+    order, and its page cannot be loaded (issue #1691)."""
+
+    def _send(self, method, page, body=None):
+        return self.fetch(
+            f"/api/v1/show/script?page={page}",
+            method=method,
+            body=None if body is None else tornado.escape.json_encode(body),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _snapshot(self):
+        with self._app.get_db().sessionmaker() as session:
+            lines = {
+                (line.id, line.page) for line in session.scalars(select(ScriptLine))
+            }
+            order = {
+                (a.revision_id, a.line_id, a.previous_line_id, a.next_line_id)
+                for a in session.scalars(select(ScriptLineRevisionAssociation))
+            }
+        return lines, order
+
+    def _seed_first_page(self):
+        response = self._send("POST", 1, [self._make_line(1, None, text="First")])
+        self.assertEqual(200, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            return session.scalars(select(ScriptLine.id)).one()
+
+    def _seed_lines(self, *pages):
+        """POST one line for each entry, grouped by page, and return their ids."""
+        for page in sorted(set(pages)):
+            lines = [self._make_line(page, None) for p in pages if p == page]
+            self.assertEqual(200, self._send("POST", page, lines).code)
+        with self._app.get_db().sessionmaker() as session:
+            return session.scalars(select(ScriptLine.id).order_by(ScriptLine.id)).all()
+
+    def _assert_rejected(self, response, message, before):
+        self.assertEqual(400, response.code)
+        self.assertEqual(message, tornado.escape.json_decode(response.body)["message"])
+        self.assertEqual(before, self._snapshot())
+
+    def test_page_below_one_is_rejected(self):
+        line_id = self._seed_first_page()
+        before = self._snapshot()
+
+        for page in (0, -1):
+            requests = {
+                "GET": None,
+                "POST": [self._make_line(page, None)],
+                "PATCH": {
+                    "page": [self._make_line(page, line_id)],
+                    "status": {
+                        "added": [],
+                        "updated": [0],
+                        "deleted": [],
+                        "inserted": [],
+                    },
+                },
+            }
+            for method, body in requests.items():
+                with self.subTest(method=method, page=page):
+                    self._assert_rejected(
+                        self._send(method, page, body),
+                        "Page must be a whole number of 1 or more",
+                        before,
+                    )
+
+    def test_page_which_is_not_a_number_is_rejected(self):
+        before = self._snapshot()
+
+        for method, body in (("GET", None), ("POST", []), ("PATCH", {})):
+            with self.subTest(method=method):
+                self._assert_rejected(
+                    self._send(method, "one", body),
+                    "Page must be a whole number of 1 or more",
+                    before,
+                )
+
+    def test_patch_line_for_a_different_page_than_requested_is_rejected(self):
+        line_id, second_id = self._seed_lines(1, 1)
+        before = self._snapshot()
+        # A valid change first, so the rejection has something to roll back
+        valid = self._make_line(1, line_id, text="Changed")
+        cases = {
+            "added": self._make_line(0, None),
+            "inserted": self._make_line(0, None),
+            "updated": self._make_line(0, second_id),
+        }
+
+        for change, bad_line in cases.items():
+            with self.subTest(change=change):
+                lines = [valid, bad_line]
+                status = {"added": [], "updated": [0], "inserted": [], "deleted": []}
+                status[change].append(1)
+
+                self._assert_rejected(
+                    self._send("PATCH", 1, {"page": lines, "status": status}),
+                    "Line page does not match the requested page",
+                    before,
+                )
+
+    def test_patch_cannot_put_an_existing_line_on_another_page(self):
+        """Otherwise any page number can be created, and compiling walks every
+        page up to the highest one on the event loop."""
+        _, second_id = self._seed_lines(1, 2)
+        before = self._snapshot()
+        cases = {
+            "moved": ([self._make_line(40000, second_id)], {"updated": [0]}),
+            "added after an unchanged line": (
+                [self._make_line(2, second_id), self._make_line(5000, None)],
+                {"added": [1]},
+            ),
+        }
+        pages = {"moved": 40000, "added after an unchanged line": 5000}
+
+        for name, (lines, changes) in cases.items():
+            with self.subTest(name):
+                status = {"added": [], "updated": [], "deleted": [], "inserted": []}
+                status.update(changes)
+                self._assert_rejected(
+                    self._send("PATCH", pages[name], {"page": lines, "status": status}),
+                    "Line is not stored on the requested page",
+                    before,
+                )
+
+    def test_page_too_large_to_store_is_rejected(self):
+        before = self._snapshot()
+
+        for method, body in (("GET", None), ("POST", []), ("PATCH", {})):
+            with self.subTest(method=method):
+                self._assert_rejected(
+                    self._send(method, 2**63, body),
+                    "Page must be a whole number of 1 or more",
+                    before,
+                )
+
+    def test_patch_of_a_later_page_with_no_lines_is_rejected(self):
+        self._seed_lines(1, 2)
+        before = self._snapshot()
+        status = {"added": [], "updated": [], "deleted": [], "inserted": []}
+
+        self._assert_rejected(
+            self._send("PATCH", 2, {"page": [], "status": status}),
+            "Cannot establish line order as first line has no ID",
+            before,
+        )
+
+    def test_patch_line_not_stored_on_the_requested_page_is_rejected(self):
+        first_id, second_id = self._seed_lines(1, 2)
+        with self._app.get_db().sessionmaker() as session:
+            # Legacy data: a line with no page at all
+            unpaged = ScriptLine(page=None, line_type=ScriptLineType.DIALOGUE)
+            session.add(unpaged)
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=unpaged.id
+                )
+            )
+
+            # A line which only another revision has
+            other_revision = ScriptRevision(
+                script_id=session.scalars(select(Script.id)).one(),
+                revision=2,
+                description="Other",
+            )
+            other_line = ScriptLine(page=1, line_type=ScriptLineType.DIALOGUE)
+            session.add_all([other_revision, other_line])
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=other_revision.id, line_id=other_line.id
+                )
+            )
+            session.commit()
+            unpaged_id = unpaged.id
+            other_revision_line_id = other_line.id
+        before = self._snapshot()
+        cases = {
+            "from a later page": [
+                self._make_line(1, first_id),
+                self._make_line(1, second_id),
+            ],
+            "with no page": [
+                self._make_line(1, first_id),
+                self._make_line(1, unpaged_id),
+            ],
+            "only in another revision": [
+                self._make_line(1, first_id),
+                self._make_line(1, other_revision_line_id),
+            ],
+            "not in the revision": [
+                self._make_line(1, 9999),
+                self._make_line(1, None),
+            ],
+        }
+
+        for name, lines in cases.items():
+            with self.subTest(name):
+                status = {"added": [], "updated": [], "deleted": [], "inserted": []}
+                status["added" if lines[1]["id"] is None else "updated"].append(1)
+                self._assert_rejected(
+                    self._send("PATCH", 1, {"page": lines, "status": status}),
+                    "Line is not stored on the requested page",
+                    before,
+                )

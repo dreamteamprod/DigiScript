@@ -33,6 +33,10 @@ from utils.web.web_decorators import (
 )
 
 
+# The largest integer SQLite can hold, so larger page numbers can't be queried
+MAX_PAGE_NUMBER = 2**63 - 1
+
+
 @ApiRoute("/show/script", ApiVersion.V1)
 class ScriptController(BaseAPIController):
     @requires_show
@@ -40,13 +44,9 @@ class ScriptController(BaseAPIController):
         current_show = self.get_current_show()
         show_id = current_show["id"]
 
-        page = self.get_query_argument("page", None)
-        if not page:
-            self.set_status(400)
-            self.finish({"message": "Page not given"})
+        page = self._parse_page()
+        if page is None:
             return
-
-        page = int(page)
 
         line_schema = ScriptLineSchema()
 
@@ -108,22 +108,53 @@ class ScriptController(BaseAPIController):
                 self.finish({"message": ERROR_SHOW_NOT_FOUND})
                 return
 
+    def _parse_page(self) -> Optional[int]:
+        """Read the ``page`` query argument, ending the request if it is unusable.
+
+        :returns: The page number, or None if a 400 response has been sent.
+        """
+        page = self.get_query_argument("page", None)
+        if not page:
+            self.set_status(400)
+            self.finish({"message": "Page not given"})
+            return None
+
+        try:
+            page_number = int(page)
+        except ValueError:
+            page_number = 0
+
+        # Lines stored below page 1 are outside the line order and can't be loaded
+        if not 1 <= page_number <= MAX_PAGE_NUMBER:
+            self.set_status(400)
+            self.finish({"message": "Page must be a whole number of 1 or more"})
+            return None
+
+        return page_number
+
     @staticmethod
-    def _validate_line(show, line_json):
-        return validate_line(show, line_json)
+    def _validate_line(show, line_json, page):
+        """Validate a line which is about to be written to ``page``.
+
+        :param show: Show model instance.
+        :param line_json: Line data from the request body.
+        :param page: The page number given in the request.
+        :returns: ``(is_valid, error_message)`` tuple.
+        """
+        valid_status, valid_reason = validate_line(show, line_json)
+        # A line is stored under its own page number, not the requested one
+        if valid_status and line_json.get("page") != page:
+            return False, "Line page does not match the requested page"
+        return valid_status, valid_reason
 
     @requires_show
     @no_collaborative_editing
     @no_active_script_draft
     @no_live_session
     async def post(self):
-        page = self.get_query_argument("page", None)
-        if not page:
-            self.set_status(400)
-            await self.finish({"message": "Page not given"})
+        page = self._parse_page()
+        if page is None:
             return
-
-        page = int(page)
 
         with self.make_session() as session:
             show = session.get(Show, self.get_current_show()["id"])
@@ -169,21 +200,11 @@ class ScriptController(BaseAPIController):
                 next_association: Optional[ScriptLineRevisionAssociation] = None
                 for index, line in enumerate(lines):
                     # Validate each line before we do anything with it
-                    valid_status, valid_reason = self._validate_line(show, line)
+                    valid_status, valid_reason = self._validate_line(show, line, page)
                     if not valid_status:
                         session.rollback()
                         self.set_status(400)
                         await self.finish({"message": valid_reason})
-                        return
-
-                    # The check above covers the requested page only, so lines
-                    # must not be stored under any other one
-                    if line["page"] != page:
-                        session.rollback()
-                        self.set_status(400)
-                        await self.finish(
-                            {"message": "Line page does not match the requested page"}
-                        )
                         return
 
                     # Create the initial line object, and flush it to the database as we need
@@ -356,13 +377,9 @@ class ScriptController(BaseAPIController):
     @no_active_script_draft
     @no_live_session
     async def patch(self):
-        page = self.get_query_argument("page", None)
-        if not page:
-            self.set_status(400)
-            await self.finish({"message": "Page not given"})
+        page = self._parse_page()
+        if page is None:
             return
-
-        page = int(page)
 
         with self.make_session() as session:
             show = session.get(Show, self.get_current_show()["id"])
@@ -405,11 +422,31 @@ class ScriptController(BaseAPIController):
                     )
                     return
 
+                # Every existing line must already be on this page. Otherwise a line
+                # could be moved, or new ones added after it, on any page number
+                sent_ids = {line["id"] for line in lines if line.get("id") is not None}
+                page_ids = set(
+                    session.scalars(
+                        select(ScriptLineRevisionAssociation.line_id).where(
+                            ScriptLineRevisionAssociation.revision_id == revision.id,
+                            ScriptLineRevisionAssociation.line.has(
+                                ScriptLine.page == page
+                            ),
+                        )
+                    )
+                )
+                if not sent_ids <= page_ids:
+                    self.set_status(400)
+                    await self.finish(
+                        {"message": "Line is not stored on the requested page"}
+                    )
+                    return
+
                 # If we are editing a page other than the first page, we need to get the previous
                 # line based on the last line from the previous page to ensure that any edits made
                 # to the first line of this page are reflected properly
                 if page > 1:
-                    if lines[0]["id"] is not None:
+                    if lines and lines[0]["id"] is not None:
                         first_line = session.get(
                             ScriptLineRevisionAssociation,
                             (revision.id, lines[0]["id"]),
@@ -470,7 +507,9 @@ class ScriptController(BaseAPIController):
                     )
                     if is_truly_new:
                         # Validate the line
-                        valid_status, valid_reason = self._validate_line(show, line)
+                        valid_status, valid_reason = self._validate_line(
+                            show, line, page
+                        )
                         if not valid_status:
                             session.rollback()
                             self.set_status(400)
@@ -489,7 +528,9 @@ class ScriptController(BaseAPIController):
                         previous_line = line_association
                     elif index in status["inserted"]:
                         # Validate the line
-                        valid_status, valid_reason = self._validate_line(show, line)
+                        valid_status, valid_reason = self._validate_line(
+                            show, line, page
+                        )
                         if not valid_status:
                             session.rollback()
                             self.set_status(400)
@@ -531,7 +572,9 @@ class ScriptController(BaseAPIController):
                         and index not in status["inserted"]
                     ):
                         # Validate the line
-                        valid_status, valid_reason = self._validate_line(show, line)
+                        valid_status, valid_reason = self._validate_line(
+                            show, line, page
+                        )
                         if not valid_status:
                             session.rollback()
                             self.set_status(400)
