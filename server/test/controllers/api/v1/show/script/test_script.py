@@ -2311,6 +2311,57 @@ class TestPostNewPageAfterEmptyingAMiddlePage(_ScriptPatchTestSetup):
             )
             self.assertEqual(by_line[line3_id].previous_line_id, new_line2_id)
 
+    def test_repopulating_with_several_lines_links_the_last_one_onward(self):
+        line1_id = self._post_page(1, "Page 1 line")
+        line2_id = self._post_page(2, "Page 2 line")
+        line3_id = self._post_page(3, "Page 3 line")
+        headers = {"Authorization": f"Bearer {self.token}"}
+
+        response = self.fetch(
+            "/api/v1/show/script?page=2",
+            method="PATCH",
+            body=tornado.escape.json_encode(
+                {
+                    "page": [self._make_line(2, line2_id)],
+                    "status": {
+                        "added": [],
+                        "updated": [],
+                        "deleted": [0],
+                        "inserted": [],
+                    },
+                }
+            ),
+            headers=headers,
+        )
+        self.assertEqual(200, response.code)
+
+        response = self.fetch(
+            "/api/v1/show/script?page=2",
+            method="POST",
+            body=tornado.escape.json_encode(
+                [self._make_line(2, None) for _ in range(3)]
+            ),
+            headers=headers,
+        )
+        self.assertEqual(200, response.code)
+        new_ids = [
+            line["id"]
+            for line in tornado.escape.json_decode(
+                self.fetch("/api/v1/show/script?page=2", headers=headers).body
+            )["lines"]
+        ]
+        self.assertEqual(3, len(new_ids))
+
+        with self._app.get_db().sessionmaker() as session:
+            links = {
+                a.line_id: (a.previous_line_id, a.next_line_id)
+                for a in session.scalars(select(ScriptLineRevisionAssociation))
+            }
+        order = [line1_id, *new_ids, line3_id]
+        self.assertEqual(
+            dict(zip(order, zip([None, *order], [*order[1:], None]))), links
+        )
+
     # A dedicated test for the dangling-pointer / 409 branch (previous_lines[-1]
     # .next_line_id pointing at a line with no association in this revision) was
     # tried and dropped: the composite self-referential FK on next_line_id
