@@ -1,0 +1,88 @@
+name: SonarCloud
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonarcloud-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Keep project and dependency code out of this job: id-token lets any step in it
+  # obtain a SonarCloud token.
+  sonarcloud:
+    name: SonarCloud Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    # Pull requests from forks cannot request an OIDC token
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      # The coverage reports are produced by the test workflows for this commit
+      - name: Wait for the test workflows
+        id: tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          for workflow in python-test client-test; do
+            while true; do
+              run=$(gh run list --workflow "$workflow.yml" --commit "$SHA" --event "$EVENT" \
+                --limit 1 --json databaseId,status,conclusion \
+                --jq '.[0] // empty | "\(.databaseId) \(.status) \(.conclusion)"')
+              read -r id status conclusion <<< "$run"
+              [ "$status" = "completed" ] && break
+              echo "Waiting for $workflow (${status:-not started})"
+              sleep 20
+            done
+            if [ "$conclusion" != "success" ]; then
+              echo "::error::$workflow finished with '$conclusion', so there is no coverage to scan. Re-run this job once it passes."
+              exit 1
+            fi
+            echo "$workflow=$id" >> "$GITHUB_OUTPUT"
+          done
+
+      - uses: actions/checkout@v4
+        with:
+          # Full history is needed to work out which code is new
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download server coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: server-coverage
+          path: server
+          run-id: ${{ steps.tests.outputs.python-test }}
+          github-token: ${{ github.token }}
+
+      - name: Download client coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: client-coverage
+          path: client/coverage
+          run-id: ${{ steps.tests.outputs.client-test }}
+          github-token: ${{ github.token }}
+
+      - name: Authenticate with SonarCloud
+        id: auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+        with:
+          export-env: false
+
+      - name: SonarCloud scan
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}
