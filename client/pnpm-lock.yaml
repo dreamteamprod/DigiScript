@@ -179,8 +179,8 @@ importers:
         specifier: ^5.3.9
         version: 5.3.9(@popperjs/core@2.11.8)
       bootstrap-vue-next:
-        specifier: ^1.5.0
-        version: 1.5.0(@internationalized/date@3.12.4)(bootstrap@5.3.9(@popperjs/core@2.11.8))(fuse.js@7.5.0)(vue-router@5.7.6(@vue/compiler-sfc@3.5.43)(pinia@3.0.4(typescript@6.0.3)(vue@3.5.48(typescript@6.0.3)))(rolldown@1.2.9)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(sass@1.109.0))(vue@3.5.48(typescript@6.0.3)))(vue@3.5.48(typescript@6.0.3))
+        specifier: ^1.5.1
+        version: 1.5.1(@internationalized/date@3.12.4)(bootstrap@5.3.9(@popperjs/core@2.11.8))(fuse.js@7.5.0)(vue-router@5.7.6(@vue/compiler-sfc@3.5.43)(pinia@3.0.4(typescript@6.0.3)(vue@3.5.48(typescript@6.0.3)))(rolldown@1.2.9)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(sass@1.109.0))(vue@3.5.48(typescript@6.0.3)))(vue@3.5.48(typescript@6.0.3))
       bootswatch:
         specifier: ^5.3.8
         version: 5.3.8
@@ -203,8 +203,8 @@ importers:
         specifier: 1.1.9
         version: 1.1.9
       dompurify:
-        specifier: ^3.5.1
-        version: 3.5.1
+        specifier: ^3.5.2
+        version: 3.5.2
       fuse.js:
         specifier: ^7.5.0
         version: 7.5.0
@@ -1337,8 +1337,8 @@ packages:
   boolbase@1.0.0:
     resolution: {integrity: sha512-JZOSA7Mo9sNGB8+UjSgzdLtokWAky1zbztM3WRLCbZ70/3cTANmQmOdR7y2g+J0e2WXywy1yS468tY+IruqEww==}
 
-  bootstrap-vue-next@1.5.0:
-    resolution: {integrity: sha512-HFeDdNj3aXUPwJzaQaO/8I28qA+Sw2PpHmZra+oXXmlwmOKmteMB2WSygYHL9J+1r6VSsmI9Yr2iZBwmUhWTEw==}
+  bootstrap-vue-next@1.5.1:
+    resolution: {integrity: sha512-m88YWTegEYxOoE/bMvy3ZSSS7v71Oc5OITrMEfOyg2lBDnC4EJSvwMRf24oOrkGmgcj7PmPz0vg1pQmp/q7T8Q==}
     peerDependencies:
       '@internationalized/date': '*'
       bootstrap: ^5.3.0
@@ -1489,8 +1489,8 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
-  dompurify@3.5.1:
-    resolution: {integrity: sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==}
+  dompurify@3.5.2:
+    resolution: {integrity: sha512-RvrJuC66vrhoj+qX7KJCM8b4831WYkav0NakRZhnAT283CIBYTfl87wAkqO6r9OPKJDoaNcMexNQRIDW94azOg==}
 
   editorconfig@3.0.2:
     resolution: {integrity: sha512-T0ix8GhtxyKVfUFEcvdNDt3YGqlwkFHbD4/5bgFUDgFmxhI/cSRAeJ87/Sz//Cq8Eam6JX/e23RkoFO71P7aAA==}
@@ -3530,7 +3530,7 @@ snapshots:
 
   boolbase@1.0.0: {}
 
-  bootstrap-vue-next@1.5.0(@internationalized/date@3.12.4)(bootstrap@5.3.9(@popperjs/core@2.11.8))(fuse.js@7.5.0)(vue-router@5.7.6(@vue/compiler-sfc@3.5.43)(pinia@3.0.4(typescript@6.0.3)(vue@3.5.48(typescript@6.0.3)))(rolldown@1.2.9)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(sass@1.109.0))(vue@3.5.48(typescript@6.0.3)))(vue@3.5.48(typescript@6.0.3)):
+  bootstrap-vue-next@1.5.1(@internationalized/date@3.12.4)(bootstrap@5.3.9(@popperjs/core@2.11.8))(fuse.js@7.5.0)(vue-router@5.7.6(@vue/compiler-sfc@3.5.43)(pinia@3.0.4(typescript@6.0.3)(vue@3.5.48(typescript@6.0.3)))(rolldown@1.2.9)(vite@8.4.4(@types/node@26.6.12)(jiti@2.7.0)(sass@1.109.0))(vue@3.5.48(typescript@6.0.3)))(vue@3.5.48(typescript@6.0.3)):
     dependencies:
       '@floating-ui/core': 1.8.0
       '@floating-ui/vue': 2.0.1(vue@3.5.48(typescript@6.0.3))
@@ -3679,7 +3679,7 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
-  dompurify@3.5.1:
+  dompurify@3.5.2:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
