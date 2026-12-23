@@ -34,7 +34,11 @@ from test.utils.script.test_ydoc_to_lines import (
     _build_empty_doc,
     _ScriptTestSetup,
 )
-from utils.script.line_to_ydoc import build_ydoc, fetch_script_line_data
+from utils.script.line_to_ydoc import (
+    _fill_line_map,
+    build_ydoc,
+    fetch_script_line_data,
+)
 from utils.script_room_manager import (
     CHECKPOINT_INTERVAL,
     RoomManager,
@@ -44,6 +48,17 @@ from utils.script_room_manager import (
 )
 from utils.web import app_metrics
 from utils.web.ws_session_lifecycle import _downgrade_room_editor
+
+
+def _remove_from_draft(doc, line_id):
+    """Delete a line from a draft the way a client does."""
+    pages = doc.get("pages", type=pycrdt.Map)
+    for key in pages.keys():
+        for index, line in enumerate(pages[key]):
+            if line["_id"] == str(line_id):
+                del pages[key][index]
+                break
+    doc.get("deleted_line_ids", type=pycrdt.Array).append(str(line_id))
 
 
 def _make_mock_ws():
@@ -727,10 +742,14 @@ class TestScriptRoomSaveDraft(_ScriptTestSetup):
                 )
             ).all()
             by_id = {a.line_id: a for a in assocs}
-            current = next(a for a in assocs if a.previous_line_id is None)
+            heads = [a for a in assocs if a.previous_line_id is None]
+            self.assertEqual(1, len(heads))
+            current, previous_id = heads[0], None
             script = []
             while current:
+                self.assertEqual(previous_id, current.previous_line_id)
                 script.append((current.line.page, current.line.line_parts[0].line_text))
+                previous_id = current.line_id
                 current = by_id.get(current.next_line_id)
             self.assertEqual(len(assocs), len(script))
             return script
@@ -781,6 +800,46 @@ class TestScriptRoomSaveDraft(_ScriptTestSetup):
         self.assertEqual([2], saved)
         self.assertEqual(
             [(1, "Line 0"), (2, "Line 1"), (2, "Line 3")], self._stored_script()
+        )
+
+    async def _assert_delete_saves(self, stored, delete, expected, edit=None):
+        """Delete line number *delete* (and edit line number *edit*) in a draft."""
+        ids = self._seed_chain(stored)
+        room = self._build_room()
+        _remove_from_draft(room.doc, ids[delete])
+        if edit is not None:
+            pages = room.doc.get("pages", type=pycrdt.Map)
+            for key in pages.keys():
+                for line in pages[key]:
+                    if line["_id"] == str(ids[edit]):
+                        text = line["parts"][0]["line_text"]
+                        text += " edited"
+
+        with self._app.get_db().sessionmaker() as session:
+            await room.save_draft(session)
+
+        self.assertEqual(expected, [text for _, text in self._stored_script()])
+
+    @gen_test
+    async def test_delete_line_before_a_page_less_line(self):
+        await self._assert_delete_saves([1, 1, None], 1, ["Line 0", "Line 2"])
+
+    @gen_test
+    async def test_delete_first_of_two_page_less_lines(self):
+        await self._assert_delete_saves([1, None, None], 1, ["Line 0", "Line 2"])
+
+    @gen_test
+    async def test_delete_head_before_a_page_less_line(self):
+        await self._assert_delete_saves([1, None, 1], 0, ["Line 1", "Line 2"])
+
+    @gen_test
+    async def test_delete_head_before_two_page_less_lines(self):
+        await self._assert_delete_saves([None, None, 1], 0, ["Line 1", "Line 2"])
+
+    @gen_test
+    async def test_delete_a_line_and_edit_the_one_after_it(self):
+        await self._assert_delete_saves(
+            [1, 1, 1], 1, ["Line 0", "Line 2 edited"], edit=2
         )
 
     @gen_test
@@ -1640,6 +1699,100 @@ class TestRoomManagerCleanupStaleDrafts(_ScriptTestSetup):
         finally:
             if os.path.exists(valid_path):
                 os.remove(valid_path)
+
+
+class TestRoomManagerLoadOldDraftWithUnusablePages(_ScriptTestSetup):
+    """Drafts built before pages below 1 were handled, holding saved lines."""
+
+    _seed_line = TestScriptRoomSaveDraft._seed_line
+    _seed_chain = TestScriptRoomSaveDraft._seed_chain
+    _stored_script = TestScriptRoomSaveDraft._stored_script
+
+    def _store_old_draft(self, deleted=()):
+        """Write a draft of the revision as the old builder did: a fresh array each
+        time the page changed, with no page filed under ``"0"``.
+        """
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        by_id = {d["line_id"]: d for d in data}
+        current = next(d for d in data if d["previous_line_id"] is None)
+        doc = _build_empty_doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        current_key = None
+        while current:
+            page = current["line"]["page"]
+            key = "0" if page is None else str(page)
+            if key != current_key:
+                current_key = key
+                pages[key] = pycrdt.Array()
+            line_map = pycrdt.Map()
+            pages[key].append(line_map)
+            _fill_line_map(line_map, current["line"])
+            current = by_id.get(current["next_line_id"])
+        for line_id in deleted:
+            _remove_from_draft(doc, line_id)
+
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(doc.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+
+    async def _load_and_save(self):
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+        with self._app.get_db().sessionmaker() as session:
+            await ScriptRoom(self.revision_id, doc).save_draft(session)
+
+    async def _assert_rescued(self, stored, expected):
+        self._seed_chain(stored)
+        self._store_old_draft()
+
+        await self._load_and_save()
+
+        self.assertEqual(
+            [(page, f"Line {i}") for i, page in enumerate(expected)],
+            self._stored_script(),
+        )
+
+    @gen_test
+    async def test_page_less_line_between_pages(self):
+        await self._assert_rescued([1, None, 2], [1, 1, 2])
+
+    @gen_test
+    async def test_page_less_line_at_the_end(self):
+        await self._assert_rescued([1, 2, None], [1, 2, 2])
+
+    @gen_test
+    async def test_page_less_line_which_hid_the_start_of_its_page(self):
+        await self._assert_rescued([1, 2, None, 2], [1, 2, 2, 2])
+
+    @gen_test
+    async def test_page_less_line_at_the_head(self):
+        await self._assert_rescued([None, 1, 2], [1, 1, 2])
+
+    @gen_test
+    async def test_several_page_less_lines(self):
+        await self._assert_rescued([1, None, 2, None], [1, 1, 2, 2])
+
+    @gen_test
+    async def test_negative_page(self):
+        await self._assert_rescued([1, -1, 2], [1, 1, 2])
+
+    @gen_test
+    async def test_lines_hidden_behind_a_deleted_page_less_line_are_kept(self):
+        ids = self._seed_chain([1, 2, None, 2])
+        self._store_old_draft(deleted=[ids[2]])
+
+        await self._load_and_save()
+
+        self.assertEqual(
+            [(1, "Line 0"), (2, "Line 1"), (2, "Line 3")], self._stored_script()
+        )
 
 
 class TestRoomManagerLoadOrBuildDocRecovery(_ScriptTestSetup):

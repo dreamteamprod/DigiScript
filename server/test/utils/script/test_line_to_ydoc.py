@@ -701,7 +701,7 @@ class TestRepairAndBackfill:
 
 
 class TestFoldUnusablePages:
-    def test_lines_move_to_the_start_of_page_one_in_page_order(self):
+    def test_lines_the_database_does_not_hold_go_to_the_start_of_page_one(self):
         doc = build_ydoc(
             [
                 _make_line_data(line_id=1, page=1, next_line_id=2),
@@ -715,7 +715,7 @@ class TestFoldUnusablePages:
             pages[key].append(pycrdt.Map())
             _fill_line_map(pages[key][0], _make_line_data(line_id=line_id)["line"])
 
-        fold_unusable_pages(doc)
+        fold_unusable_pages(doc, lambda: [], 1)
 
         assert _page_ids(doc) == {"1": ["4", "3", "1"], "2": ["2"], "3": []}
         moved = pages["1"][0]
@@ -731,7 +731,7 @@ class TestFoldUnusablePages:
         pages["0"].append(pycrdt.Map())
         _fill_line_map(pages["0"][0], _make_line_data(line_id=1)["line"])
 
-        fold_unusable_pages(doc)
+        fold_unusable_pages(doc, lambda: [], 1)
 
         assert _page_ids(doc) == {"1": ["1"]}
 
@@ -740,7 +740,7 @@ class TestFoldUnusablePages:
         pages = doc.get("pages", type=pycrdt.Map)
         pages["0"] = pycrdt.Map({"junk": "value"})
 
-        fold_unusable_pages(doc)
+        fold_unusable_pages(doc, lambda: [], 1)
 
         assert "0" in pages
 

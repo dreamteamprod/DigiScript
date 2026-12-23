@@ -1123,7 +1123,11 @@ class RoomManager:
                     doc.get("deleted_line_ids", type=pycrdt.Array)
                     doc.apply_update(data)
                     # Before the trailing page check, as this can fill page 1
-                    fold_unusable_pages(doc)
+                    fold_unusable_pages(
+                        doc,
+                        partial(fetch_script_line_data, session, revision_id),
+                        revision_id,
+                    )
                     # A draft checkpointed before the trailing-page rule existed may
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.

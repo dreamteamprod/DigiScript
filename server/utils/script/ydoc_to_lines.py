@@ -480,6 +480,16 @@ def _save_changed_line(
         f"Y.Doc _id is still {ydoc_id_str!r} — needs patching."
     )
     curr_assoc.line = line_object
+    # The line before this one in the draft is not always the one before it in the
+    # DB (it may be about to be deleted), and that one must stop pointing at the old
+    # line too. Other revisions can share the old line, so theirs are left alone.
+    for assoc in session.scalars(
+        select(ScriptLineRevisionAssociation).where(
+            ScriptLineRevisionAssociation.revision_id == ctx.revision.id,
+            ScriptLineRevisionAssociation.next_line_id == old_line_id,
+        )
+    ).all():
+        assoc.next_line = line_object
     if previous_line:
         previous_line.next_line = line_object
         curr_assoc.previous_line = previous_line.line
@@ -647,7 +657,10 @@ def _displayed_page(ctx: _PageSaveContext, assoc: ScriptLineRevisionAssociation)
 
 
 def _delete_marked_lines(ctx: _PageSaveContext, deleted_line_ids: list[int]) -> None:
-    """Pass 2: delete lines marked as deleted that belong to this page."""
+    """Pass 2: delete lines marked as deleted that belong to this page.
+
+    A marked line with no usable page belongs to none, so is deleted here too.
+    """
     session = ctx.session
     log = get_logger()
     page_number = ctx.page_number
@@ -711,7 +724,7 @@ def _save_script_page(
     - Unchanged existing lines: update linked-list pointers only (bridges
       over gaps left by deleted lines).
 
-    **Pass 2** — deleted lines that belong to this page:
+    **Pass 2** — deleted lines that belong to this page, or have no usable page:
     - Update neighbour pointers, delete ``CueAssociation`` records, delete
       the ``ScriptLineRevisionAssociation``, run orphan cleanup.
 
