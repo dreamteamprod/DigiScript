@@ -629,6 +629,23 @@ def _delete_line_association(
             CueAssociation.cleanup_orphaned_cue(session, cue_id)
 
 
+def _displayed_page(ctx: _PageSaveContext, assoc: ScriptLineRevisionAssociation) -> int:
+    """The page a stored line belongs to, as ``build_ydoc`` would place it.
+
+    That is its own page if usable, otherwise the page of the nearest line before it
+    which has one, otherwise page 1.
+    """
+    seen: set[int] = set()
+    while assoc is not None and assoc.line_id not in seen:
+        seen.add(assoc.line_id)
+        if is_usable_page(assoc.line.page):
+            return assoc.line.page
+        assoc = ctx.session.get(
+            ScriptLineRevisionAssociation, (ctx.revision.id, assoc.previous_line_id)
+        )
+    return 1
+
+
 def _delete_marked_lines(ctx: _PageSaveContext, deleted_line_ids: list[int]) -> None:
     """Pass 2: delete lines marked as deleted that belong to this page."""
     session = ctx.session
@@ -664,7 +681,8 @@ def _delete_marked_lines(ctx: _PageSaveContext, deleted_line_ids: list[int]) -> 
             )
             continue
         log.debug(f"  [del] Deleting line id={deleted_id} from page {page_number}")
-        ctx.changed_pages.add(page_number)
+        # Not always page_number; read before unlinking changes the neighbours
+        ctx.changed_pages.add(_displayed_page(ctx, assoc))
 
         _unlink_deleted_neighbours(ctx, assoc)
         _delete_line_association(ctx, assoc)

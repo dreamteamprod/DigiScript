@@ -769,6 +769,21 @@ class TestScriptRoomSaveDraft(_ScriptTestSetup):
         self.assertEqual([(1, "Line 0"), (1, "Line 2")], self._stored_script())
 
     @gen_test
+    async def test_deleting_a_line_with_no_page_reports_the_page_it_was_shown_on(self):
+        ids = self._seed_chain([1, 2, None, 2])
+        room = self._build_room()
+        del room.doc.get("pages", type=pycrdt.Map)["2"][1]
+        room.doc.get("deleted_line_ids", type=pycrdt.Array).append(str(ids[2]))
+
+        with self._app.get_db().sessionmaker() as session:
+            _, saved = await room.save_draft(session)
+
+        self.assertEqual([2], saved)
+        self.assertEqual(
+            [(1, "Line 0"), (2, "Line 1"), (2, "Line 3")], self._stored_script()
+        )
+
+    @gen_test
     async def test_save_draft_refuses_lines_written_to_page_zero(self):
         doc = _build_empty_doc()
         _add_line_to_doc(doc, "0", str(uuid.uuid4()))
