@@ -487,7 +487,7 @@ class TestOrphansOfUnorderedScenes(DigiScriptTestCase):
         super().setUp()
         with self._app.get_db().sessionmaker() as session:
             self.show_id = create_show(session)
-            _, (first_id, self.scene_id) = create_act_with_scenes(
+            _, (_, self.scene_id) = create_act_with_scenes(
                 session, self.show_id, "Act 1", 2, link_to_show=True
             )
             # Detach the second scene, as the chain repair migration can
