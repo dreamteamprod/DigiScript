@@ -715,7 +715,7 @@ class TestFoldUnusablePages:
             pages[key].append(pycrdt.Map())
             _fill_line_map(pages[key][0], _make_line_data(line_id=line_id)["line"])
 
-        fold_unusable_pages(doc, lambda: [], 1)
+        fold_unusable_pages(doc, [], 1)
 
         assert _page_ids(doc) == {"1": ["4", "3", "1"], "2": ["2"], "3": []}
         moved = pages["1"][0]
@@ -731,16 +731,30 @@ class TestFoldUnusablePages:
         pages["0"].append(pycrdt.Map())
         _fill_line_map(pages["0"][0], _make_line_data(line_id=1)["line"])
 
-        fold_unusable_pages(doc, lambda: [], 1)
+        fold_unusable_pages(doc, [], 1)
 
         assert _page_ids(doc) == {"1": ["1"]}
+
+    @pytest.mark.parametrize("second_id", [None, "1"])
+    def test_items_without_a_unique_id_are_left_for_save_to_refuse(self, second_id):
+        doc = pycrdt.Doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        pages["0"] = pycrdt.Array()
+        pages["0"].append(pycrdt.Map())
+        _fill_line_map(pages["0"][0], _make_line_data(line_id=1)["line"])
+        pages["0"].append(pycrdt.Map({"_id": second_id} if second_id else {}))
+
+        fold_unusable_pages(doc, [], 1)
+
+        assert list(pages.keys()) == ["0"]
+        assert len(pages["0"]) == 2
 
     def test_content_which_is_not_a_page_array_is_left_for_save_to_refuse(self):
         doc = pycrdt.Doc()
         pages = doc.get("pages", type=pycrdt.Map)
         pages["0"] = pycrdt.Map({"junk": "value"})
 
-        fold_unusable_pages(doc, lambda: [], 1)
+        fold_unusable_pages(doc, [], 1)
 
         assert "0" in pages
 

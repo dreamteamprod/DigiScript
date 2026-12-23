@@ -601,10 +601,12 @@ def _unlink_deleted_neighbours(
     # The next neighbour now follows our previous line (None if we had none); the
     # previous neighbour now precedes our next line (None if we had none). The
     # next side is updated first, as in the PATCH handler.
-    if next_assoc:
+    # Only a neighbour still pointing here is bridged: pass 1 may already have
+    # linked it past this line, and these pointers would then be out of date.
+    if next_assoc and next_assoc.previous_line_id == assoc.line_id:
         next_assoc.previous_line = assoc.previous_line
         session.flush()
-    if prev_assoc:
+    if prev_assoc and prev_assoc.next_line_id == assoc.line_id:
         prev_assoc.next_line = next_assoc.line if next_assoc else None
         session.flush()
 

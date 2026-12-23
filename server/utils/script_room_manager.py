@@ -1112,6 +1112,9 @@ class RoomManager:
             )
 
             if draft and draft.data_path and os.path.exists(draft.data_path):
+                # Outside the try: a failed query says nothing about the draft file,
+                # which would otherwise be discarded as corrupt
+                stored_lines = fetch_script_line_data(session, revision_id)
                 # Load from existing draft file
                 try:
                     data = await IOLoop.current().run_in_executor(
@@ -1123,11 +1126,7 @@ class RoomManager:
                     doc.get("deleted_line_ids", type=pycrdt.Array)
                     doc.apply_update(data)
                     # Before the trailing page check, as this can fill page 1
-                    fold_unusable_pages(
-                        doc,
-                        partial(fetch_script_line_data, session, revision_id),
-                        revision_id,
-                    )
+                    fold_unusable_pages(doc, stored_lines, revision_id)
                     # A draft checkpointed before the trailing-page rule existed may
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.
