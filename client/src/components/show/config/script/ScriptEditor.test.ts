@@ -985,19 +985,109 @@ describe('ScriptEditor', () => {
       expect(w.text()).toContain('Add Dialogue');
     });
 
-    it('does not open Move to Scene when a neighbouring page cannot be loaded', async () => {
-      seedSavedPage(1, [makeLine(1)]);
-      failPages(2);
-      const w = await mountEditor();
-      vm(w).onToggleSelect(0);
+    it.each([
+      ['next', 1, 2],
+      ['previous', 3, 2],
+    ])(
+      'does not open Move to Scene when the %s page cannot be loaded',
+      async (_, current, failing) => {
+        localStorage.setItem('scriptEditPage', String(current));
+        seedSavedPage(current, [makeLine(1)]);
+        failPages(failing);
+        const w = await mountEditor();
+        vm(w).onToggleSelect(0);
+        const editor = w.vm as unknown as {
+          openMoveToSceneDialog: () => Promise<void>;
+          moveToSceneModal: { show: () => void };
+        };
+        const show = vi.spyOn(editor.moveToSceneModal, 'show');
 
-      await (
-        w.vm as unknown as { openMoveToSceneDialog: () => Promise<void> }
-      ).openMoveToSceneDialog();
+        await editor.openMoveToSceneDialog();
 
-      expect(toast.error).toHaveBeenCalledWith(
-        'Unable to load the surrounding pages. Please try again.'
+        expect(show).not.toHaveBeenCalled();
+        expect(toast.error).toHaveBeenCalledWith(
+          'Unable to load the surrounding pages. Please try again.'
+        );
+      }
+    );
+
+    /** Holds back every load of `page` until the returned function says how it ended. */
+    function deferPage(page: number): (ok: boolean) => Promise<void> {
+      const waiting: ((ok: boolean) => void)[] = [];
+      vi.mocked(useScriptStore().loadScriptPage).mockImplementation((requested) =>
+        Number(requested) === page
+          ? new Promise<boolean>((resolve) => waiting.push(resolve))
+          : Promise.resolve(true)
       );
+      return async (ok) => {
+        waiting.splice(0).forEach((resolve) => resolve(ok));
+        await flushPromises();
+      };
+    }
+
+    it.each([
+      ['Next', 4, 'Prev', 2],
+      ['Prev', 2, 'Next', 4],
+    ])(
+      'ignores a slow %s once the user has gone the other way',
+      async (slow, slowPage, other, expected) => {
+        localStorage.setItem('scriptEditPage', '3');
+        const w = await mountEditor();
+        useScriptConfigStore().removePage(slowPage);
+        const finish = deferPage(slowPage);
+        const press = { Next: () => nav(w).incrPage(), Prev: () => nav(w).decrPage() };
+
+        const pending = press[slow as 'Next' | 'Prev']();
+        await press[other as 'Next' | 'Prev']();
+        await finish(true);
+        await pending;
+
+        expect(nav(w).currentPage).toBe(expected);
+      }
+    );
+
+    it('does not replace a page which a second load finds already edited', async () => {
+      const w = await mountEditor();
+      useScriptConfigStore().removePage(2);
+      const waiting: ((ok: boolean) => void)[] = [];
+      vi.mocked(useScriptStore().loadScriptPage).mockImplementation(
+        () => new Promise<boolean>((resolve) => waiting.push(resolve))
+      );
+
+      const presses = [nav(w).incrPage(), nav(w).incrPage()];
+      waiting[0]!(true);
+      await flushPromises();
+      useScriptConfigStore().addBlankLine(2, makeLine(null, { page: 2 }));
+      waiting[1]!(true);
+      await flushPromises();
+      waiting.forEach((resolve) => resolve(true));
+      await Promise.all(presses);
+
+      expect(useScriptConfigStore().getTmpPage(2)).toHaveLength(1);
+    });
+
+    it('does not pull the user back when they leave during a slow Retry', async () => {
+      localStorage.setItem('scriptEditPage', '3');
+      failPages(3);
+      const w = await mountEditor();
+      const finish = deferPage(3);
+
+      const retry = (w.vm as unknown as { retryPageLoad: () => Promise<void> }).retryPageLoad();
+      await nav(w).decrPage();
+      await finish(true);
+      await retry;
+
+      expect(nav(w).currentPage).toBe(2);
+    });
+
+    it('offers a retry when the page cannot be reloaded after editing stops', async () => {
+      const w = await mountEditor();
+      failPages(1);
+
+      await (w.vm as unknown as { stopEditing: () => Promise<unknown> }).stopEditing();
+      await flushPromises();
+
+      expect(w.text()).toContain('Unable to load page 1.');
     });
   });
 });

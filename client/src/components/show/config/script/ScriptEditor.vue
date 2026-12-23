@@ -300,7 +300,7 @@ const setCharDialog = ref<InstanceType<typeof SetCharacterOrGroupDialog>>();
 const moveToSceneModal = ref<InstanceType<typeof BulkActSceneModal>>();
 
 const currentPageLines = computed(() => scriptConfigStore.getTmpPage(currentPage.value));
-/** False if the current page could not be loaded, so there is nothing to edit. */
+/** False while the current page has no editable copy: still reloading, or it failed to load. */
 const pageLoaded = computed(() => String(currentPage.value) in scriptConfigStore.tmpScript);
 const deletedLines = computed(() => scriptConfigStore.getDeletedLines(currentPage.value));
 
@@ -556,8 +556,15 @@ async function goToPage(): Promise<void> {
   }
 }
 
+/** Loads the current page again without moving, as the user may leave it meanwhile. */
 async function retryPageLoad(): Promise<void> {
-  if (!(await goToPageInner(currentPage.value))) pageLoadErrorToast(currentPage.value);
+  const page = currentPage.value;
+  if (!(await loadPage(page))) {
+    pageLoadErrorToast(page);
+    return;
+  }
+  if (page > 1) await loadPage(page - 1);
+  await loadPage(page + 1);
 }
 
 function blankLine(lineType: number): ScriptLine {
