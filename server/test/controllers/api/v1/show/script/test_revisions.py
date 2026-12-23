@@ -9,6 +9,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
+from models.session import Session
 from models.show import Act, Character, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
@@ -1344,6 +1345,63 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
         self.token = self._app.jwt_service.create_access_token(
             data={"user_id": self.user_id}
         )
+
+    def _hold_script_lock(self, *, cutting):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                Session(internal_id="writer", is_cutting=cutting, is_editor=not cutting)
+            )
+            session.commit()
+
+    def test_cutter_blocks_loading_another_revision(self):
+        self._hold_script_lock(cutting=True)
+        response = self.fetch(
+            "/api/v1/show/script/revisions/current",
+            method="POST",
+            body=tornado.escape.json_encode({"new_rev_id": self.revision2_id}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(409, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                self.revision1_id, session.get(Script, self.script_id).current_revision
+            )
+
+    def test_classic_editor_blocks_switch_but_allows_inactive_branch(self):
+        self._hold_script_lock(cutting=False)
+        for activate, expected in ((True, 409), (False, 200)):
+            response = self.fetch(
+                "/api/v1/show/script/revisions",
+                method="POST",
+                body=tornado.escape.json_encode(
+                    {
+                        "description": "Branch",
+                        "parent_revision_id": self.revision2_id,
+                        "set_as_current": activate,
+                    }
+                ),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+            self.assertEqual(expected, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                self.revision1_id, session.get(Script, self.script_id).current_revision
+            )
+            self.assertEqual(3, len(session.scalars(select(ScriptRevision)).all()))
+
+    def test_cutter_blocks_deleting_current_revision(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Script, self.script_id).current_revision = self.revision2_id
+            session.commit()
+        self._hold_script_lock(cutting=True)
+        response = self.fetch(
+            f"/api/v1/show/script/revisions?rev_id={self.revision2_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(409, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNotNone(session.get(ScriptRevision, self.revision2_id))
 
     def test_get_revisions_annotates_has_draft(self):
         """GET /revisions annotates each revision with has_draft from DB draft record."""
