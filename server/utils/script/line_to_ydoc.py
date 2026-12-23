@@ -234,7 +234,7 @@ def _unusable_page_keys(pages: pycrdt.Map) -> list[str]:
         (
             key
             for key in pages.keys()
-            if key == "0" or re.fullmatch(r"-[1-9][0-9]*", key)
+            if key == "0" or re.fullmatch(r"-[1-9]\d*", key, re.ASCII)
         ),
         key=int,
     )
