@@ -3,7 +3,7 @@
     <div class="sticky-header" :style="{ top: navbarHeight + 'px' }">
       <BRow class="script-row">
         <BCol cols="2">
-          <BButton variant="success" @click="goToPageModal?.show()">Go to Page</BButton>
+          <BButton variant="success" @click="openGoToPage">Go to Page</BButton>
         </BCol>
         <BCol cols="2" style="text-align: right">
           <BButton variant="success" :disabled="currentPage === 1" @click="decrPage">
@@ -84,6 +84,17 @@
       @clear="clearSelection"
     />
 
+    <BRow v-if="!pageLoaded && !reloadingPage" class="script-row">
+      <BCol cols="12">
+        <BAlert variant="danger" :model-value="true">
+          Unable to load page {{ currentPage }}.
+          <BButton variant="outline-light" size="sm" class="ms-2" @click="retryPageLoad">
+            Retry
+          </BButton>
+        </BAlert>
+      </BCol>
+    </BRow>
+
     <BRow class="script-row">
       <BCol cols="12">
         <template
@@ -153,7 +164,10 @@
         </template>
       </BCol>
     </BRow>
-    <BRow v-if="canEdit && !scriptConfigStore.cutMode" class="script-row add-end-footer">
+    <BRow
+      v-if="canEdit && pageLoaded && !scriptConfigStore.cutMode"
+      class="script-row add-end-footer"
+    >
       <BCol cols="12" class="d-flex align-items-center flex-wrap gap-2">
         <span class="text-muted small me-1">Add to end of page</span>
         <BButton variant="primary" @click="addNewLine(LINE_TYPES.DIALOGUE)">Add Dialogue</BButton>
@@ -205,6 +219,7 @@
         <BFormGroup label="Page" label-for="page-input" label-cols="auto">
           <BFormInput id="page-input" v-model.number="pageInputNo" type="number" :min="1" />
         </BFormGroup>
+        <p v-if="pageError" class="text-danger mb-0" data-testid="page-error">{{ pageError }}</p>
       </BForm>
     </BModal>
   </BContainer>
@@ -266,6 +281,7 @@ const saveError = ref(false);
 const curSavePage = ref(0);
 const totalSavePages = ref<number | null>(null);
 const changingPage = ref(false);
+const reloadingPage = ref(false);
 const isAutoSaving = ref(false);
 // Selection range (Design E's "tick a line number"), confined to the current page —
 // navigating pages clears it (see decrPage/incrPage/goToPage below). Kept as the same
@@ -276,6 +292,7 @@ const bulkEditEnd = ref<{ page: number; lineIndex: number } | null>(null);
 const previousLineOfStart = ref<ScriptLine | null>(null);
 const nextLineOfEnd = ref<ScriptLine | null>(null);
 const pageInputNo = ref(1);
+const pageError = ref<string | null>(null);
 
 const saveModal = ref<InstanceType<typeof SaveProgressModal>>();
 const goToPageModal = ref<InstanceType<typeof BModal>>();
@@ -283,6 +300,8 @@ const setCharDialog = ref<InstanceType<typeof SetCharacterOrGroupDialog>>();
 const moveToSceneModal = ref<InstanceType<typeof BulkActSceneModal>>();
 
 const currentPageLines = computed(() => scriptConfigStore.getTmpPage(currentPage.value));
+/** False if the current page could not be loaded, so there is nothing to edit. */
+const pageLoaded = computed(() => String(currentPage.value) in scriptConfigStore.tmpScript);
 const deletedLines = computed(() => scriptConfigStore.getDeletedLines(currentPage.value));
 
 const isEditor = computed(
@@ -441,28 +460,44 @@ async function stopEditing(): Promise<boolean> {
   });
   if (!wasCutMode) {
     sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
+    reloadingPage.value = true;
     scriptConfigStore.emptyScript();
     await loadPage(currentPage.value);
+    reloadingPage.value = false;
   }
   return true;
 }
 
-async function loadPage(page: number): Promise<void> {
-  if (!scriptConfigStore.tmpScript[String(page)]) {
-    await scriptStore.loadScriptPage(page);
+/** Make `page` editable. False if the server could not supply it. */
+async function loadPage(page: number): Promise<boolean> {
+  const key = String(page);
+  if (scriptConfigStore.tmpScript[key]) return true;
+  if (!(await scriptStore.loadScriptPage(page))) return false;
+  // A second load of the same page may have finished first, and been edited since
+  if (!scriptConfigStore.tmpScript[key]) {
     scriptConfigStore.addPage(page, scriptStore.getScriptPage(page));
   }
+  return true;
+}
+
+function pageLoadErrorToast(page: number): void {
+  toast.error(`Unable to load page ${page}. Please try again.`);
 }
 
 async function decrPage(): Promise<void> {
-  if (currentPage.value <= 1) return;
+  const from = currentPage.value;
+  if (from <= 1) return;
   clearSelection();
-  const targetPage = currentPage.value - 1;
-  await loadPage(targetPage);
-  if (currentPageLines.value.length === 0) {
-    scriptConfigStore.removePage(currentPage.value);
+  if (!(await loadPage(from - 1))) {
+    pageLoadErrorToast(from - 1);
+    return;
   }
-  currentPage.value--;
+  // Another navigation finished while this one was loading
+  if (currentPage.value !== from) return;
+  if (currentPageLines.value.length === 0) {
+    scriptConfigStore.removePage(from);
+  }
+  currentPage.value = from - 1;
   // Preload page before
   if (currentPage.value > 1) {
     await loadPage(currentPage.value - 1);
@@ -470,31 +505,59 @@ async function decrPage(): Promise<void> {
 }
 
 async function incrPage(): Promise<void> {
+  const from = currentPage.value;
   clearSelection();
-  currentPage.value++;
-  await loadPage(currentPage.value);
+  if (!(await loadPage(from + 1))) {
+    pageLoadErrorToast(from + 1);
+    return;
+  }
+  if (currentPage.value !== from) return;
+  currentPage.value = from + 1;
   // Preload next page
-  await loadPage(currentPage.value + 1);
+  await loadPage(from + 2);
 }
 
-async function goToPageInner(page: number): Promise<void> {
+/** Move to `page`. False, leaving the current page as it was, if it could not be loaded.
+ * Its neighbours are only preloaded, so failing to load one of those is not fatal. */
+async function goToPageInner(page: number): Promise<boolean> {
   const MRU_LOOK_BACK = 4;
   const lookBackStart = Math.max(1, page - MRU_LOOK_BACK);
   for (let p = lookBackStart; p < page; p++) {
     await loadPage(p);
   }
-  await loadPage(page);
+  if (!(await loadPage(page))) return false;
   currentPage.value = page;
   await loadPage(page + 1);
+  return true;
+}
+
+function openGoToPage(): void {
+  pageError.value = null;
+  goToPageModal.value?.show();
 }
 
 async function goToPage(): Promise<void> {
-  if (!pageInputNo.value || pageInputNo.value < 1) return;
+  const target = pageInputNo.value;
+  if (!Number.isInteger(target) || target < 1) {
+    pageError.value = 'Enter a whole page number of 1 or more.';
+    return;
+  }
+  pageError.value = null;
   clearSelection();
   changingPage.value = true;
-  await goToPageInner(pageInputNo.value);
-  changingPage.value = false;
-  goToPageModal.value?.hide();
+  try {
+    if (await goToPageInner(target)) {
+      goToPageModal.value?.hide();
+    } else {
+      pageError.value = 'Could not load that page — check the connection and try again.';
+    }
+  } finally {
+    changingPage.value = false;
+  }
+}
+
+async function retryPageLoad(): Promise<void> {
+  if (!(await goToPageInner(currentPage.value))) pageLoadErrorToast(currentPage.value);
 }
 
 function blankLine(lineType: number): ScriptLine {
@@ -913,21 +976,24 @@ const selectionPreviewLines = computed<SelectedLinePreview[]>(() => {
   return result;
 });
 
-async function loadBoundaryLines(): Promise<void> {
-  if (!bulkEditStart.value || !bulkEditEnd.value) return;
+/** False if the lines either side of the selection could not be found. */
+async function loadBoundaryLines(): Promise<boolean> {
+  if (!bulkEditStart.value || !bulkEditEnd.value) return false;
   const { page: startPage, lineIndex: startIndex } = bulkEditStart.value;
   const { page: endPage, lineIndex: endIndex } = bulkEditEnd.value;
 
   // The neighbours may sit on an adjacent page (a soft-deleted row can push the nearest
   // live one past the page edge), so make sure both are loaded.
-  if (startPage > 1) await loadPage(startPage - 1);
-  await loadPage(endPage + 1);
+  // A page which failed to load would look like the start or end of the script
+  if (startPage > 1 && !(await loadPage(startPage - 1))) return false;
+  if (!(await loadPage(endPage + 1))) return false;
 
   // getPreviousLine/getNextLine skip soft-deleted rows, which a raw `lines[i - 1]` would
   // wrongly offer as the boundary. The selection never leaves the current page (it is
   // cleared on page change), so currentPage is both the start and end page here.
   previousLineOfStart.value = getPreviousLine(startIndex);
   nextLineOfEnd.value = getNextLine(endIndex);
+  return true;
 }
 
 function openSetCharacterDialog(): void {
@@ -935,7 +1001,10 @@ function openSetCharacterDialog(): void {
 }
 
 async function openMoveToSceneDialog(): Promise<void> {
-  await loadBoundaryLines();
+  if (!(await loadBoundaryLines())) {
+    toast.error('Unable to load the surrounding pages. Please try again.');
+    return;
+  }
   moveToSceneModal.value?.show();
 }
 
@@ -1008,9 +1077,10 @@ onMounted(async () => {
     loadForDisplay(),
   ]);
 
-  const storedPage = localStorage.getItem('scriptEditPage');
-  const startPage = storedPage == null ? 1 : Number.parseInt(storedPage, 10);
-  await goToPageInner(startPage);
+  const storedPage = Number(localStorage.getItem('scriptEditPage') ?? 1);
+  const startPage = Number.isInteger(storedPage) && storedPage >= 1 ? storedPage : 1;
+  // Stay on that page if it fails to load, so that Retry asks for it again
+  if (!(await goToPageInner(startPage))) currentPage.value = startPage;
 
   loaded.value = true;
   setupAutoSave();

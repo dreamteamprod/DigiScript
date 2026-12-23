@@ -876,4 +876,128 @@ describe('ScriptEditor', () => {
       expect(vm(w).firstInvalidLine).not.toBeNull();
     });
   });
+
+  describe('page navigation', () => {
+    type Navigation = {
+      currentPage: number;
+      pageInputNo: number | string;
+      pageError: string | null;
+      changingPage: boolean;
+      goToPage: () => Promise<void>;
+      incrPage: () => Promise<void>;
+      decrPage: () => Promise<void>;
+    };
+    const nav = (w: VueWrapper) => w.vm as unknown as Navigation;
+
+    /** Every page loads except the given ones. */
+    function failPages(...pages: number[]): void {
+      vi.mocked(useScriptStore().loadScriptPage).mockImplementation(
+        async (page) => !pages.includes(Number(page))
+      );
+    }
+
+    it.each([1.5, 0, -1, ''])('refuses to go to page %j', async (page) => {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      const load = vi.mocked(useScriptStore().loadScriptPage);
+      load.mockClear();
+
+      nav(w).pageInputNo = page;
+      await nav(w).goToPage();
+
+      expect(load).not.toHaveBeenCalled();
+      expect(nav(w).currentPage).toBe(1);
+      expect(nav(w).pageError).toBe('Enter a whole page number of 1 or more.');
+    });
+
+    it('stays put, and says why, when the target page cannot be loaded', async () => {
+      const w = await mountEditor();
+      failPages(9);
+
+      nav(w).pageInputNo = 9;
+      await nav(w).goToPage();
+
+      expect(nav(w).currentPage).toBe(1);
+      expect(nav(w).pageError).toContain('Could not load that page');
+      expect(nav(w).changingPage).toBe(false);
+      expect(useScriptConfigStore().tmpScript['9']).toBeUndefined();
+    });
+
+    it('goes to the page when only its neighbours fail to load', async () => {
+      const w = await mountEditor();
+      failPages(8, 10);
+
+      nav(w).pageInputNo = 9;
+      await nav(w).goToPage();
+
+      expect(nav(w).currentPage).toBe(9);
+      expect(nav(w).pageError).toBeNull();
+    });
+
+    it('does not move to a next or previous page which cannot be loaded', async () => {
+      localStorage.setItem('scriptEditPage', '3');
+      failPages(2, 4);
+      const w = await mountEditor();
+
+      await nav(w).incrPage();
+      await nav(w).decrPage();
+
+      expect(nav(w).currentPage).toBe(3);
+      expect(toast.error).toHaveBeenCalledWith('Unable to load page 4. Please try again.');
+      expect(toast.error).toHaveBeenCalledWith('Unable to load page 2. Please try again.');
+    });
+
+    it('asks again for a page whose preload failed', async () => {
+      failPages(2);
+      const w = await mountEditor();
+      failPages();
+
+      await nav(w).incrPage();
+
+      expect(nav(w).currentPage).toBe(2);
+      expect(useScriptConfigStore().tmpScript['2']).toEqual([]);
+    });
+
+    it.each(['1.5', '0', 'nonsense'])('opens page 1 for a stored page of %s', async (stored) => {
+      localStorage.setItem('scriptEditPage', stored);
+      const w = await mountEditor();
+
+      expect(nav(w).currentPage).toBe(1);
+    });
+
+    it('offers a retry, and no way to add lines, when the page fails to load', async () => {
+      localStorage.setItem('scriptEditPage', '3');
+      failPages(3);
+      const w = await mountEditor();
+
+      expect(nav(w).currentPage).toBe(3);
+      expect(w.text()).toContain('Unable to load page 3.');
+      expect(w.text()).not.toContain('Add Dialogue');
+
+      failPages();
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Retry')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(w.text()).not.toContain('Unable to load page');
+      expect(w.text()).toContain('Add Dialogue');
+    });
+
+    it('does not open Move to Scene when a neighbouring page cannot be loaded', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      failPages(2);
+      const w = await mountEditor();
+      vm(w).onToggleSelect(0);
+
+      await (
+        w.vm as unknown as { openMoveToSceneDialog: () => Promise<void> }
+      ).openMoveToSceneDialog();
+
+      expect(toast.error).toHaveBeenCalledWith(
+        'Unable to load the surrounding pages. Please try again.'
+      );
+    });
+  });
 });
