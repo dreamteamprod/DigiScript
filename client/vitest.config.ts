@@ -13,6 +13,14 @@ export default defineConfig({
     outputFile: {
       junit: './junit/test-results.xml',
     },
+    coverage: {
+      provider: 'v8',
+      // Report every source file, including ones no test imports.
+      include: ['src/**/*.{ts,vue}'],
+      exclude: ['src/**/*.{test,spec}.ts', 'src/**/*.d.ts', 'src/**/__tests__/**'],
+      // SonarCloud resolves lcov paths from the repository root, not client/.
+      reporter: ['text-summary', ['lcov', { projectRoot: '..' }]],
+    },
     isolate: true,
     pool: 'threads',
     css: false,
