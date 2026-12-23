@@ -624,10 +624,8 @@ describe('ScriptEditor', () => {
         w.unmount();
         wrapper = null;
         await finish();
-        // Newer cuts saved elsewhere, which the closed editor's own list would overwrite.
-        // Needed: without it a leaked tick has nothing to save, and this passes with the bug
-        useScriptStore().cuts = [42, 43];
-
+        // The closed editor cannot save cuts either way, so look for the timer itself
+        expect(vi.getTimerCount()).toBe(0);
         vi.advanceTimersByTime(5 * 60_000);
 
         expect(saveCuts).toHaveBeenCalledTimes(1);
