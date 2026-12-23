@@ -187,12 +187,12 @@ export const useUserStore = defineStore('user', {
       if (!token) return { status: 'unauthorised' };
       if (pendingRefresh?.token === token) return pendingRefresh.promise;
 
-      const promise = this._requestRefresh(token);
-      pendingRefresh = { token, promise };
+      const refresh = { token, promise: this._requestRefresh(token) };
+      pendingRefresh = refresh;
       try {
-        return await promise;
+        return await refresh.promise;
       } finally {
-        if (pendingRefresh?.promise === promise) pendingRefresh = null;
+        if (pendingRefresh === refresh) pendingRefresh = null;
       }
     },
 
@@ -371,14 +371,14 @@ export const useUserStore = defineStore('user', {
     },
 
     async updateTablePageSize(tableKey: string, value: number): Promise<void> {
-      const current = this.userSettings.table_page_sizes ?? {};
       const failure = "Couldn't remember your page size";
       // Never rejects, as the table has already changed size and nothing awaits this
       try {
         const response = await fetch(makeURL('/api/v1/user/settings'), {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ table_page_sizes: { ...current, [tableKey]: value } }),
+          // Only the changed table: the server merges it, and our copy may be out of date
+          body: JSON.stringify({ table_page_sizes: { [tableKey]: value } }),
         });
         if (response.ok) return;
         await errorMessage(response, failure); // for its logging

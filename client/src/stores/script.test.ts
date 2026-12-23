@@ -163,6 +163,26 @@ describe('script store saveCuts', () => {
     expect(store.cuts).toEqual([1]);
   });
 
+  it('stays pending when an earlier save finishes before a later one', async () => {
+    const puts: ((response: { ok: boolean }) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise((resolve) => puts.push(resolve)))
+    );
+    const store = useScriptStore();
+    vi.spyOn(store, 'getCuts').mockResolvedValue(true);
+    const earlier = store.saveCuts([1]);
+    const later = store.saveCuts([2]);
+
+    puts[0]!({ ok: true });
+    await earlier;
+    expect(store.isCutSavePending()).toBe(true);
+
+    puts[1]!({ ok: true });
+    await later;
+    expect(store.isCutSavePending()).toBe(false);
+  });
+
   it('resolves true on success', async () => {
     const store = useScriptStore();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
