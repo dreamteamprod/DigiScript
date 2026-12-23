@@ -773,14 +773,16 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | 'failed'> {
   }
 
   if (!ok) return 'failed';
-  // Tracking is reset even if this fails: keeping it would add the new lines again next save
-  if (!(await scriptStore.loadScriptPage(pageNo))) {
-    toast.warning(
-      `Page ${pageNo} was saved, but could not be reloaded. Reload the page before editing further.`
-    );
+  if (await scriptStore.loadScriptPage(pageNo)) {
+    scriptConfigStore.addPage(pageNo, scriptStore.getScriptPage(pageNo));
+    scriptConfigStore.resetTracking(pageNo);
+  } else {
+    // The local copy no longer matches what is stored, so it must not be edited or
+    // saved again. It is fetched afresh when next needed
+    scriptConfigStore.removePage(pageNo);
+    if (pageNo === currentPage.value) clearSelection();
+    toast.warning(`Page ${pageNo} was saved, but could not be reloaded.`);
   }
-  scriptConfigStore.addPage(pageNo, scriptStore.getScriptPage(pageNo));
-  scriptConfigStore.resetTracking(pageNo);
   return 'ok';
 }
 

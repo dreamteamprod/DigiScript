@@ -704,21 +704,31 @@ describe('ScriptEditor', () => {
       expect(toast.warning).not.toHaveBeenCalled();
     });
 
-    it('warns, and still counts the save, when a saved page cannot be reloaded', async () => {
-      const w = await mountWithAChange();
-      const store = useScriptStore();
-      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
-      vi.spyOn(store, 'saveChangedPage').mockResolvedValue(true);
-      vi.mocked(store.loadScriptPage).mockResolvedValue(false);
-      const reset = vi.spyOn(useScriptConfigStore(), 'resetTracking');
+    it.each([
+      ['a changed page', [makeLine(1)], 'saveChangedPage'],
+      ['a new page', [], 'saveNewPage'],
+    ] as const)(
+      'offers a retry when %s is saved but cannot be reloaded',
+      async (_, saved, method) => {
+        seedSavedPage(1, [...saved]);
+        const w = await mountEditor();
+        useScriptConfigStore().addBlankLine(1, makeLine(null));
+        await flushPromises();
+        const store = useScriptStore();
+        vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+        const save = vi.spyOn(store, method).mockResolvedValue(true);
+        vi.mocked(store.loadScriptPage).mockResolvedValue(false);
 
-      expect(await vm(w).saveScript()).toBe(true);
+        expect(await vm(w).saveScript()).toBe(true);
+        await flushPromises();
 
-      expect(toast.warning).toHaveBeenCalledWith(
-        'Page 1 was saved, but could not be reloaded. Reload the page before editing further.'
-      );
-      expect(reset).toHaveBeenCalledWith(1);
-    });
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(toast.warning).toHaveBeenCalledWith('Page 1 was saved, but could not be reloaded.');
+        expect(useScriptConfigStore().tmpScript['1']).toBeUndefined();
+        expect(w.text()).toContain('Unable to load page 1.');
+        expect(w.text()).not.toContain('Add Dialogue');
+      }
+    );
 
     it.each([
       ['rejected', false, 0],
