@@ -216,11 +216,10 @@ let loadTimer: ReturnType<typeof setTimeout> | null = null;
 onMounted(async () => {
   try {
     if (userStore.authToken) {
-      await userStore.refreshToken();
-      await userStore.setupTokenRefresh();
+      userStore.setupTokenRefresh(await userStore.refreshToken());
     }
 
-    await systemStore.getSettings();
+    await loadSettings();
     connect();
     await awaitWSConnect();
   } catch (e) {
@@ -233,10 +232,23 @@ onBeforeUnmount(() => {
   if (loadTimer) clearTimeout(loadTimer);
 });
 
+/** The getters log a server error and resolve to false. Startup needs to stop and offer Retry. */
+function requireAnswer(...answered: boolean[]): void {
+  if (answered.includes(false)) throw new Error('The server failed to answer');
+}
+
+async function loadSettings(): Promise<void> {
+  requireAnswer(await systemStore.getSettings());
+}
+
 async function loadInitialUserData(): Promise<void> {
   if (!userStore.authToken) return;
-  await userStore.getCurrentUser();
-  await Promise.all([userStore.getCurrentRbac(), userStore.getUserSettings()]);
+  requireAnswer(await userStore.getCurrentUser());
+  const [rbacAnswered] = await Promise.all([
+    userStore.getCurrentRbac(),
+    userStore.getUserSettings(),
+  ]);
+  requireAnswer(rbacAnswered);
 }
 
 async function loadShowDataAndNavigate(): Promise<void> {
@@ -248,15 +260,14 @@ async function loadShowDataAndNavigate(): Promise<void> {
 }
 
 async function awaitWSConnect(): Promise<void> {
-  if (!websocketHealthy.value) {
-    loadTimer = setTimeout(awaitWSConnect, 150);
-    return;
+  // Awaited rather than rescheduled, so that a failed load below reaches the caller's catch.
+  // Unmounting clears the timer, which leaves this waiting for good.
+  while (!websocketHealthy.value) {
+    await new Promise<void>((resolve) => {
+      loadTimer = setTimeout(resolve, 150);
+    });
   }
-  if (loadTimer) {
-    clearTimeout(loadTimer);
-    loadTimer = null;
-  }
-  await systemStore.getRbacRoles();
+  requireAnswer(await systemStore.getRbacRoles());
   await loadInitialUserData();
   await loadShowDataAndNavigate();
   loaded.value = true;
@@ -266,10 +277,9 @@ async function retryStartup(): Promise<void> {
   startupError.value = false;
   try {
     if (userStore.authToken) {
-      await userStore.refreshToken();
-      await userStore.setupTokenRefresh();
+      userStore.setupTokenRefresh(await userStore.refreshToken());
     }
-    await systemStore.getSettings();
+    await loadSettings();
     connect();
     await awaitWSConnect();
   } catch (e) {
@@ -280,24 +290,30 @@ async function retryStartup(): Promise<void> {
 
 async function stopShowSession(): Promise<void> {
   stoppingSession.value = true;
-  const confirmed = await confirm('Are you sure you want to stop the show?', {
-    title: 'Stop Show',
-    okVariant: 'danger',
-    okTitle: 'Stop Show',
-  });
-  if (confirmed) {
-    const response = await fetch(makeURL('/api/v1/show/sessions/stop'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+  try {
+    const confirmed = await confirm('Are you sure you want to stop the show?', {
+      title: 'Stop Show',
+      okVariant: 'danger',
+      okTitle: 'Stop Show',
     });
-    if (response.ok) {
-      toast.success('Stopped show session');
-    } else {
-      log.error('Unable to stop show session');
-      toast.error('Unable to stop show session');
+    if (confirmed) {
+      const response = await fetch(makeURL('/api/v1/show/sessions/stop'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (response.ok) {
+        toast.success('Stopped show session');
+      } else {
+        log.error('Unable to stop show session');
+        toast.error('Unable to stop show session');
+      }
     }
+  } catch (error) {
+    log.error('Unable to stop show session', error);
+    toast.error('Unable to stop show session');
+  } finally {
+    stoppingSession.value = false;
   }
-  stoppingSession.value = false;
 }
 
 async function startShowSession(): Promise<void> {
@@ -306,25 +322,31 @@ async function startShowSession(): Promise<void> {
     return;
   }
   startingSession.value = true;
-  const confirmed = await confirm('Are you sure you want to start a show?', {
-    title: 'Start Show',
-    okVariant: 'success',
-    okTitle: 'Start Show',
-  });
-  if (confirmed) {
-    const response = await fetch(makeURL('/api/v1/show/sessions/start'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: wsStore.internalUUID }),
+  try {
+    const confirmed = await confirm('Are you sure you want to start a show?', {
+      title: 'Start Show',
+      okVariant: 'success',
+      okTitle: 'Start Show',
     });
-    if (response.ok) {
-      toast.success('Started new show session');
-    } else {
-      log.error('Unable to start new show session');
-      toast.error('Unable to start new show session');
+    if (confirmed) {
+      const response = await fetch(makeURL('/api/v1/show/sessions/start'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: wsStore.internalUUID }),
+      });
+      if (response.ok) {
+        toast.success('Started new show session');
+      } else {
+        log.error('Unable to start new show session');
+        toast.error('Unable to start new show session');
+      }
     }
+  } catch (error) {
+    log.error('Unable to start new show session', error);
+    toast.error('Unable to start new show session');
+  } finally {
+    startingSession.value = false;
   }
-  startingSession.value = false;
 }
 
 async function reloadClients(): Promise<void> {

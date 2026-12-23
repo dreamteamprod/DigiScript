@@ -27,11 +27,15 @@ import {
   createUser,
   deleteUserByUsername,
   waitForModal,
+  waitForModalFocus,
   confirmModal,
   waitForModalClosed,
   confirmDialog,
   addDialogueLine,
   selectLines,
+  expectUnreachableToast,
+  waitForToastsToClear,
+  expectRejectedToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -106,6 +110,29 @@ test('Live Config dropdown is visible for admin when a show is loaded', async ()
 test('Start Session button is enabled before a session exists', async () => {
   await leaderPage.locator('text=Live Config').click();
   await expect(leaderPage.locator('button:has-text("Start Session")')).toBeEnabled();
+});
+
+/** Open the Live Config menu, if the dialog that was just dealt with closed it. */
+async function openLiveConfigMenu(): Promise<void> {
+  const item = leaderPage.locator('button:has-text("Start Session")');
+  if (!(await item.isVisible())) await leaderPage.locator('text=Live Config').click();
+  await expect(item).toBeVisible();
+}
+
+test('a start which cannot reach the server can be tried again', async () => {
+  const start = leaderPage.locator('button:has-text("Start Session")');
+  await expectUnreachableToast(
+    leaderPage,
+    '/api/v1/show/sessions/start',
+    'POST',
+    'Unable to start new show session',
+    async () => {
+      await start.click();
+      await confirmDialog(leaderPage);
+    }
+  );
+  await openLiveConfigMenu();
+  await expect(start).toBeEnabled();
 });
 
 test('starts a show session via the navbar', async () => {
@@ -196,8 +223,9 @@ test('follower survives leader page navigation via Jump To Page reload', async (
   await leaderPage.locator('text=Live Config').click();
   const jumpBtn = leaderPage.locator('a:has-text("Jump To Page"), button:has-text("Jump To Page")');
   await jumpBtn.click();
-  await leaderPage.waitForSelector('.modal.show', { timeout: 5_000 });
+  await waitForModalFocus(leaderPage, 'Go to Page');
   await leaderPage.fill('#page-input', '1');
+  await expect(leaderPage.locator('.modal.show #page-input')).toBeFocused();
   await docShot(leaderPage, 'live_show/live_jump_to_page_modal', {
     mask: [elapsedTime(leaderPage)],
   });
@@ -243,6 +271,90 @@ test('pressing C enables cue add mode showing + buttons on the live page', async
   await expect(leaderPage.locator('.script-item').first()).toBeVisible({ timeout: 10_000 });
   await leaderPage.keyboard.press('C');
   await expect(leaderPage.locator('.add-cue-btn').first()).toBeVisible({ timeout: 5_000 });
+});
+
+test('a rejected cue add keeps the modal open with its values', async () => {
+  await leaderPage.locator('.add-cue-btn').first().click();
+  await waitForModal(leaderPage, 'Add Cue');
+  const modal = leaderPage.locator('.modal.show');
+  await modal.locator('#cue-type-input').selectOption({ index: 1 });
+  await modal.locator('#ident-input').fill('999');
+
+  // The cue store shows one generic message for any failure
+  await expectRejectedToast(
+    leaderPage,
+    '/api/v1/show/cues',
+    'POST',
+    () => modal.locator('button:has-text("Add Cue")').click(),
+    'Unable to add new cue'
+  );
+
+  await expect(modal.locator('#ident-input')).toHaveValue('999');
+  await modal.locator('.modal-footer button:has-text("Cancel")').click();
+  await waitForModalClosed(leaderPage);
+});
+
+test('a rejected cue group add keeps the modal open with its cues', async () => {
+  await leaderPage.locator('.add-cue-btn').first().click();
+  await waitForModal(leaderPage, 'Add Cue');
+  const modal = leaderPage.locator('.modal.show');
+  await modal.locator('.nav-link:has-text("Cue Group")').click();
+  const range = modal.locator('input[placeholder="1 > 100"]');
+  await expect(range).toBeVisible({ timeout: 10_000 });
+  await modal.locator('.tab-pane.active select').selectOption({ index: 0 });
+  await range.fill('900 > 901');
+  await modal.locator('button:has-text("Add Range")').click();
+  const idents = modal.locator('.tab-pane.active input[placeholder="Identifier"]');
+  await expect(idents).toHaveCount(2);
+
+  await expectRejectedToast(
+    leaderPage,
+    '/api/v1/show/cues/groups',
+    'POST',
+    () => modal.locator('button:has-text("Save Group")').click(),
+    'Unable to add cue group'
+  );
+
+  await expect(idents).toHaveCount(2);
+  await modal.locator('.modal-footer button:has-text("Cancel")').click();
+  await waitForModalClosed(leaderPage);
+});
+
+test('a late reply does not close a reopened Add Cue modal', async () => {
+  const cues = '**/api/v1/show/cues';
+  let reply = () => {};
+  const held = new Promise<void>((resolve) => (reply = resolve));
+  await leaderPage.route(cues, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await held;
+    // Answered here, so that no cue is really added
+    await route.fulfill({ json: {} });
+  });
+  const modal = leaderPage.locator('.modal.show');
+  try {
+    await waitForToastsToClear(leaderPage);
+    await leaderPage.locator('.add-cue-btn').first().click();
+    await waitForModal(leaderPage, 'Add Cue');
+    await modal.locator('#cue-type-input').selectOption({ index: 1 });
+    await modal.locator('#ident-input').fill('998');
+    await modal.locator('button:has-text("Add Cue")').click();
+    await modal.locator('.modal-footer button:has-text("Cancel")').click();
+    await waitForModalClosed(leaderPage);
+
+    await leaderPage.locator('.add-cue-btn').first().click();
+    await waitForModal(leaderPage, 'Add Cue');
+    await modal.locator('#ident-input').fill('997');
+    reply();
+    await expect(leaderPage.locator('.v-toast__item', { hasText: 'Added new cue!' })).toBeVisible();
+
+    await expect(modal.locator('#ident-input')).toHaveValue('997');
+    await modal.locator('.modal-footer button:has-text("Cancel")').click();
+    await waitForModalClosed(leaderPage);
+  } finally {
+    reply();
+    await leaderPage.unroute(cues);
+  }
+  await waitForToastsToClear(leaderPage);
 });
 
 test('can add an individual cue from the live view', async () => {
@@ -361,6 +473,25 @@ test('Reload Clients triggers and all clients reload', async () => {
 });
 
 // ── Stop session ───────────────────────────────────────────────────────────
+
+test('a stop which cannot reach the server can be tried again', async () => {
+  await openLiveConfigMenu();
+  const stop = leaderPage.locator('button:has-text("Stop Session")');
+  await expectUnreachableToast(
+    leaderPage,
+    '/api/v1/show/sessions/stop',
+    'POST',
+    'Unable to stop show session',
+    async () => {
+      await stop.click();
+      await confirmDialog(leaderPage);
+    }
+  );
+  await openLiveConfigMenu();
+  await expect(stop).toBeEnabled();
+  await leaderPage.keyboard.press('Escape');
+  await expect(stop).toBeHidden();
+});
 
 test('can stop the show session', async () => {
   await leaderPage.locator('text=Live Config').click();

@@ -125,7 +125,7 @@
               />
             </BFormGroup>
 
-            <BButtonGroup size="md" style="float: right">
+            <BButtonGroup style="float: right">
               <BButton type="reset" variant="danger" :disabled="!formDirty">Reset</BButton>
               <BButton type="submit" variant="primary" :disabled="!formDirty || v$.$anyError">
                 Submit
@@ -160,7 +160,13 @@ const { validationState } = useFormValidation();
 
 const loaded = ref(false);
 
-const defaultState = (): UserSettings => ({
+// The settings this form edits; the rest of UserSettings is managed elsewhere
+type FormSettings = Omit<
+  UserSettings,
+  'table_page_sizes' | 'default_sd_text_colour' | 'default_sd_background_colour'
+>;
+
+const defaultState = (): FormSettings => ({
   enable_script_auto_save: false,
   script_auto_save_interval: 10,
   cue_position_right: false,
@@ -171,9 +177,19 @@ const defaultState = (): UserSettings => ({
   show_current_cue_footer: true,
 });
 
-const state = ref<UserSettings>(defaultState());
+/**
+ * The fields this form edits, taken from the stored settings. The others are left out, so that
+ * saving the form cannot put back an out of date value for them.
+ */
+function formSettings(): FormSettings {
+  const settings = { ...defaultState(), ...(userStore.userSettings as Partial<FormSettings>) };
+  const keys = Object.keys(defaultState()) as Array<keyof FormSettings>;
+  return Object.fromEntries(keys.map((key) => [key, settings[key]])) as FormSettings;
+}
 
-const textAlignmentOptions = [
+const state = ref<FormSettings>(defaultState());
+
+const textAlignmentOptions: Array<{ value: number; text: string }> = [
   { value: TEXT_ALIGNMENT.LEFT, text: 'Left' },
   { value: TEXT_ALIGNMENT.CENTER, text: 'Center' },
   { value: TEXT_ALIGNMENT.RIGHT, text: 'Right' },
@@ -206,16 +222,15 @@ const rules = computed(() => ({
 }));
 
 const v$ = useVuelidate(rules, state);
-const savedSettings = ref<UserSettings>(defaultState());
+const savedSettings = ref<FormSettings>(defaultState());
 const formDirty = computed(
   () => JSON.stringify(state.value) !== JSON.stringify(savedSettings.value)
 );
 
 function resetForm(): void {
   loaded.value = false;
-  const settings = userStore.userSettings as UserSettings;
-  savedSettings.value = { ...defaultState(), ...settings };
-  state.value = { ...defaultState(), ...settings };
+  savedSettings.value = formSettings();
+  state.value = formSettings();
   v$.value.$reset();
   loaded.value = true;
 }
@@ -223,9 +238,8 @@ function resetForm(): void {
 watch(() => userStore.userSettings, resetForm, { deep: true });
 
 onMounted(() => {
-  const settings = userStore.userSettings as UserSettings;
-  savedSettings.value = { ...defaultState(), ...settings };
-  state.value = { ...defaultState(), ...settings };
+  savedSettings.value = formSettings();
+  state.value = formSettings();
   loaded.value = true;
 });
 
@@ -233,15 +247,26 @@ async function handleSubmit(): Promise<void> {
   const valid = await v$.value.$validate();
   if (!valid) return;
 
-  const response = await fetch(makeURL('/api/v1/user/settings'), {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(state.value),
-  });
+  let response: Response;
+  try {
+    response = await fetch(makeURL('/api/v1/user/settings'), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state.value),
+    });
+  } catch (error) {
+    log.error('Unable to save settings', error);
+    toast.error('Unable to save settings');
+    return;
+  }
 
   if (response.ok) {
     toast.success('Saved settings');
-    await userStore.getUserSettings();
+    try {
+      await userStore.getUserSettings();
+    } catch (error) {
+      log.error('Unable to reload user settings:', error);
+    }
     v$.value.$reset();
   } else {
     log.error('Unable to save settings');

@@ -40,62 +40,69 @@
     <BModal
       ref="newModal"
       title="Add Crew Member"
-      :ok-disabled="isSubmitting"
-      @hidden="resetNew"
+      :ok-disabled="savingNew"
+      @hide="resetNew"
       @ok.prevent="submitNew"
     >
       <BForm>
-        <BFormGroup label="First Name" label-for="new-first-name">
-          <BFormInput
-            id="new-first-name"
-            v-model="newForm.first_name"
-            :state="validationState(vNew$.first_name)"
-          />
-          <BFormInvalidFeedback>{{ vNew$.first_name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Last Name" label-for="new-last-name">
-          <BFormInput
-            id="new-last-name"
-            v-model="newForm.last_name"
-            :state="validationState(vNew$.last_name)"
-          />
-          <BFormInvalidFeedback>{{ vNew$.last_name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
+        <fieldset :disabled="lockedNew">
+          <BFormGroup label="First Name" label-for="new-first-name">
+            <BFormInput
+              id="new-first-name"
+              v-model="newForm.first_name"
+              :state="validationState(vNew$.first_name)"
+            />
+            <BFormInvalidFeedback>{{ vNew$.first_name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Last Name" label-for="new-last-name">
+            <BFormInput
+              id="new-last-name"
+              v-model="newForm.last_name"
+              :state="validationState(vNew$.last_name)"
+            />
+            <BFormInvalidFeedback>{{ vNew$.last_name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
     <BModal
       ref="editModal"
       title="Edit Crew Member"
-      :ok-disabled="isSubmitting"
-      @hidden="resetEdit"
+      :ok-disabled="savingEdit"
+      @hide="resetEdit"
       @ok.prevent="submitEdit"
     >
       <BForm>
-        <BFormGroup label="First Name" label-for="edit-first-name">
-          <BFormInput
-            id="edit-first-name"
-            v-model="editForm.first_name"
-            :state="validationState(vEdit$.first_name)"
-          />
-          <BFormInvalidFeedback>{{ vEdit$.first_name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Last Name" label-for="edit-last-name">
-          <BFormInput
-            id="edit-last-name"
-            v-model="editForm.last_name"
-            :state="validationState(vEdit$.last_name)"
-          />
-          <BFormInvalidFeedback>{{ vEdit$.last_name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
+        <fieldset :disabled="lockedEdit">
+          <BFormGroup label="First Name" label-for="edit-first-name">
+            <BFormInput
+              id="edit-first-name"
+              v-model="editForm.first_name"
+              :state="validationState(vEdit$.first_name)"
+            />
+            <BFormInvalidFeedback>{{
+              vEdit$.first_name.$errors[0]?.$message
+            }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Last Name" label-for="edit-last-name">
+            <BFormInput
+              id="edit-last-name"
+              v-model="editForm.last_name"
+              :state="validationState(vEdit$.last_name)"
+            />
+            <BFormInvalidFeedback>{{ vEdit$.last_name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
-import type { BModal } from 'bootstrap-vue-next';
+import { ref, onMounted, computed } from 'vue';
+import type { BModal, BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import { useStageStore } from '@/stores/stage';
@@ -105,6 +112,7 @@ import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
 import type { Crew } from '@/types/api/stage';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const stageStore = useStageStore();
 const systemStore = useSystemStore();
@@ -112,7 +120,19 @@ const { confirm } = useConfirm();
 const { validationState } = useFormValidation();
 
 const { perPage, currentPage } = usePagination(15, 'config_crew');
-const isSubmitting = ref(false);
+const {
+  saving: savingNew,
+  locked: lockedNew,
+  save: saveNew,
+  dismiss: dismissNew,
+} = useModalSave('new crew member');
+const {
+  saving: savingEdit,
+  locked: lockedEdit,
+  save: saveEdit,
+  dismiss: dismissEdit,
+} = useModalSave('crew member changes');
+const isSubmitting = computed(() => savingNew.value || savingEdit.value);
 
 const newModal = ref<InstanceType<typeof BModal>>();
 const editModal = ref<InstanceType<typeof BModal>>();
@@ -134,51 +154,45 @@ function openEdit(crew: Crew): void {
   editModal.value?.show();
 }
 
-function resetNew(): void {
+function resetNew(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newForm.value = { first_name: '', last_name: '' };
-  isSubmitting.value = false;
+  dismissNew();
   vNew$.value.$reset();
 }
 
-function resetEdit(): void {
+function resetEdit(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editForm.value = { id: null, first_name: '', last_name: '' };
-  isSubmitting.value = false;
+  dismissEdit();
   vEdit$.value.$reset();
 }
 
 async function submitNew(): Promise<void> {
   const valid = await vNew$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.addCrewMember({
-      first_name: newForm.value.first_name,
-      last_name: newForm.value.last_name || null,
-    });
-    newModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding crew member:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveNew(
+    () =>
+      stageStore.addCrewMember({
+        first_name: newForm.value.first_name,
+        last_name: newForm.value.last_name || null,
+      }),
+    () => newModal.value?.hide()
+  );
 }
 
 async function submitEdit(): Promise<void> {
   const valid = await vEdit$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.updateCrewMember({
-      id: editForm.value.id!,
-      first_name: editForm.value.first_name,
-      last_name: editForm.value.last_name || null,
-    });
-    editModal.value?.hide();
-  } catch (e) {
-    log.error('Error updating crew member:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveEdit(
+    () =>
+      stageStore.updateCrewMember({
+        id: editForm.value.id!,
+        first_name: editForm.value.first_name,
+        last_name: editForm.value.last_name || null,
+      }),
+    () => editModal.value?.hide()
+  );
 }
 
 async function confirmDelete(crew: Crew): Promise<void> {
@@ -193,6 +207,7 @@ async function confirmDelete(crew: Crew): Promise<void> {
     await stageStore.deleteCrewMember(crew.id);
   } catch (e) {
     log.error('Error deleting crew member:', e);
+    toast.error('Unable to delete crew member');
   }
 }
 

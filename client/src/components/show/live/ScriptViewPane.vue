@@ -96,7 +96,6 @@
     <BModal
       ref="intervalModal"
       title="Start Interval"
-      size="md"
       ok-title="Start"
       :ok-disabled="intervalTimerLength === 0"
       ok-only
@@ -170,45 +169,46 @@
       size="lg"
       scrollable
       @show="newCueModalOpen = true"
-      @hidden="
-        newCueModalOpen = false;
-        resetNewCueForm();
-      "
+      @hidden="onNewCueHidden"
     >
-      <BTabs v-model:index="activeTab" class="mt-1">
-        <BTab title="Individual Cue">
-          <BForm class="mt-3" @submit.stop.prevent="onSubmitNewCue">
-            <BFormGroup label="Cue Type" label-for="cue-type-input">
-              <BFormSelect
-                id="cue-type-input"
-                v-model="v$.newCueFormState.cueType.$model"
-                :options="cueTypeOptions"
-                :state="validateFieldState('cueType')"
-              />
-              <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-            </BFormGroup>
-            <BFormGroup label="Identifier" label-for="ident-input">
-              <BFormInput
-                id="ident-input"
-                v-model="v$.newCueFormState.ident.$model"
-                :state="validateFieldState('ident')"
-              />
-              <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-              <BFormText v-if="isDuplicateCue" class="text-warning">
-                A cue with this identifier already exists for this cue type
-              </BFormText>
-            </BFormGroup>
-          </BForm>
-        </BTab>
-        <BTab title="Cue Group">
-          <CueGroupForm
-            ref="newGroupForm"
-            :cue-type-options="cueTypeOptions"
-            class="mt-3"
-            @update:valid="newGroupFormValid = $event"
-          />
-        </BTab>
-      </BTabs>
+      <fieldset :disabled="lockedNewCue">
+        <BTabs v-model:index="activeTab" class="mt-1">
+          <BTab title="Individual Cue">
+            <BForm class="mt-3" @submit.stop.prevent="onSubmitNewCue">
+              <BFormGroup label="Cue Type" label-for="cue-type-input">
+                <BFormSelect
+                  id="cue-type-input"
+                  :model-value="newCueFormState.cueType"
+                  :options="cueTypeOptions"
+                  :state="validateFieldState('cueType')"
+                  @update:model-value="v$.newCueFormState.cueType.$model = $event"
+                />
+                <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+              </BFormGroup>
+              <BFormGroup label="Identifier" label-for="ident-input">
+                <BFormInput
+                  id="ident-input"
+                  :model-value="newCueFormState.ident"
+                  :state="validateFieldState('ident')"
+                  @update:model-value="v$.newCueFormState.ident.$model = $event"
+                />
+                <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+                <BFormText v-if="isDuplicateCue" class="text-warning">
+                  A cue with this identifier already exists for this cue type
+                </BFormText>
+              </BFormGroup>
+            </BForm>
+          </BTab>
+          <BTab title="Cue Group">
+            <CueGroupForm
+              ref="newGroupForm"
+              :cue-type-options="cueTypeOptions"
+              class="mt-3"
+              @update:valid="newGroupFormValid = $event"
+            />
+          </BTab>
+        </BTabs>
+      </fieldset>
       <template #footer>
         <BButton variant="secondary" @click="(newCueModal as any)?.hide()">Cancel</BButton>
         <template v-if="activeTab === 0">
@@ -223,10 +223,10 @@
         <template v-else>
           <BButton
             variant="primary"
-            :disabled="!newGroupFormValid || submittingNewCueGroup"
+            :disabled="!newGroupFormValid || submittingNewCue"
             @click="onSubmitNewCueGroup"
           >
-            {{ submittingNewCueGroup ? 'Saving…' : 'Save Group' }}
+            {{ submittingNewCue ? 'Saving…' : 'Save Group' }}
           </BButton>
         </template>
       </template>
@@ -250,6 +250,7 @@ import { useUserStore } from '@/stores/user';
 import { useSystemStore } from '@/stores/system';
 import { useWebSocket } from '@/composables/useWebSocket';
 import { toast } from '@/js/toast';
+import { useModalSave } from '@/composables/useModalSave';
 import ScriptLineViewer from './ScriptLineViewer.vue';
 import ScriptLineViewerCompact from './ScriptLineViewerCompact.vue';
 import CueGroupForm from '@/components/show/config/cues/CueGroupForm.vue';
@@ -316,10 +317,15 @@ const newCueFormState = ref({
   ident: null as string | null,
   lineId: null as number | null,
 });
-const submittingNewCue = ref(false);
+// One for both tabs, so that neither can be submitted while the other is saving
+const {
+  saving: submittingNewCue,
+  locked: lockedNewCue,
+  save: saveNewCue,
+  dismiss: dismissNewCue,
+} = useModalSave('new cue');
 const activeTab = ref(0);
 const newGroupFormValid = ref(false);
-const submittingNewCueGroup = ref(false);
 
 // Interval modal state
 const intervalActId = ref<number | null>(null);
@@ -835,12 +841,16 @@ function openNewCueModal(lineId: number): void {
   (newCueModal.value as any)?.show();
 }
 
+function onNewCueHidden(): void {
+  newCueModalOpen.value = false;
+  resetNewCueForm();
+}
+
 function resetNewCueForm(): void {
   newCueFormState.value = { cueType: null, ident: null, lineId: null };
   activeTab.value = 0;
   newGroupFormValid.value = false;
-  submittingNewCue.value = false;
-  submittingNewCueGroup.value = false;
+  dismissNewCue();
   nextTick(() => {
     v$.value.$reset();
     newGroupForm.value?.reset();
@@ -854,62 +864,60 @@ function validateFieldState(field: 'cueType' | 'ident'): boolean | null {
 
 async function onSubmitNewCue(): Promise<void> {
   v$.value.newCueFormState.$touch();
-  if (v$.value.newCueFormState.$invalid || submittingNewCue.value) return;
-  submittingNewCue.value = true;
-  try {
-    await scriptStore.addNewCue({
-      cueType: newCueFormState.value.cueType!,
-      ident: newCueFormState.value.ident!,
-      lineId: newCueFormState.value.lineId!,
-    });
-    (newCueModal.value as any)?.hide();
-  } catch (error) {
-    log.error('Error submitting new cue:', error);
-  } finally {
-    submittingNewCue.value = false;
-  }
+  if (v$.value.newCueFormState.$invalid) return;
+  await saveNewCue(
+    () =>
+      scriptStore.addNewCue({
+        cueType: newCueFormState.value.cueType!,
+        ident: newCueFormState.value.ident!,
+        lineId: newCueFormState.value.lineId!,
+      }),
+    () => (newCueModal.value as any)?.hide()
+  );
 }
 
 async function onSubmitNewCueGroup(): Promise<void> {
-  if (!newGroupFormValid.value || submittingNewCueGroup.value || !newGroupForm.value) return;
-  submittingNewCueGroup.value = true;
-  try {
-    const data = newGroupForm.value.getFormData();
-    await scriptStore.addCueGroup({
-      cueTypeId: data.cueTypeId!,
-      labelOverride: data.labelOverride || undefined,
-      lineId: newCueFormState.value.lineId!,
-      cues: data.cues.map((c, i) => ({ ident: c.ident, sortOrder: i })),
-    });
-    (newCueModal.value as any)?.hide();
-  } catch (error) {
-    log.error('Error submitting new cue group:', error);
-  } finally {
-    submittingNewCueGroup.value = false;
-  }
+  if (!newGroupFormValid.value || !newGroupForm.value) return;
+  const data = newGroupForm.value.getFormData();
+  await saveNewCue(
+    () =>
+      scriptStore.addCueGroup({
+        cueTypeId: data.cueTypeId!,
+        labelOverride: data.labelOverride || undefined,
+        lineId: newCueFormState.value.lineId!,
+        cues: data.cues.map((c, i) => ({ ident: c.ident, sortOrder: i })),
+      }),
+    () => (newCueModal.value as any)?.hide()
+  );
 }
 
 // --- Stop show ---
 
 async function stopShow(): Promise<void> {
   stoppingSession.value = true;
-  const response = await fetch(makeURL('/api/v1/show/sessions/stop'), { method: 'POST' });
-  if (response.ok) {
-    toast.success('Stopped show session');
-  } else {
-    log.error('Unable to stop show session');
+  try {
+    const response = await fetch(makeURL('/api/v1/show/sessions/stop'), { method: 'POST' });
+    if (response.ok) {
+      toast.success('Stopped show session');
+    } else {
+      log.error('Unable to stop show session');
+      toast.error('Unable to stop show session');
+    }
+  } catch (error) {
+    log.error('Unable to stop show session', error);
     toast.error('Unable to stop show session');
+  } finally {
+    stoppingSession.value = false;
   }
-  stoppingSession.value = false;
 }
 
 // --- Lifecycle ---
 
 onMounted(async () => {
   await Promise.all([
-    userStore.getCurrentUser().then(() => {
+    userStore.getCurrentUser().then(async () => {
       if (userStore.currentUser != null) {
-        return Promise.all([
+        await Promise.all([
           userStore.getStageDirectionStyleOverrides(),
           userStore.getCueColourOverrides(),
         ]);

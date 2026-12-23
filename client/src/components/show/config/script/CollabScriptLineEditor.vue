@@ -117,7 +117,7 @@
           </BButtonGroup>
         </BCol>
       </BRow>
-      <BRow>
+      <BRow class="keyboard-hints">
         <BCol class="keyboard-hint">
           <kbd>Enter</kbd> done, then add a line below &middot; <kbd>Tab</kbd> character to text
           &middot; <kbd>&uarr;</kbd> <kbd>&darr;</kbd> move between lines. Changes are already
@@ -136,6 +136,8 @@
 </template>
 
 <script setup lang="ts">
+import type { LineType } from '@/constants/lineTypes';
+import type { PartUid } from '@/js/yjs/yjsSnapshot';
 import { computed, onMounted, ref } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
@@ -186,7 +188,7 @@ const emit = defineEmits<{
    * below and CollabScriptEditor.vue's `retypeLine()`, which is the only thing
    * allowed to actually act on this (it owns `editingLines`, which a type
    * change's delete-and-re-add must also update). */
-  retypeLine: [newType: number];
+  retypeLine: [newType: LineType];
 }>();
 
 const systemStore = useSystemStore();
@@ -253,7 +255,7 @@ function onActSceneChange(actId: number | null, sceneId: number | null): void {
   warnIfGone(writer.setLineActScene(props.page, props.line._uid, actId, sceneId));
 }
 
-function removeLinePart(partUid: string): void {
+function removeLinePart(partUid: PartUid): void {
   warnIfGone(writer.removePart(props.page, props.line._uid, partUid));
 }
 
@@ -310,26 +312,36 @@ onMounted(() => {
   border: 1px solid var(--bs-success);
   border-radius: var(--bs-border-radius);
 }
+/* Both hints share one grid cell and are only ever made invisible, never removed, so the
+   card keeps its height when focus moves. Otherwise pressing Done or Delete Line blurs the
+   text input, the hint goes, and at the bottom of the page the button moves from under the
+   pointer before the click lands. */
+.keyboard-hints {
+  display: grid;
+}
+.keyboard-hints > * {
+  grid-area: 1 / 1;
+}
 /* Enter/Tab/Up/Down are handled by the "What they say" field, so this hint only
    shows while a text input has focus (the card-focus variant below covers Cue/Gap
    lines). Pure CSS via :has(), so it can't drift out of sync with where focus is. */
 .keyboard-hint {
-  display: none;
+  visibility: hidden;
   margin-top: 10px;
   font-size: 0.8125rem;
   color: var(--bs-secondary-color);
 }
 .line-editor-card:has(input[type='text']:focus) .keyboard-hint {
-  display: block;
+  visibility: visible;
 }
 .keyboard-hint-row {
-  display: none;
+  visibility: hidden;
   margin-top: 10px;
   font-size: 0.8125rem;
   color: var(--bs-secondary-color);
 }
 .line-editor-card:focus .keyboard-hint-row {
-  display: block;
+  visibility: visible;
 }
 .keyboard-hint-row kbd {
   font-size: 0.75rem;

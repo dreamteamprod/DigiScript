@@ -209,7 +209,7 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       this.editStatus = status;
     },
 
-    async getScriptConfigStatus(): Promise<void> {
+    async getScriptConfigStatus(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/config'));
       if (response.ok) {
         const data = await response.json();
@@ -220,9 +220,10 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
         this.editors = data.editors ?? [];
         this.cutters = data.cutters ?? [];
         this.hasDraft = data.hasDraft ?? false;
-      } else {
-        log.error('Unable to get script config status');
+        return true;
       }
+      log.error('Unable to get script config status');
+      return false;
     },
 
     async requestEditFailure(data?: { reason?: string }): Promise<void> {

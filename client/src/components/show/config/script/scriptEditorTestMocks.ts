@@ -20,10 +20,10 @@ export function mockCommonScriptStores(): void {
     'getCharacterList',
     'getCharacterGroupList',
   ] as const) {
-    vi.spyOn(useShowStore(), m).mockResolvedValue();
+    vi.spyOn(useShowStore(), m).mockResolvedValue(true);
   }
-  vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue();
-  vi.spyOn(useScriptStore(), 'getCuts').mockResolvedValue();
+  vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(true);
+  vi.spyOn(useScriptStore(), 'getCuts').mockResolvedValue(true);
   vi.spyOn(useScriptStore(), 'loadScriptPage').mockResolvedValue(true);
-  vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue();
+  vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue(true);
 }

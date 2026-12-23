@@ -1,6 +1,8 @@
 import tornado.escape
+from sqlalchemy import select
 
 from models.show import Act, Show, ShowScriptType
+from models.user import User
 from test.conftest import DigiScriptTestCase
 
 
@@ -53,3 +55,133 @@ class TestActController(DigiScriptTestCase):
         act_names = [act["name"] for act in response_body["acts"]]
         self.assertIn("Act 1", act_names)
         self.assertIn("Act 2", act_names)
+
+
+class TestActChains(DigiScriptTestCase):
+    """Act ordering checks."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.flush()
+            acts = []
+            for name in ("A", "B", "C"):
+                act = Act(show_id=show.id, name=name, interval_after=False)
+                if acts:
+                    act.previous_act_id = acts[-1].id
+                session.add(act)
+                session.flush()
+                acts.append(act)
+            self.acts = {act.name: act.id for act in acts}
+            admin = User(username="admin", password="x", is_admin=True)
+            session.add(admin)
+            session.commit()
+            self.token = self._app.jwt_service.create_access_token(
+                data={"user_id": admin.id}
+            )
+            self._app.digi_settings.settings["current_show"].set_value(show.id)
+
+    def _request(self, method, body):
+        return self.fetch(
+            "/api/v1/show/act",
+            method=method,
+            body=tornado.escape.json_encode(
+                {"name": "X", "interval_after": False, **body}
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def test_loop_rejected_with_string_id(self):
+        response = self._request(
+            "PATCH", {"id": str(self.acts["A"]), "previous_act_id": self.acts["C"]}
+        )
+        self.assertEqual(400, response.code)
+        self.assertIn(b"circular", response.body)
+
+    def test_stored_loop_does_not_hang(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, self.acts["A"]).previous_act_id = self.acts["B"]
+            session.commit()
+
+        response = self._request(
+            "PATCH", {"id": self.acts["C"], "previous_act_id": self.acts["A"]}
+        )
+        self.assertEqual(400, response.code)
+        self.assertIn(b"circular", response.body)
+
+    def test_previous_act_of_another_show_rejected(self):
+        with self._app.get_db().sessionmaker() as session:
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add(other)
+            session.flush()
+            act = Act(show_id=other.id, name="Other", interval_after=False)
+            session.add(act)
+            session.commit()
+            previous = {"previous_act_id": act.id}
+
+        self.assertEqual(400, self._request("POST", previous).code)
+        response = self._request("PATCH", {"id": self.acts["A"], **previous})
+        self.assertEqual(400, response.code)
+
+    def test_new_act_needs_existing_previous_act(self):
+        response = self._request("POST", {"previous_act_id": 9999})
+        self.assertEqual(400, response.code)
+
+    def _previous_acts(self):
+        with self._app.get_db().sessionmaker() as session:
+            return {
+                act.name: act.previous_act_id
+                for act in session.scalars(select(Act)).all()
+            }
+
+    def _stored(self, act_id):
+        with self._app.get_db().sessionmaker() as session:
+            act = session.get(Act, act_id)
+            return act.name, act.interval_after, act.previous_act_id
+
+    def test_new_act_cannot_fork_chain(self):
+        response = self._request("POST", {"previous_act_id": self.acts["A"]})
+        self.assertEqual(400, response.code)
+        self.assertIn(b"already followed", response.body)
+        self.assertEqual(3, len(self._previous_acts()))
+
+        response = self._request("POST", {"previous_act_id": self.acts["C"]})
+        self.assertEqual(200, response.code)
+
+    def test_edit_cannot_fork_chain(self):
+        response = self._request(
+            "PATCH",
+            {
+                "id": self.acts["C"],
+                "previous_act_id": self.acts["A"],
+                "interval_after": True,
+            },
+        )
+        self.assertEqual(400, response.code)
+        self.assertIn(b"already followed", response.body)
+        # Nothing else from the rejected request is saved either
+        self.assertEqual(("C", False, self.acts["B"]), self._stored(self.acts["C"]))
+
+    def test_edit_keeping_previous_act_is_allowed(self):
+        response = self._request(
+            "PATCH",
+            {
+                "id": self.acts["B"],
+                "previous_act_id": self.acts["A"],
+                "interval_after": True,
+            },
+        )
+        self.assertEqual(200, response.code)
+        self.assertEqual(("X", True, self.acts["A"]), self._stored(self.acts["B"]))
+
+    def test_forked_act_can_still_be_edited(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, self.acts["C"]).previous_act_id = self.acts["A"]
+            session.commit()
+
+        response = self._request(
+            "PATCH", {"id": self.acts["C"], "previous_act_id": self.acts["A"]}
+        )
+        self.assertEqual(200, response.code)

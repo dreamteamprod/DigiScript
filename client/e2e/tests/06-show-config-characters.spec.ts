@@ -7,10 +7,15 @@ import {
   loginAsAdmin,
   waitForAppReady,
   waitForModal,
+  waitForModalFocus,
   confirmModal,
   cancelModal,
   waitForModalClosed,
   confirmDialog,
+  expectUnreachableToast,
+  apiLogin,
+  ADMIN_USERNAME,
+  ADMIN_PASSWORD,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -94,21 +99,49 @@ test('rows per page selector is hidden when row count does not exceed minimum', 
 });
 
 test('creates enough characters for pagination controls to appear', async () => {
-  for (const name of [
-    'Alice',
-    'Bob',
-    'Carol',
-    'Dave',
-    'Eve',
-    'Frank',
-    'Grace',
-    'Henry',
-    'Iris',
-    'Jack',
-  ]) {
-    await page.getByRole('button', { name: 'New Character', exact: true }).click();
+  const newButton = page.getByRole('button', { name: 'New Character', exact: true });
+  const okButton = page.locator('.modal.show .modal-footer button.btn-primary');
+  const nameInput = page.locator('.modal.show input[type="text"]').first();
+
+  // Hold the first save, then dismiss and reopen the modal while it is still in flight.
+  let releaseSave = () => {};
+  const saveHeld = new Promise<void>((resolve) => (releaseSave = resolve));
+  await page.route('**/api/v1/show/character', async (route) => {
+    if (route.request().method() === 'POST') await saveHeld;
+    await route.continue();
+  });
+
+  await newButton.click();
+  await waitForModal(page, 'New Character');
+  await nameInput.fill('Alice');
+  const posted = page.waitForRequest(
+    (request) => request.method() === 'POST' && request.url().endsWith('/api/v1/show/character')
+  );
+  await confirmModal(page);
+  await posted;
+  // While the save is running the form keeps what was typed, and can't be changed.
+  await expect(nameInput).toHaveValue('Alice');
+  await expect(nameInput).toBeDisabled();
+  // Esc still dismisses, though saving disabled the button that had focus.
+  await page.keyboard.press('Escape');
+  await waitForModalClosed(page);
+  await newButton.click();
+  await waitForModal(page, 'New Character');
+  await nameInput.fill('Bob');
+  // No second save while the first is running...
+  await expect(okButton).toBeDisabled();
+  releaseSave();
+  // ...and its late reply leaves the newer form open and filled in.
+  await expect(okButton).toBeEnabled({ timeout: 10_000 });
+  await expect(nameInput).toHaveValue('Bob');
+  await page.unroute('**/api/v1/show/character');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  for (const name of ['Carol', 'Dave', 'Eve', 'Frank', 'Grace', 'Henry', 'Iris', 'Jack']) {
+    await newButton.click();
     await waitForModal(page, 'New Character');
-    await page.fill('.modal.show input[type="text"]', name);
+    await nameInput.fill(name);
     await confirmModal(page);
     await waitForModalClosed(page);
   }
@@ -140,6 +173,72 @@ test('pagination nav shows when rows exceed per-page and hides on All', async ()
   await expect(page.locator('button[aria-controls="character-table"]').first()).not.toBeVisible();
   // Reset to default
   await page.locator('select#character-table-per-page').selectOption('15');
+});
+
+test('a page size which cannot be saved warns, and stays applied', async () => {
+  const select = page.locator('select#character-table-per-page');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/user/settings',
+    'PATCH',
+    "Couldn't remember your page size",
+    async () => {
+      await select.selectOption('10');
+    }
+  );
+  await expect(select).toHaveValue('10');
+  await expect(page.locator('button[aria-controls="character-table"]').first()).toBeVisible();
+  await select.selectOption('15');
+});
+
+test('a page size change keeps sizes this tab has not fetched yet', async ({ request }) => {
+  const url = '**/api/v1/user/settings';
+  const select = page.locator('select#character-table-per-page');
+  const savedSize = (size: number) =>
+    page.waitForResponse(
+      (res) =>
+        res.request().method() === 'PATCH' &&
+        res.request().postDataJSON()?.table_page_sizes?.config_characters === size
+    );
+  const token = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
+
+  const saveElsewhere = async (size: number) => {
+    const response = await request.patch(`${UI_BASE}/api/v1/user/settings`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { table_page_sizes: { config_cast: size } },
+    });
+    expect(response.ok()).toBe(true);
+  };
+
+  // Give this tab an older size for the other table, which it must not send back
+  const loaded = page.waitForResponse(
+    async (res) =>
+      res.request().method() === 'GET' &&
+      res.url().endsWith('/api/v1/user/settings') &&
+      (await res.json()).table_page_sizes?.config_cast === 10
+  );
+  await saveElsewhere(10);
+  await loaded;
+
+  // Hold back the refetch, so that this tab's copy of the settings stays out of date
+  await page.route(url, (route) =>
+    route.request().method() === 'GET' ? route.abort() : route.fallback()
+  );
+  await saveElsewhere(50);
+  await Promise.all([savedSize(25), select.selectOption('25')]);
+  await page.unroute(url);
+
+  const stored = await request.get(`${UI_BASE}/api/v1/user/settings`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect((await stored.json()).table_page_sizes).toMatchObject({
+    config_characters: 25,
+    config_cast: 50,
+  });
+
+  // Put both tables back to the default for the tests which follow
+  await saveElsewhere(15);
+  await Promise.all([savedSize(15), select.selectOption('15')]);
 });
 
 // ── Character Merge ────────────────────────────────────────────────────────
@@ -212,6 +311,16 @@ test('creates a character group', async () => {
   await docShot(page, 'config_show/character_groups_with_data');
 });
 
+test('edits the character group', async () => {
+  const row = page.locator('tr', { has: page.locator('td:has-text("Royalty")') });
+  await row.locator('button:has-text("Edit")').click();
+  await waitForModal(page, /Character Group/);
+  await page.locator('.modal.show input[type="text"]').nth(1).fill('The royal family');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(row).toContainText('The royal family');
+});
+
 test('deletes the character group', async () => {
   const row = page.locator('tr', { has: page.locator('td:has-text("Royalty")') });
   await row.locator('button:has-text("Delete")').click();
@@ -230,10 +339,11 @@ test('navigates to Cast page', async () => {
 
 test('creates a cast member', async () => {
   await page.click('button:has-text("New Cast Member")');
-  await waitForModal(page, /Cast Member/);
+  await waitForModalFocus(page, /Cast Member/);
   const textInputs = page.locator('.modal.show input[type="text"]');
   await textInputs.nth(0).fill('Jane');
   await textInputs.nth(1).fill('Doe');
+  await expect(textInputs.nth(1)).toBeFocused();
   await docShot(page, 'config_show/create_cast');
   await confirmModal(page);
   await waitForModalClosed(page);

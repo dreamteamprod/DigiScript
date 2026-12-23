@@ -1,0 +1,355 @@
+import { flushPromises } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, nextTick, ref, type EffectScope } from 'vue';
+import { useCutEditing } from './useCutEditing';
+import { toast } from '@/js/toast';
+import { useScriptStore } from '@/stores/script';
+import { useScriptConfigStore } from '@/stores/scriptConfig';
+
+vi.mock('@/js/toast', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}));
+
+const sendObj = vi.hoisted(() => vi.fn((_data: object) => true));
+vi.mock('@/composables/useWebSocket', () => ({
+  useWebSocket: () => ({ sendObj }),
+}));
+
+describe('useCutEditing', () => {
+  let scope: EffectScope;
+  /** The cuts the server currently holds. */
+  let serverCuts: number[];
+  const lockHeld = ref(false);
+  const leaveCutMode = vi.fn(async () => true);
+  /** Settles a PUT a test is still holding, so that no save outlives its test. */
+  let releasePut: (() => void) | null = null;
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    lockHeld.value = false;
+    serverCuts = [1];
+    vi.spyOn(useScriptStore(), 'getCuts').mockImplementation(async () => {
+      useScriptStore().cuts = [...serverCuts];
+      return true;
+    });
+    useScriptConfigStore().setCutMode(true);
+  });
+
+  afterEach(async () => {
+    scope.stop();
+    releasePut?.();
+    releasePut = null;
+    await flushPromises();
+    vi.unstubAllGlobals();
+  });
+
+  /** Holds the next PUT until the returned function is called. */
+  function holdPut() {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            releasePut = () => resolve(new Response(null, { status: 200 }));
+          })
+      )
+    );
+    return () => releasePut!();
+  }
+
+  function setup() {
+    scope = effectScope();
+    return scope.run(() => useCutEditing(() => lockHeld.value, leaveCutMode))!;
+  }
+
+  async function grantLock() {
+    lockHeld.value = true;
+    await flushPromises();
+  }
+
+  /** A getCuts which stays pending until the returned function is called. */
+  function holdNextLoad() {
+    let finish: (cuts: number[]) => void = () => {};
+    vi.mocked(useScriptStore().getCuts).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = (cuts) => {
+            useScriptStore().cuts = cuts;
+            resolve(true);
+          };
+        })
+    );
+    return async (cuts: number[]) => {
+      finish(cuts);
+      await flushPromises();
+    };
+  }
+
+  it('does not allow editing or saving before the lock is granted', async () => {
+    const save = vi.spyOn(useScriptStore(), 'saveCuts');
+    const cuts = setup();
+    await flushPromises();
+
+    cuts.cutLinePart(5);
+
+    expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+    expect(cuts.linePartCuts.value).toEqual([]);
+    expect(cuts.cutsChanged.value).toBe(false);
+    expect(await cuts.saveCuts()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('keeps cuts another user saved after this editor mounted', async () => {
+    const save = vi.spyOn(useScriptStore(), 'saveCuts').mockResolvedValue(true);
+    const cuts = setup();
+    await cuts.loadForDisplay();
+    serverCuts = [1, 2];
+
+    await grantLock();
+    cuts.cutLinePart(3);
+    await cuts.saveCuts();
+
+    expect(save).toHaveBeenCalledWith([1, 2, 3]);
+  });
+
+  it.each([
+    ['a failed response', () => Promise.resolve(false)],
+    ['a network error', () => Promise.reject(new Error('offline'))],
+  ])('tells the user and leaves cut mode after %s', async (_, load) => {
+    const save = vi.spyOn(useScriptStore(), 'saveCuts');
+    useScriptStore().cuts = [9];
+    vi.mocked(useScriptStore().getCuts).mockImplementation(load);
+    const cuts = setup();
+
+    await grantLock();
+    cuts.cutLinePart(5);
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'Could not load cuts, so cutting has been stopped. Please try again.'
+    );
+    expect(leaveCutMode).toHaveBeenCalledTimes(1);
+    expect(cuts.cutsReady.value).toBe(false);
+    expect(await cuts.saveCuts()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('ignores a load left over from an earlier cut session', async () => {
+    const cuts = setup();
+    const finishFirst = holdNextLoad();
+    await grantLock();
+    lockHeld.value = false;
+    await nextTick();
+    const finishSecond = holdNextLoad();
+    await grantLock();
+
+    await finishFirst([7]);
+    expect(cuts.cutsReady.value).toBe(false);
+
+    await finishSecond([8]);
+    expect(cuts.linePartCuts.value).toEqual([8]);
+  });
+
+  it('does nothing with a load which finishes after the editor has gone', async () => {
+    const cuts = setup();
+    vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+    lockHeld.value = true;
+    await nextTick();
+    scope.stop();
+    await flushPromises();
+
+    expect(leaveCutMode).not.toHaveBeenCalled();
+    expect(cuts.cutsReady.value).toBe(false);
+  });
+
+  it('reloads when the lock is lost and granted again', async () => {
+    const cuts = setup();
+    await grantLock();
+    lockHeld.value = false;
+    await nextTick();
+    expect(cuts.cutsReady.value).toBe(false);
+    serverCuts = [1, 2];
+
+    await grantLock();
+
+    expect(cuts.linePartCuts.value).toEqual([1, 2]);
+  });
+
+  const STOP = { OP: 'STOP_SCRIPT_EDIT', DATA: {} };
+
+  it.each([
+    ['with', [5], 'Cutting was interrupted and your unsaved cuts were discarded.'],
+    ['without', [], 'Cutting was interrupted.'],
+  ])('leaves cut mode when the lock is lost %s unsaved cuts', async (_, toggles, message) => {
+    const cuts = setup();
+    await grantLock();
+    toggles.forEach((id) => cuts.cutLinePart(id));
+
+    lockHeld.value = false;
+    await flushPromises();
+
+    expect(toast.error).toHaveBeenCalledWith(message);
+    expect(sendObj).toHaveBeenCalledWith(STOP);
+    expect(useScriptConfigStore().cutMode).toBe(false);
+    expect(cuts.linePartCuts.value).toEqual([1]);
+  });
+
+  it('leaves cut mode after losing the lock even if the server cannot be told', async () => {
+    const cuts = setup();
+    await grantLock();
+    cuts.cutLinePart(5);
+    sendObj.mockReturnValueOnce(false);
+
+    lockHeld.value = false;
+    await flushPromises();
+
+    expect(useScriptConfigStore().cutMode).toBe(false);
+    expect(cuts.linePartCuts.value).toEqual([1]);
+  });
+
+  it('does not say the cuts were discarded when the lock is lost during a save', async () => {
+    const finishPut = holdPut();
+    const cuts = setup();
+    await grantLock();
+    cuts.cutLinePart(5);
+    const save = cuts.saveCuts();
+
+    lockHeld.value = false;
+    await flushPromises();
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'Cutting was interrupted while your cuts were saving. Any later changes were discarded.'
+    );
+    finishPut();
+    await save;
+  });
+
+  it('leaves a cut mode it mounted in without the lock', () => {
+    const cuts = setup();
+
+    cuts.checkLockOnMount();
+
+    expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+    expect(sendObj).toHaveBeenCalledWith(STOP);
+    expect(useScriptConfigStore().cutMode).toBe(false);
+  });
+
+  it('keeps a cut mode it mounted in with the lock', async () => {
+    lockHeld.value = true;
+    const cuts = setup();
+    await flushPromises();
+
+    cuts.checkLockOnMount();
+
+    expect(useScriptConfigStore().cutMode).toBe(true);
+    expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  it('leaves alone a cut mode requested after it mounted', async () => {
+    const cuts = setup();
+    useScriptConfigStore().setCutMode(false);
+    useScriptConfigStore().setCutMode(true);
+
+    cuts.checkLockOnMount();
+
+    expect(useScriptConfigStore().cutMode).toBe(true);
+    expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed display load when cut mode is left over without the lock', async () => {
+    vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+    const cuts = setup();
+
+    await cuts.loadForDisplay();
+
+    expect(toast.error).toHaveBeenCalledWith('Could not load cuts — try refreshing the page');
+  });
+
+  it('says nothing when the user leaves cut mode themselves', async () => {
+    const cuts = setup();
+    await grantLock();
+    cuts.cutLinePart(5);
+
+    useScriptConfigStore().setCutMode(false);
+    lockHeld.value = false;
+    await flushPromises();
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(leaveCutMode).not.toHaveBeenCalled();
+  });
+
+  it('does not claim to have stopped cutting when it could not', async () => {
+    vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+    leaveCutMode.mockResolvedValueOnce(false);
+    setup();
+
+    await grantLock();
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'Could not load cuts. Stop cutting and try again once reconnected.'
+    );
+  });
+
+  it('does not save from an editor which has gone', async () => {
+    const save = vi.spyOn(useScriptStore(), 'saveCuts');
+    const cuts = setup();
+    await grantLock();
+    cuts.cutLinePart(5);
+
+    scope.stop();
+
+    expect(await cuts.saveCuts()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('waits for a save started by an earlier editor before loading', async () => {
+    const finishPut = holdPut();
+    const earlierSave = useScriptStore().saveCuts([1, 2]);
+    lockHeld.value = true;
+    const cuts = setup();
+    await flushPromises();
+
+    expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+    expect(cuts.cutsReady.value).toBe(false);
+    expect(toast.info).toHaveBeenCalledWith('Waiting for an earlier cuts save to finish…');
+
+    serverCuts = [1, 2];
+    finishPut();
+    await earlierSave;
+    await flushPromises();
+
+    expect(cuts.linePartCuts.value).toEqual([1, 2]);
+    expect(cuts.cutsChanged.value).toBe(false);
+  });
+
+  it('does not hold up the display while a save is running, and updates afterwards', async () => {
+    useScriptConfigStore().setCutMode(false);
+    const finishPut = holdPut();
+    useScriptStore().cuts = [1];
+    const save = useScriptStore().saveCuts([1, 2]);
+    const cuts = setup();
+
+    await cuts.loadForDisplay();
+    expect(cuts.linePartCuts.value).toEqual([1]);
+
+    serverCuts = [1, 2];
+    finishPut();
+    await save;
+    await flushPromises();
+
+    expect(cuts.linePartCuts.value).toEqual([1, 2]);
+    expect(useScriptStore().isCutSavePending()).toBe(false);
+  });
+
+  it('tells the user when the cuts cannot be loaded for display', async () => {
+    useScriptConfigStore().setCutMode(false);
+    vi.mocked(useScriptStore().getCuts).mockResolvedValue(false);
+    const cuts = setup();
+
+    await cuts.loadForDisplay();
+
+    expect(toast.error).toHaveBeenCalledWith('Could not load cuts — try refreshing the page');
+    expect(cuts.cutsReady.value).toBe(false);
+  });
+});

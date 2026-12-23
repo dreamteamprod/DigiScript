@@ -14,6 +14,7 @@ import {
   confirmDialog,
   selectLines,
   expectCardLineKeyboardNavigation,
+  expectUnreachableToast,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -458,6 +459,40 @@ test('saves cuts', async () => {
   });
 });
 
+test('keeps a cut toggled while a save is in flight', async () => {
+  const line = page.locator('a.viewable-line-cut').filter({ hasText: 'To be or not to be' });
+  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const savedToast = page.locator('.v-toast__text').filter({ hasText: 'Saved script cuts!' });
+  await waitForToastsToClear(page);
+
+  // Hold the save open so the line can be toggled before it returns
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/v1/show/script/cuts', async (route) => {
+    if (route.request().method() === 'PUT') await held;
+    await route.continue();
+  });
+
+  await line.click();
+  await expect(cutLine).toHaveCount(0);
+  const request = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/cuts'));
+  await save.click();
+  await request;
+  await line.click();
+  release();
+
+  await expect(savedToast).toBeVisible({ timeout: 5_000 });
+  await expect(cutLine).toBeVisible();
+  await expect(save).toBeEnabled();
+  await page.unroute('**/api/v1/show/script/cuts');
+
+  // Save the kept toggle, leaving the line cut for the tests below
+  await waitForToastsToClear(page);
+  await save.click();
+  await expect(savedToast).toBeVisible({ timeout: 5_000 });
+});
+
 test('stops cut mode without blank-page flash', async () => {
   // In cut mode the line is an anchor (.viewable-line-cut); verify it exists before stopping
   await expect(
@@ -497,6 +532,92 @@ test('cut styling persists after re-entering cut mode', async () => {
   });
 });
 
+test('entering cut mode loads cuts saved since the page was opened', async () => {
+  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
+  await expect(cutLine).toHaveCount(0);
+
+  // Another client cuts the line, which this page is not told about
+  await page.evaluate(async () => {
+    const script = await (await fetch('/api/v1/show/script?page=1')).json();
+    const part = script.lines
+      .flatMap(
+        (line: { line_parts: { id: number; line_text: string | null }[] }) => line.line_parts
+      )
+      .find((p: { line_text: string | null }) => p.line_text?.includes('To be or not to be'));
+    // A relative URL skips the app's fetch interceptor, so the token is added here
+    const response = await fetch('/api/v1/show/script/cuts', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${localStorage.getItem('digiscript_auth_token')}`,
+      },
+      body: JSON.stringify({ cuts: [part.id] }),
+    });
+    if (!response.ok) throw new Error(`Could not save cuts: ${response.status}`);
+  });
+
+  await page.click('button:has-text("Cuts")');
+  await expect(cutLine).toBeVisible({ timeout: 10_000 });
+});
+
+test('blocks cut editing while an earlier save is still running', async () => {
+  const line = page.locator('a.viewable-line-cut').filter({ hasText: 'To be or not to be' });
+  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await waitForToastsToClear(page);
+
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/v1/show/script/cuts', async (route) => {
+    if (route.request().method() === 'PUT') await held;
+    await route.continue();
+  });
+
+  await line.click();
+  await expect(cutLine).toHaveCount(0);
+  const request = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/cuts'));
+  await save.click();
+  await request;
+
+  // Leave and return within the app, so the save stays in flight
+  await page.locator('.sticky-nav').getByText('Acts & Scenes').click();
+  await expect(save).toHaveCount(0);
+  await page.locator('.sticky-nav').getByText('Script', { exact: true }).click();
+  await expect(page).toHaveURL(/show-config\/script$/);
+  // The script is shown with the old cuts, but cannot be cut until the save finishes
+  await expect(
+    page.locator('.viewable-line').filter({ hasText: 'To be or not to be' })
+  ).toBeVisible({ timeout: 10_000 });
+  await expect(line).toHaveCount(0);
+  release();
+
+  await expect(line).toBeVisible({ timeout: 10_000 });
+  await expect(cutLine).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await page.unroute('**/api/v1/show/script/cuts');
+
+  await page.click('button:has-text("Stop Editing")');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+});
+
+test('leaves cut mode if the cuts cannot be loaded', async () => {
+  await waitForToastsToClear(page);
+  await page.route('**/api/v1/show/script/cuts', (route) => route.fulfill({ status: 500 }));
+
+  await page.click('button:has-text("Cuts")');
+
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: 'cutting has been stopped' })
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(page.locator('a.viewable-line-cut')).toHaveCount(0);
+  await page.unroute('**/api/v1/show/script/cuts');
+});
+
 // ── Stage Direction Styles ────────────────────────────────────────────────
 
 test('switches to Stage Direction Styles sub-tab', async () => {
@@ -508,16 +629,162 @@ test('creates a stage direction style', async () => {
   await page.click('button:has-text("New Style")');
   await waitForModal(page, 'Add New Style');
   await page.fill('.modal.show input[type="text"]', 'Action');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles',
+    'POST',
+    'Unable to add new stage direction style',
+    () => confirmModal(page)
+  );
   await confirmModal(page);
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("Action")')).toBeVisible();
 });
 
+test('an unreachable server during a style edit is reported', async () => {
+  const row = page.locator('tr', { has: page.locator('td:has-text("Action")') });
+  await row.locator('button:has-text("Edit")').click();
+  const dialog = page.locator('.modal.show');
+  await expect(dialog.locator('input[type="text"]')).toHaveValue('Action');
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles',
+    'PATCH',
+    'Unable to edit stage direction style',
+    () => confirmModal(page)
+  );
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await waitForModalClosed(page);
+});
+
 test('deletes the stage direction style', async () => {
   const row = page.locator('tr', { has: page.locator('td:has-text("Action")') });
+  await expectUnreachableToast(
+    page,
+    '/api/v1/show/script/stage_direction_styles*',
+    'DELETE',
+    'Unable to delete stage direction style',
+    async () => {
+      await row.locator('button:has-text("Delete")').click();
+      await confirmDialog(page);
+    }
+  );
+  await expect(row).toBeVisible();
+
   await row.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(page.locator('td:has-text("Action")')).not.toBeVisible({ timeout: 5_000 });
+});
+
+// The test show is the only one, so the other show's styles are supplied for the GET.
+// The POST that follows goes to the real server, which rejects the request if the required
+// format and colour fields are misnamed.
+const OTHER_SHOW_STYLES = {
+  style_groups: [
+    {
+      id: 101,
+      name: 'Hamlet',
+      styles: [
+        {
+          id: 1001,
+          script_id: 101,
+          description: 'Whisper',
+          bold: true,
+          italic: true,
+          underline: true,
+          text_format: 'upper',
+          text_colour: '#112233',
+          enable_background_colour: true,
+          background_colour: '#445566',
+        },
+      ],
+    },
+  ],
+};
+
+const stylesTab = () => page.getByRole('tabpanel', { name: 'Stage Direction Styles' });
+
+test('imports a stage direction style from another show', async () => {
+  const importUrl = '**/api/v1/show/script/stage_direction_styles/import';
+  await page.route(importUrl, (route) => route.fulfill({ json: OTHER_SHOW_STYLES }));
+  try {
+    await waitForToastsToClear(page);
+    await page.click('button:has-text("Import Style")');
+    await waitForModal(page, 'Import Stage Direction Style');
+    const dialog = page.locator('.modal.show');
+    const row = dialog.locator('tr', { has: page.locator('td:has-text("Whisper")') });
+    await expect(row).toBeVisible();
+
+    const added = page.waitForResponse(
+      (r) =>
+        r.url().endsWith('/api/v1/show/script/stage_direction_styles') &&
+        r.request().method() === 'POST'
+    );
+    await row.getByRole('button', { name: 'Import' }).click();
+    expect((await added).status()).toBe(200);
+    await expect(page.locator('.v-toast__item', { hasText: 'Imported "Whisper"' })).toBeVisible();
+    // One toast per import
+    await expect(page.locator('.v-toast__item')).toHaveCount(1);
+    await confirmModal(page);
+    await waitForModalClosed(page);
+  } finally {
+    // The route must not outlive this step, even if an assertion above failed.
+    await page.unroute(importUrl);
+  }
+  // Scope to the tab: the import modal can still hold its own "Whisper" row while closing.
+  await expect(stylesTab().locator('td:has-text("Whisper")')).toBeVisible();
+  // The server defaults misnamed optional fields, so check the saved style's preview too.
+  const example = stylesTab()
+    .locator('tr', { has: page.locator('td:has-text("Whisper")') })
+    .locator('.example-stage-direction');
+  await expect(example).toHaveCSS('font-weight', '700');
+  await expect(example).toHaveCSS('font-style', 'italic');
+  await expect(example).toHaveCSS('text-decoration-line', 'underline');
+  await expect(example).toHaveCSS('background-color', 'rgb(68, 85, 102)');
+});
+
+test('deletes the imported stage direction style', async () => {
+  const row = stylesTab().locator('tr', { has: page.locator('td:has-text("Whisper")') });
+  await row.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(stylesTab().locator('td:has-text("Whisper")')).toHaveCount(0, { timeout: 5_000 });
+});
+
+test('a toast shows markup in a style description as text, not as HTML', async () => {
+  // The description comes from another show, so it must not be able to inject elements
+  const description = '<b id=injected>Shout</b>';
+  const importUrl = '**/api/v1/show/script/stage_direction_styles/import';
+  const [group] = OTHER_SHOW_STYLES.style_groups;
+  await page.route(importUrl, (route) =>
+    route.fulfill({
+      json: { style_groups: [{ ...group, styles: [{ ...group.styles[0], description }] }] },
+    })
+  );
+  try {
+    await waitForToastsToClear(page);
+    await page.click('button:has-text("Import Style")');
+    await waitForModal(page, 'Import Stage Direction Style');
+    await page
+      .locator('.modal.show tr', { has: page.locator(`td:has-text("${description}")`) })
+      .getByRole('button', { name: 'Import' })
+      .click();
+    const toastItem = page.locator('.v-toast__item', { hasText: `Imported "${description}"` });
+    await expect(toastItem).toBeVisible();
+    await expect(toastItem.locator('#injected')).toHaveCount(0);
+    await confirmModal(page);
+    await waitForModalClosed(page);
+  } finally {
+    await page.unroute(importUrl);
+  }
+
+  // Delete the imported style, leaving the list as it was found
+  const row = stylesTab().locator('tr', { has: page.locator(`td:has-text("${description}")`) });
+  await row.locator('button:has-text("Delete")').click();
+  await confirmDialog(page);
+  await expect(stylesTab().locator(`td:has-text("${description}")`)).toHaveCount(0, {
+    timeout: 5_000,
+  });
 });
 
 // ── Script Cues — add/edit/delete in place ────────────────────────────────

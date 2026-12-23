@@ -129,22 +129,134 @@ describe('script store saveCuts', () => {
     expect(toast.error).toHaveBeenCalledWith('Unable to save script cuts');
   });
 
-  it('still resolves true, with a warning, when the PUT succeeds but the refresh fails', async () => {
+  it.each([
+    ['is rejected', () => Promise.resolve(false)],
+    ['cannot reach the server', () => Promise.reject(new Error('refresh failed'))],
+  ])('keeps the saved cuts, with a warning, when the refresh %s', async (_, refresh) => {
     const store = useScriptStore();
+    store.cuts = [7];
+    vi.mocked(toast.success).mockClear();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-    vi.spyOn(store, 'getCuts').mockRejectedValue(new Error('refresh failed'));
+    vi.spyOn(store, 'getCuts').mockImplementation(refresh);
 
     await expect(store.saveCuts([1])).resolves.toBe(true);
+    expect(store.cuts).toEqual([1]);
     expect(toast.warning).toHaveBeenCalledWith('Script cuts saved, but could not be refreshed');
+    expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  // The editor passes the array it goes on changing while the save is in flight
+  it('keeps only what was sent when the cuts change before the refresh fails', async () => {
+    const store = useScriptStore();
+    const editing = [1];
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(store, 'getCuts').mockImplementation(async () => {
+      editing.push(2);
+      return false;
+    });
+
+    await store.saveCuts(editing);
+
+    expect(fetchMock.mock.calls[0]![1].body).toBe('{"cuts":[1]}');
+    expect(store.cuts).toEqual([1]);
+  });
+
+  it('stays pending when an earlier save finishes before a later one', async () => {
+    const puts: ((response: { ok: boolean }) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise((resolve) => puts.push(resolve)))
+    );
+    const store = useScriptStore();
+    vi.spyOn(store, 'getCuts').mockResolvedValue(true);
+    const earlier = store.saveCuts([1]);
+    const later = store.saveCuts([2]);
+
+    puts[0]!({ ok: true });
+    await earlier;
+    expect(store.isCutSavePending()).toBe(true);
+
+    puts[1]!({ ok: true });
+    await later;
+    expect(store.isCutSavePending()).toBe(false);
   });
 
   it('resolves true on success', async () => {
     const store = useScriptStore();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-    vi.spyOn(store, 'getCuts').mockResolvedValue();
+    vi.spyOn(store, 'getCuts').mockResolvedValue(true);
 
     await expect(store.saveCuts([1])).resolves.toBe(true);
+  });
+});
+
+describe('script store getCuts', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('ignores a slow response which arrives after a newer one', async () => {
+    const responses: ((response: Response) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => responses.push(resolve)))
+    );
+    const store = useScriptStore();
+    const reply = (cuts: number[]) => new Response(JSON.stringify({ cuts }), { status: 200 });
+    const older = store.getCuts();
+    const newer = store.getCuts();
+
+    responses[1]!(reply([2]));
+    await newer;
+    responses[0]!(reply([1]));
+    await older;
+
+    expect(store.cuts).toEqual([2]);
+  });
+
+  it('keeps saved cuts which could not be reloaded over an earlier slow response', async () => {
+    let finishOlder: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (finishOlder = resolve)))
+        .mockResolvedValueOnce(new Response(null, { status: 200 }))
+        .mockResolvedValueOnce(new Response(null, { status: 500 }))
+    );
+    const store = useScriptStore();
+    const older = store.getCuts();
+
+    await store.saveCuts([2]);
+    finishOlder(new Response(JSON.stringify({ cuts: [1] }), { status: 200 }));
+    await older;
+
+    expect(store.cuts).toEqual([2]);
+  });
+
+  it('applies responses which arrive in the order they were requested', async () => {
+    const responses: ((response: Response) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => responses.push(resolve)))
+    );
+    const store = useScriptStore();
+    const older = store.getCuts();
+    const newer = store.getCuts();
+
+    responses[0]!(new Response(JSON.stringify({ cuts: [1] }), { status: 200 }));
+    await older;
+    expect(store.cuts).toEqual([1]);
+
+    responses[1]!(new Response(JSON.stringify({ cuts: [2] }), { status: 200 }));
+    await newer;
+    expect(store.cuts).toEqual([2]);
   });
 });
 
@@ -826,4 +938,155 @@ describe('script store cue event channel', () => {
     expect(seen).toEqual([5]);
     expect(store.cueSyncState).toBe('settled');
   });
+});
+
+describe('script store addStageDirectionStyle', () => {
+  const payload = {
+    description: 'x',
+    bold: false,
+    italic: false,
+    underline: false,
+    textFormat: 'default',
+    textColour: '#FFFFFF',
+    enableBackgroundColour: false,
+    backgroundColour: '#000000',
+  };
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('returns true and refreshes styles when the POST succeeds', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ styles: [] }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const store = useScriptStore();
+
+    expect(await store.addStageDirectionStyle(payload)).toBe(true);
+    // The POST, then the list refresh.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('returns false and shows only an error toast when the POST fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 500 })));
+    const store = useScriptStore();
+
+    expect(await store.addStageDirectionStyle(payload)).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith('Unable to add new stage direction style');
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+});
+
+describe('script store updateStageDirectionStyle', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it.each([true, false])('returns whether the PATCH succeeded (%s)', async (ok) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok, json: async () => ({ styles: [] }) }));
+    const store = useScriptStore();
+
+    const result = await store.updateStageDirectionStyle({
+      id: 1,
+      description: 'x',
+      bold: false,
+      italic: false,
+      underline: false,
+      textFormat: 'default',
+      textColour: '#FFFFFF',
+      enableBackgroundColour: false,
+      backgroundColour: '#000000',
+    });
+
+    expect(result).toBe(ok);
+  });
+});
+
+describe('script store stage direction styles: the list cannot be reloaded after a save', () => {
+  const warning = 'Your change was saved, but the list could not be refreshed';
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  type Store = ReturnType<typeof useScriptStore>;
+  const saves: [string, (store: Store) => Promise<unknown>, string][] = [
+    [
+      'addStageDirectionStyle',
+      (s) => s.addStageDirectionStyle({} as never),
+      'Added new stage direction style!',
+    ],
+    [
+      'updateStageDirectionStyle',
+      (s) => s.updateStageDirectionStyle({ id: 1 } as never),
+      'Updated stage direction style!',
+    ],
+    [
+      'deleteStageDirectionStyle',
+      (s) => s.deleteStageDirectionStyle(1),
+      'Deleted stage direction style!',
+    ],
+  ];
+  const reloadFailures: [string, () => Promise<unknown>][] = [
+    ['rejects', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['answers with an error', async () => ({ ok: false, status: 500 })],
+  ];
+
+  describe.each(reloadFailures)('when the reload %s', (_, failure) => {
+    it.each(saves)(
+      '%s still succeeds, and warns that the list is stale',
+      async (_n, save, success) => {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValueOnce({ ok: true }).mockImplementationOnce(failure)
+        );
+
+        await save(useScriptStore());
+
+        expect(toast.success).toHaveBeenCalledWith(success);
+        expect(toast.warning).toHaveBeenCalledWith(warning);
+      }
+    );
+  });
+});
+
+describe('script store compiled scripts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(toast.success).mockClear();
+    vi.mocked(toast.warning).mockClear();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  it.each(['generateCompiledScript', 'deleteCompiledScript'] as const)(
+    '%s reports success when only the reload fails',
+    async (action) => {
+      setActivePinia(createPinia());
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}'))
+        .mockRejectedValueOnce(new TypeError('offline'));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await expect(useScriptStore()[action](1)).resolves.toBe(true);
+
+      expect(toast.success).toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    }
+  );
 });

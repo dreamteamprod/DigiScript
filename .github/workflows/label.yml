@@ -1,10 +1,14 @@
 name: Labeler
 on: [pull_request]
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   labeller:
     runs-on: ubuntu-latest
     steps:
-    - uses: srvaroa/labeler@master
+    - uses: srvaroa/labeler@075ed09ed89dbe3214feeb50731ff61f9ef75cf7 # master, 2026-09-16
       env:
         GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"

@@ -13,6 +13,8 @@ All error messages follow the existing API contract patterns.
 ERROR_SHOW_NOT_FOUND = "404 show not found"
 ERROR_ACT_NOT_FOUND = "404 act not found"
 ERROR_SCENE_NOT_FOUND = "404 scene not found"
+ERROR_PREVIOUS_ACT_FOLLOWED = "Previous act is already followed by another act"
+ERROR_PREVIOUS_SCENE_FOLLOWED = "Previous scene is already followed by another scene"
 
 # People
 ERROR_CAST_MEMBER_NOT_FOUND = "404 cast member not found"
@@ -60,6 +62,7 @@ ERROR_CREW_ASSIGNMENT_NOT_FOUND = "404 crew assignment not found"
 
 # Generic
 ERROR_ID_MISSING = "ID missing"
+ERROR_ID_NOT_ROW_ID = "ID must be a positive 64-bit integer"
 ERROR_NAME_MISSING = "Name missing"
 ERROR_INVALID_ID = "Invalid ID"
 

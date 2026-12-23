@@ -1,19 +1,30 @@
 from typing import List
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from tornado import escape
 
 from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
+    ERROR_ACT_NOT_FOUND,
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
+    ERROR_PREVIOUS_SCENE_FOLLOWED,
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
-from models.show import Scene, Show
+from digi_server.logger import get_logger
+from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
+from utils.show.chain import (
+    forms_loop,
+    get_in_show,
+    has_successor,
+    parse_optional_id,
+    walk_chain,
+)
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -21,6 +32,69 @@ from utils.web.web_decorators import no_live_session, requires_show
 
 @ApiRoute("show/scene", ApiVersion.V1)
 class SceneController(BaseAPIController):
+    @staticmethod
+    def _successors_in_act(session: Session, scene: Scene) -> List[Scene]:
+        """
+        Find the scenes which follow a scene within its act.
+
+        :param session: Database session
+        :param scene: The scene being followed
+        :returns: The following scenes, more than one if the chain has forked
+        """
+        return session.scalars(
+            select(Scene).where(
+                Scene.previous_scene_id == scene.id, Scene.act_id == scene.act_id
+            )
+        ).all()
+
+    @staticmethod
+    def _unlink_from_act(session: Session, scene: Scene):
+        """
+        Close the gap a scene leaves in its act's chain when it moves to another act
+        or is deleted. If it was the first scene, its only successor takes over; with
+        none or several, the act's first scene is cleared.
+
+        :param session: Database session
+        :param scene: The scene, still assigned to its old act
+        """
+        # A stored self-link would otherwise make the scene its own successor
+        if scene.previous_scene_id == scene.id:
+            scene.previous_scene_id = None
+            session.flush()
+
+        successors = SceneController._successors_in_act(session, scene)
+        if len(successors) > 1:
+            get_logger().warning(
+                f"Removing scene {scene.id} from act {scene.act_id}, where scenes "
+                f"{[s.id for s in successors]} all followed it; check the scene "
+                "order of that act"
+            )
+        for successor in successors:
+            # In a stored loop the successor can also be the previous scene, and
+            # must not be linked to itself
+            successor.previous_scene_id = (
+                scene.previous_scene_id
+                if scene.previous_scene_id != successor.id
+                else None
+            )
+
+        old_act: Act = scene.act
+        if old_act and old_act.first_scene_id == scene.id:
+            old_act.first_scene_id = successors[0].id if len(successors) == 1 else None
+
+    @staticmethod
+    def _end_of_chain(act: Act) -> int | None:
+        """
+        Find the scene which a scene added to the end of an act should follow.
+
+        :param act: The act
+        :returns: ID of the last scene, or None if the chain has no usable end
+        """
+        chain = list(walk_chain(act.first_scene, "next_scene"))
+        if not chain or chain[-1].act_id != act.id or chain[-1].next_scene:
+            return None
+        return chain[-1].id
+
     @requires_show
     def get(self):
         current_show = self.get_current_show()
@@ -52,7 +126,13 @@ class SceneController(BaseAPIController):
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
 
-                act_id: int = data.get("act_id", None)
+                try:
+                    act_id = parse_optional_id(data.get("act_id"))
+                    previous_scene_id = parse_optional_id(data.get("previous_scene_id"))
+                except ValueError:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
                 if not act_id:
                     self.set_status(400)
                     await self.finish({"message": ERROR_ACT_ID_MISSING})
@@ -64,7 +144,10 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": ERROR_NAME_MISSING})
                     return
 
-                previous_scene_id = data.get("previous_scene_id", None)
+                if not get_in_show(session, Act, act_id, show.id):
+                    self.set_status(404)
+                    await self.finish({"message": ERROR_ACT_NOT_FOUND})
+                    return
 
                 if previous_scene_id:
                     previous_scene: Scene = session.get(Scene, previous_scene_id)
@@ -80,6 +163,13 @@ class SceneController(BaseAPIController):
                                 "message": "Previous scene must be in the same act as new scene"
                             }
                         )
+                        return
+
+                    if has_successor(
+                        session, Scene.previous_scene_id, previous_scene_id
+                    ):
+                        self.set_status(400)
+                        await self.finish({"message": ERROR_PREVIOUS_SCENE_FOLLOWED})
                         return
 
                 new_scene = Scene(
@@ -131,17 +221,13 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": ERROR_INVALID_ID})
                     return
 
-                entry: Scene = session.get(Scene, scene_id)
+                entry: Scene = get_in_show(session, Scene, scene_id, show.id)
                 if entry:
-                    if entry.previous_scene and entry.next_scene:
-                        entry.next_scene.previous_scene = entry.previous_scene
-                    elif entry.previous_scene:
-                        entry.previous_scene.next_scene = None
-                    elif entry.next_scene:
-                        entry.next_scene.previous_scene = None
-
-                    if entry.act.first_scene_id == entry.id:
-                        entry.act.first_scene = None
+                    self._unlink_from_act(session, entry)
+                    # Defensive: had next_scene been loaded before the re-link,
+                    # deleting would null that scene's previous_scene_id
+                    session.flush()
+                    session.expire(entry, ["next_scene"])
 
                     session.delete(entry)
                     session.commit()
@@ -150,6 +236,7 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": "Successfully deleted scene"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_SCENE_LIST", {})
+                    await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})
@@ -169,15 +256,21 @@ class SceneController(BaseAPIController):
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
 
-                scene_id = data.get("scene_id", None)
+                try:
+                    scene_id = parse_optional_id(data.get("scene_id"))
+                    act_id = parse_optional_id(data.get("act_id"))
+                    previous_scene_id = parse_optional_id(data.get("previous_scene_id"))
+                except ValueError:
+                    self.set_status(400)
+                    await self.finish({"message": ERROR_INVALID_ID})
+                    return
                 if not scene_id:
                     self.set_status(400)
                     await self.finish({"message": ERROR_ID_MISSING})
                     return
 
-                entry: Scene = session.get(Scene, scene_id)
+                entry: Scene = get_in_show(session, Scene, scene_id, show.id)
                 if entry:
-                    act_id: int = data.get("act_id", None)
                     if not act_id:
                         self.set_status(400)
                         await self.finish({"message": ERROR_ACT_ID_MISSING})
@@ -188,8 +281,6 @@ class SceneController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-
-                    previous_scene_id = data.get("previous_scene_id", None)
 
                     if previous_scene_id:
                         if previous_scene_id == scene_id:
@@ -214,22 +305,53 @@ class SceneController(BaseAPIController):
                             )
                             return
 
-                        scene_indexes = [scene_id]
-                        current_scene: Scene = previous_scene
-                        while (
-                            current_scene is not None
-                            and current_scene.previous_scene is not None
-                        ):
-                            if current_scene.previous_scene.id in scene_indexes:
-                                self.set_status(400)
-                                await self.finish(
-                                    {
-                                        "message": "Previous scene cannot form a circular "
-                                        "dependency between scenes"
-                                    }
-                                )
-                                return
-                            current_scene = current_scene.previous_scene
+                        if forms_loop(entry.id, previous_scene, "previous_scene"):
+                            self.set_status(400)
+                            await self.finish(
+                                {
+                                    "message": "Previous scene cannot form a circular "
+                                    "dependency between scenes"
+                                }
+                            )
+                            return
+
+                        # An unchanged link is allowed, so an already forked scene
+                        # can still be edited. A link kept when moving act (one which
+                        # crossed acts) would be shared with the scenes left behind,
+                        # as they are relinked to it.
+                        if previous_scene_id != entry.previous_scene_id:
+                            forks = has_successor(
+                                session, Scene.previous_scene_id, previous_scene_id
+                            )
+                        else:
+                            forks = act_id != entry.act_id and bool(
+                                self._successors_in_act(session, entry)
+                            )
+                        if forks:
+                            self.set_status(400)
+                            await self.finish(
+                                {"message": ERROR_PREVIOUS_SCENE_FOLLOWED}
+                            )
+                            return
+
+                    act_changed = act_id != entry.act_id
+                    if act_changed:
+                        new_act: Act = get_in_show(session, Act, act_id, show.id)
+                        if not new_act:
+                            self.set_status(404)
+                            await self.finish({"message": ERROR_ACT_NOT_FOUND})
+                            return
+                        self._unlink_from_act(session, entry)
+                        if not previous_scene_id:
+                            if not new_act.first_scene_id:
+                                new_act.first_scene_id = entry.id
+                            elif new_act.first_scene_id != entry.id:
+                                previous_scene_id = self._end_of_chain(new_act)
+                                if not previous_scene_id:
+                                    get_logger().warning(
+                                        f"Scene {entry.id} is not in the scene order "
+                                        f"of act {new_act.id}, as that order is broken"
+                                    )
 
                     entry.act_id = act_id
                     entry.name = name
@@ -241,6 +363,10 @@ class SceneController(BaseAPIController):
                     await self.finish({"message": "Successfully updated scene"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_SCENE_LIST", {})
+                    if act_changed:
+                        await self.application.ws_send_to_all(
+                            "NOOP", "GET_ACT_LIST", {}
+                        )
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})

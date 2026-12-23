@@ -95,110 +95,122 @@
     <BModal
       ref="newSceneryTypeModal"
       title="Add New Scenery Type"
-      :ok-disabled="isSubmitting"
-      @hidden="resetNewSceneryType"
+      :ok-disabled="savingNewSceneryType"
+      @hide="resetNewSceneryType"
       @ok.prevent="submitNewSceneryType"
     >
       <BForm>
-        <BFormGroup label="Name" label-for="new-stype-name">
-          <BFormInput
-            id="new-stype-name"
-            v-model="newSceneryTypeForm.name"
-            :state="validationState(vNewType$.name)"
-          />
-          <BFormInvalidFeedback>{{ vNewType$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-stype-desc">
-          <BFormInput id="new-stype-desc" v-model="newSceneryTypeForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewSceneryType">
+          <BFormGroup label="Name" label-for="new-stype-name">
+            <BFormInput
+              id="new-stype-name"
+              v-model="newSceneryTypeForm.name"
+              :state="validationState(vNewType$.name)"
+            />
+            <BFormInvalidFeedback>{{ vNewType$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-stype-desc">
+            <BFormInput id="new-stype-desc" v-model="newSceneryTypeForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
     <BModal
       ref="editSceneryTypeModal"
       title="Edit Scenery Type"
-      :ok-disabled="isSubmitting"
-      @hidden="resetEditSceneryType"
+      :ok-disabled="savingEditSceneryType"
+      @hide="resetEditSceneryType"
       @ok.prevent="submitEditSceneryType"
     >
       <BForm>
-        <BFormGroup label="Name" label-for="edit-stype-name">
-          <BFormInput
-            id="edit-stype-name"
-            v-model="editSceneryTypeForm.name"
-            :state="validationState(vEditType$.name)"
-          />
-          <BFormInvalidFeedback>{{ vEditType$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-stype-desc">
-          <BFormInput id="edit-stype-desc" v-model="editSceneryTypeForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditSceneryType">
+          <BFormGroup label="Name" label-for="edit-stype-name">
+            <BFormInput
+              id="edit-stype-name"
+              v-model="editSceneryTypeForm.name"
+              :state="validationState(vEditType$.name)"
+            />
+            <BFormInvalidFeedback>{{ vEditType$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-stype-desc">
+            <BFormInput id="edit-stype-desc" v-model="editSceneryTypeForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
     <BModal
       ref="newSceneryModal"
       title="Add New Scenery"
-      :ok-disabled="isSubmitting"
-      @hidden="resetNewScenery"
+      :ok-disabled="savingNewScenery"
+      @hide="resetNewScenery"
       @ok.prevent="submitNewScenery"
     >
       <BForm>
-        <BFormGroup label="Scenery Type" label-for="new-scenery-type-sel">
-          <BFormSelect
-            id="new-scenery-type-sel"
-            v-model="newSceneryForm.scenery_type_id"
-            :options="sceneryTypeOptions"
-            :state="validationState(vNewScenery$.scenery_type_id)"
-          />
-          <BFormInvalidFeedback>
-            {{ vNewScenery$.scenery_type_id.$errors[0]?.$message }}
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Name" label-for="new-scenery-name">
-          <BFormInput
-            id="new-scenery-name"
-            v-model="newSceneryForm.name"
-            :state="validationState(vNewScenery$.name)"
-          />
-          <BFormInvalidFeedback>{{ vNewScenery$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="new-scenery-desc">
-          <BFormInput id="new-scenery-desc" v-model="newSceneryForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewScenery">
+          <BFormGroup label="Scenery Type" label-for="new-scenery-type-sel">
+            <BFormSelect
+              id="new-scenery-type-sel"
+              v-model="newSceneryForm.scenery_type_id"
+              :options="sceneryTypeOptions"
+              :state="validationState(vNewScenery$.scenery_type_id)"
+            />
+            <BFormInvalidFeedback>
+              {{ vNewScenery$.scenery_type_id.$errors[0]?.$message }}
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Name" label-for="new-scenery-name">
+            <BFormInput
+              id="new-scenery-name"
+              v-model="newSceneryForm.name"
+              :state="validationState(vNewScenery$.name)"
+            />
+            <BFormInvalidFeedback>{{
+              vNewScenery$.name.$errors[0]?.$message
+            }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="new-scenery-desc">
+            <BFormInput id="new-scenery-desc" v-model="newSceneryForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
     <BModal
       ref="editSceneryModal"
       title="Edit Scenery"
-      :ok-disabled="isSubmitting"
-      @hidden="resetEditScenery"
+      :ok-disabled="savingEditScenery"
+      @hide="resetEditScenery"
       @ok.prevent="submitEditScenery"
     >
       <BForm>
-        <BFormGroup label="Scenery Type" label-for="edit-scenery-type-sel">
-          <BFormSelect
-            id="edit-scenery-type-sel"
-            v-model="editSceneryForm.scenery_type_id"
-            :options="sceneryTypeOptions"
-            :state="validationState(vEditScenery$.scenery_type_id)"
-          />
-          <BFormInvalidFeedback>
-            {{ vEditScenery$.scenery_type_id.$errors[0]?.$message }}
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Name" label-for="edit-scenery-name">
-          <BFormInput
-            id="edit-scenery-name"
-            v-model="editSceneryForm.name"
-            :state="validationState(vEditScenery$.name)"
-          />
-          <BFormInvalidFeedback>{{ vEditScenery$.name.$errors[0]?.$message }}</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Description" label-for="edit-scenery-desc">
-          <BFormInput id="edit-scenery-desc" v-model="editSceneryForm.description" />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditScenery">
+          <BFormGroup label="Scenery Type" label-for="edit-scenery-type-sel">
+            <BFormSelect
+              id="edit-scenery-type-sel"
+              v-model="editSceneryForm.scenery_type_id"
+              :options="sceneryTypeOptions"
+              :state="validationState(vEditScenery$.scenery_type_id)"
+            />
+            <BFormInvalidFeedback>
+              {{ vEditScenery$.scenery_type_id.$errors[0]?.$message }}
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Name" label-for="edit-scenery-name">
+            <BFormInput
+              id="edit-scenery-name"
+              v-model="editSceneryForm.name"
+              :state="validationState(vEditScenery$.name)"
+            />
+            <BFormInvalidFeedback>{{
+              vEditScenery$.name.$errors[0]?.$message
+            }}</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Description" label-for="edit-scenery-desc">
+            <BFormInput id="edit-scenery-desc" v-model="editSceneryForm.description" />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
@@ -206,7 +218,8 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import type { BModal } from 'bootstrap-vue-next';
+import type { BModal, BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
 import { useStageStore } from '@/stores/stage';
@@ -216,6 +229,7 @@ import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
 import type { SceneryType, Scenery } from '@/types/api/stage';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 
 const stageStore = useStageStore();
 const systemStore = useSystemStore();
@@ -230,7 +244,37 @@ const { perPage: sceneryPerPage, currentPage: currentSceneryPage } = usePaginati
   15,
   'config_scenery'
 );
-const isSubmitting = ref(false);
+const {
+  saving: savingNewSceneryType,
+  locked: lockedNewSceneryType,
+  save: saveNewSceneryType,
+  dismiss: dismissNewSceneryType,
+} = useModalSave('new scenery type');
+const {
+  saving: savingEditSceneryType,
+  locked: lockedEditSceneryType,
+  save: saveEditSceneryType,
+  dismiss: dismissEditSceneryType,
+} = useModalSave('scenery type changes');
+const {
+  saving: savingNewScenery,
+  locked: lockedNewScenery,
+  save: saveNewScenery,
+  dismiss: dismissNewScenery,
+} = useModalSave('new scenery');
+const {
+  saving: savingEditScenery,
+  locked: lockedEditScenery,
+  save: saveEditScenery,
+  dismiss: dismissEditScenery,
+} = useModalSave('scenery changes');
+const isSubmitting = computed(
+  () =>
+    savingNewSceneryType.value ||
+    savingEditSceneryType.value ||
+    savingNewScenery.value ||
+    savingEditScenery.value
+);
 
 const newSceneryTypeModal = ref<InstanceType<typeof BModal>>();
 const editSceneryTypeModal = ref<InstanceType<typeof BModal>>();
@@ -296,100 +340,88 @@ function openEditScenery(scenery: Scenery): void {
   editSceneryModal.value?.show();
 }
 
-function resetNewSceneryType(): void {
+function resetNewSceneryType(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newSceneryTypeForm.value = { name: '', description: '' };
-  isSubmitting.value = false;
+  dismissNewSceneryType();
   vNewType$.value.$reset();
 }
 
-function resetEditSceneryType(): void {
+function resetEditSceneryType(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editSceneryTypeForm.value = { id: null, name: '', description: '' };
-  isSubmitting.value = false;
+  dismissEditSceneryType();
   vEditType$.value.$reset();
 }
 
-function resetNewScenery(): void {
+function resetNewScenery(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newSceneryForm.value = { name: '', description: '', scenery_type_id: null };
-  isSubmitting.value = false;
+  dismissNewScenery();
   vNewScenery$.value.$reset();
 }
 
-function resetEditScenery(): void {
+function resetEditScenery(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editSceneryForm.value = { id: null, name: '', description: '', scenery_type_id: null };
-  isSubmitting.value = false;
+  dismissEditScenery();
   vEditScenery$.value.$reset();
 }
 
 async function submitNewSceneryType(): Promise<void> {
   const valid = await vNewType$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.addSceneryType({
-      name: newSceneryTypeForm.value.name,
-      description: newSceneryTypeForm.value.description || null,
-    });
-    newSceneryTypeModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding scenery type:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveNewSceneryType(
+    () =>
+      stageStore.addSceneryType({
+        name: newSceneryTypeForm.value.name,
+        description: newSceneryTypeForm.value.description || null,
+      }),
+    () => newSceneryTypeModal.value?.hide()
+  );
 }
 
 async function submitEditSceneryType(): Promise<void> {
   const valid = await vEditType$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.updateSceneryType({
-      id: editSceneryTypeForm.value.id!,
-      name: editSceneryTypeForm.value.name,
-      description: editSceneryTypeForm.value.description || null,
-    });
-    editSceneryTypeModal.value?.hide();
-  } catch (e) {
-    log.error('Error updating scenery type:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveEditSceneryType(
+    () =>
+      stageStore.updateSceneryType({
+        id: editSceneryTypeForm.value.id!,
+        name: editSceneryTypeForm.value.name,
+        description: editSceneryTypeForm.value.description || null,
+      }),
+    () => editSceneryTypeModal.value?.hide()
+  );
 }
 
 async function submitNewScenery(): Promise<void> {
   const valid = await vNewScenery$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.addScenery({
-      name: newSceneryForm.value.name,
-      description: newSceneryForm.value.description || null,
-      scenery_type_id: newSceneryForm.value.scenery_type_id!,
-    });
-    newSceneryModal.value?.hide();
-  } catch (e) {
-    log.error('Error adding scenery:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveNewScenery(
+    () =>
+      stageStore.addScenery({
+        name: newSceneryForm.value.name,
+        description: newSceneryForm.value.description || null,
+        scenery_type_id: newSceneryForm.value.scenery_type_id!,
+      }),
+    () => newSceneryModal.value?.hide()
+  );
 }
 
 async function submitEditScenery(): Promise<void> {
   const valid = await vEditScenery$.value.$validate();
-  if (!valid || isSubmitting.value) return;
-  isSubmitting.value = true;
-  try {
-    await stageStore.updateScenery({
-      id: editSceneryForm.value.id!,
-      name: editSceneryForm.value.name,
-      description: editSceneryForm.value.description || null,
-      scenery_type_id: editSceneryForm.value.scenery_type_id!,
-    });
-    editSceneryModal.value?.hide();
-  } catch (e) {
-    log.error('Error updating scenery:', e);
-  } finally {
-    isSubmitting.value = false;
-  }
+  if (!valid) return;
+  await saveEditScenery(
+    () =>
+      stageStore.updateScenery({
+        id: editSceneryForm.value.id!,
+        name: editSceneryForm.value.name,
+        description: editSceneryForm.value.description || null,
+        scenery_type_id: editSceneryForm.value.scenery_type_id!,
+      }),
+    () => editSceneryModal.value?.hide()
+  );
 }
 
 async function confirmDeleteSceneryType(type: SceneryType): Promise<void> {
@@ -406,6 +438,7 @@ async function confirmDeleteSceneryType(type: SceneryType): Promise<void> {
     await stageStore.deleteSceneryType(type.id);
   } catch (e) {
     log.error('Error deleting scenery type:', e);
+    toast.error('Unable to delete scenery type');
   }
 }
 
@@ -420,6 +453,7 @@ async function confirmDeleteScenery(scenery: Scenery): Promise<void> {
     await stageStore.deleteScenery(scenery.id);
   } catch (e) {
     log.error('Error deleting scenery:', e);
+    toast.error('Unable to delete scenery');
   }
 }
 

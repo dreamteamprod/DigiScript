@@ -148,7 +148,7 @@ import { useSystemStore } from '@/stores/system';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePagination } from '@/composables/usePagination';
 import { useFormValidation } from '@/composables/useFormValidation';
-import type { StageDirectionStyle } from '@/types/api/script';
+import type { StageDirectionStyle, StageDirectionStylePayload } from '@/types/api/script';
 import { toast } from '@/js/toast';
 
 const scriptStore = useScriptStore();
@@ -160,7 +160,7 @@ const { perPage, currentPage } = usePagination(15, 'show_stage_direction_styles'
 const isSubmittingNew = ref(false);
 const isSubmittingEdit = ref(false);
 const isDeleting = ref(false);
-const importStyleGroups = ref<any[]>([]);
+const importStyleGroups = ref<{ id: number; name: string; styles: StageDirectionStyle[] }[]>([]);
 const styleGroupExpanded = ref<Record<number, boolean>>({});
 const isLoadingImport = ref(false);
 const isImporting = ref<Record<number, boolean>>({});
@@ -242,7 +242,7 @@ function formExampleCss(form: StyleForm): Record<string, string> {
   return style;
 }
 
-function styleToPayload(form: StyleForm): Record<string, unknown> {
+function styleToPayload(form: StyleForm): StageDirectionStylePayload {
   return {
     ...(form.id == null ? {} : { id: form.id }),
     description: form.description,
@@ -273,12 +273,11 @@ async function onSubmitNew(): Promise<void> {
   if (!valid || isSubmittingNew.value) return;
   isSubmittingNew.value = true;
   try {
-    await scriptStore.addStageDirectionStyle(
-      styleToPayload(newForm.value) as Partial<StageDirectionStyle>
-    );
-    newModal.value?.hide();
+    const added = await scriptStore.addStageDirectionStyle(styleToPayload(newForm.value));
+    if (added) newModal.value?.hide();
   } catch (e) {
     log.error('Error adding stage direction style:', e);
+    toast.error('Unable to add new stage direction style');
   } finally {
     isSubmittingNew.value = false;
   }
@@ -289,12 +288,14 @@ async function onSubmitEdit(): Promise<void> {
   if (!valid || isSubmittingEdit.value) return;
   isSubmittingEdit.value = true;
   try {
-    await scriptStore.updateStageDirectionStyle(
-      styleToPayload(editForm.value) as Partial<StageDirectionStyle>
-    );
-    editModal.value?.hide();
+    const updated = await scriptStore.updateStageDirectionStyle({
+      ...styleToPayload(editForm.value),
+      id: editForm.value.id!, // Always set by openEditForm
+    });
+    if (updated) editModal.value?.hide();
   } catch (e) {
     log.error('Error updating stage direction style:', e);
+    toast.error('Unable to edit stage direction style');
   } finally {
     isSubmittingEdit.value = false;
   }
@@ -327,6 +328,7 @@ async function deleteStyle(item: StageDirectionStyle): Promise<void> {
     await scriptStore.deleteStageDirectionStyle(item.id);
   } catch (e) {
     log.error('Error deleting stage direction style:', e);
+    toast.error('Unable to delete stage direction style');
   } finally {
     isDeleting.value = false;
   }
@@ -362,20 +364,27 @@ function toggleImportShow(showId: number): void {
   styleGroupExpanded.value[showId] = !styleGroupExpanded.value[showId];
 }
 
-async function importStyle(item: any): Promise<void> {
+/** Map an importable style (snake_case API response) to the camelCase POST payload. */
+function importItemToPayload(item: StageDirectionStyle): StageDirectionStylePayload {
+  return styleToPayload({
+    description: item.description ?? '',
+    bold: item.bold ?? false,
+    italic: item.italic ?? false,
+    underline: item.underline ?? false,
+    textFormat: item.text_format ?? 'default',
+    textColour: item.text_colour ?? '#FFFFFF',
+    enableBackgroundColour: item.enable_background_colour ?? false,
+    backgroundColour: item.background_colour ?? '#000000',
+  });
+}
+
+async function importStyle(item: StageDirectionStyle): Promise<void> {
   isImporting.value[item.id] = true;
   try {
-    await scriptStore.addStageDirectionStyle({
-      description: item.description,
-      bold: item.bold,
-      italic: item.italic,
-      underline: item.underline,
-      text_format: item.text_format,
-      text_colour: item.text_colour,
-      enable_background_colour: item.enable_background_colour,
-      background_colour: item.background_colour,
-    });
-    toast.success(`Imported "${item.description}"`);
+    await scriptStore.addStageDirectionStyle(
+      importItemToPayload(item),
+      `Imported "${item.description}"`
+    );
   } catch (e) {
     log.error('Error importing style:', e);
     toast.error(`Failed to import "${item.description}"`);

@@ -28,43 +28,48 @@
     <BModal
       ref="editShowModal"
       title="Edit Show"
-      size="md"
       :ok-disabled="v$.editFormState.$invalid || submittingEditShow"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="name-input" label-cols="4">
-          <BFormInput id="name-input" v-model="editFormState.name" :state="fieldState('name')" />
-          <BFormInvalidFeedback>
-            This is a required field and must be less than 100 characters.
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Start Date" label-for="start-input" label-cols="4">
-          <BFormInput
-            id="start-input"
-            v-model="editFormState.start_date"
-            type="date"
-            :state="fieldState('start_date')"
-          />
-          <BFormInvalidFeedback>
-            This is a required field and must be before or the same as the end date.
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="End Date" label-for="end-input" label-cols="4">
-          <BFormInput
-            id="end-input"
-            v-model="editFormState.end_date"
-            type="date"
-            :state="fieldState('end_date')"
-          />
-          <BFormInvalidFeedback>
-            This is a required field and must be after or the same as the start date.
-          </BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Act" label-for="act-input" label-cols="4">
-          <BFormSelect id="act-input" v-model="editFormState.first_act_id" :options="actOptions" />
-        </BFormGroup>
+        <fieldset :disabled="lockedEditShow">
+          <BFormGroup label="Name" label-for="name-input" label-cols="4">
+            <BFormInput id="name-input" v-model="editFormState.name" :state="fieldState('name')" />
+            <BFormInvalidFeedback>
+              This is a required field and must be less than 100 characters.
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Start Date" label-for="start-input" label-cols="4">
+            <BFormInput
+              id="start-input"
+              v-model="editFormState.start_date"
+              type="date"
+              :state="fieldState('start_date')"
+            />
+            <BFormInvalidFeedback>
+              This is a required field and must be before or the same as the end date.
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="End Date" label-for="end-input" label-cols="4">
+            <BFormInput
+              id="end-input"
+              v-model="editFormState.end_date"
+              type="date"
+              :state="fieldState('end_date')"
+            />
+            <BFormInvalidFeedback>
+              This is a required field and must be after or the same as the start date.
+            </BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Act" label-for="act-input" label-cols="4">
+            <BFormSelect
+              id="act-input"
+              v-model="editFormState.first_act_id"
+              :options="actOptions"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </BContainer>
@@ -74,8 +79,8 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, maxLength, helpers } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
-import log from 'loglevel';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { titleCase } from '@/js/utils';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
@@ -83,7 +88,12 @@ import { useShowStore } from '@/stores/show';
 const systemStore = useSystemStore();
 const showStore = useShowStore();
 
-const submittingEditShow = ref(false);
+const {
+  saving: submittingEditShow,
+  locked: lockedEditShow,
+  save: saveEditShow,
+  dismiss: dismissEditShow,
+} = useModalSave('show changes');
 const editShowModal = ref<InstanceType<typeof BModal>>();
 
 interface EditShowForm {
@@ -150,9 +160,10 @@ function fieldState(key: keyof EditShowForm): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function resetEditForm(): void {
+function resetEditForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = { name: null, start_date: null, end_date: null, first_act_id: null };
-  submittingEditShow.value = false;
+  dismissEditShow();
   v$.value.$reset();
 }
 
@@ -167,23 +178,16 @@ function openEditForm(): void {
   editShowModal.value?.show();
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(): Promise<void> {
   v$.value.editFormState.$touch();
-  if (v$.value.editFormState.$invalid || submittingEditShow.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingEditShow.value = true;
-  try {
-    await systemStore.updateShow(editFormState.value);
-    editShowModal.value?.hide();
-    resetEditForm();
-  } catch (error) {
-    log.error('Error submitting edit show:', error);
-    event.preventDefault();
-  } finally {
-    submittingEditShow.value = false;
-  }
+  if (v$.value.editFormState.$invalid) return;
+  await saveEditShow(
+    () => systemStore.updateShow(editFormState.value),
+    () => {
+      editShowModal.value?.hide();
+      resetEditForm();
+    }
+  );
 }
 
 onMounted(async () => {

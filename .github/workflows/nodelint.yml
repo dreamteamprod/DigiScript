@@ -41,4 +41,7 @@ jobs:
           cache: 'pnpm'
           cache-dependency-path: 'client/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
+      # The build generates components.d.ts (gitignored). Without it vue-tsc cannot see the
+      # project's own auto-imported components and icons, so it cannot check them.
+      - run: pnpm run build
       - run: pnpm run typecheck

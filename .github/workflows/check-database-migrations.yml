@@ -1,6 +1,9 @@
 name: Database Migration Check
 on: [pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   check-migrations:
     runs-on: ubuntu-latest

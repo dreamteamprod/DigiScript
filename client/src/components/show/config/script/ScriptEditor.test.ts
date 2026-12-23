@@ -9,17 +9,20 @@ import { mockCommonScriptStores } from './scriptEditorTestMocks';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import { useScriptStore } from '@/stores/script';
 import { useSystemStore } from '@/stores/system';
+import { useUserStore } from '@/stores/user';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
 vi.mock('@/composables/useWebSocket', () => ({
-  useWebSocket: () => ({ sendObj: vi.fn(), connect: vi.fn() }),
+  useWebSocket: () => ({ sendObj, connect: vi.fn() }),
 }));
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
+const sendObj = vi.hoisted(() => vi.fn((_data: object) => true));
+const confirmMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock('@/composables/useConfirm', () => ({
-  useConfirm: () => ({ confirm: vi.fn().mockResolvedValue(true) }),
+  useConfirm: () => ({ confirm: confirmMock }),
 }));
 
 import { toast } from '@/js/toast';
@@ -32,6 +35,7 @@ const ViewerStub = defineComponent({
     line: { type: Object, required: true },
     lineIndex: { type: Number, default: 0 },
     selected: { type: Boolean, default: false },
+    canEdit: { type: Boolean, default: false },
     previewed: { type: Boolean, default: false },
   },
   emits: ['edit-line', 'toggle-select', 'hover-checkbox', 'unhover-checkbox', 'cut-line-part'],
@@ -136,8 +140,10 @@ describe('ScriptEditor', () => {
       onLineChange: (index: number, line: ScriptLine) => void;
       autosave: () => Promise<void>;
       firstInvalidLine: { page: string; error: string } | null;
-      saveScript: () => Promise<void>;
+      saveScript: () => Promise<boolean>;
       linePartCuts: number[];
+      cutLinePart: (linePartId: number) => void;
+      scriptChanges: boolean;
       savingInProgress: boolean;
       loadBoundaryLines: () => Promise<void>;
       previousLineOfStart: ScriptLine | null;
@@ -348,6 +354,111 @@ describe('ScriptEditor', () => {
     });
   });
 
+  describe('cut lock', () => {
+    const cutLines = (w: VueWrapper) => w.findComponent(ViewerStub).props('canEdit');
+    const STOP = { OP: 'STOP_SCRIPT_EDIT', DATA: {} };
+
+    beforeEach(() => sendObj.mockClear());
+
+    async function mountInCutMode(currentEditor: string | null, statusLoads = true) {
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor };
+      useScriptConfigStore().setCutMode(true);
+      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      return mountEditor();
+    }
+
+    it('leaves a cut mode whose lock was lost while the editor was closed', async () => {
+      await mountInCutMode(null);
+
+      expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it.each([
+      ['the lock is still held', 'me', true],
+      ['the status cannot be loaded', null, false],
+    ])('stays in cut mode on mount when %s', async (_, editor, statusLoads) => {
+      await mountInCutMode(editor, statusLoads);
+
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(sendObj).not.toHaveBeenCalledWith(STOP);
+    });
+
+    it('does not open cut mode from Edit after a failed status load', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const w = await mountInCutMode(null, false);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Edit')!
+        .trigger('click');
+
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it('stays in cut mode, keeping the toggles, when the stop cannot be sent', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      await flushPromises();
+      sendObj.mockReturnValueOnce(false);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Stop Editing')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(toast.error).toHaveBeenCalledWith('Cannot stop cutting: not connected to the server');
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(useScriptConfigStore().editStatus.currentEditor).toBe('me');
+      expect(vm(w).linePartCuts).toEqual([42]);
+    });
+
+    it('does not load or allow cutting until the lock is granted', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      vi.mocked(useScriptStore().getCuts).mockClear();
+
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+      expect(cutLines(w)).toBe(false);
+
+      useScriptConfigStore().editStatus = { canRequestEdit: false, currentEditor: 'me' };
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).toHaveBeenCalledTimes(1);
+      expect(cutLines(w)).toBe(true);
+    });
+
+    it('leaves cut mode, saying the cuts were discarded, when the lock is lost', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      confirmMock.mockClear();
+
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      await flushPromises();
+
+      expect(toast.error).toHaveBeenCalledWith(
+        'Cutting was interrupted and your unsaved cuts were discarded.'
+      );
+      expect(useScriptConfigStore().cutMode).toBe(false);
+      expect(confirmMock).not.toHaveBeenCalled();
+      expect(vm(w).linePartCuts).toEqual([]);
+    });
+  });
+
   describe('saving cuts (cut mode)', () => {
     it('keeps the pending cuts and clears the in-progress flag when the save fails', async () => {
       const scriptStore = useScriptStore();
@@ -356,6 +467,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
       vm(w).linePartCuts.push(42);
 
       await vm(w).saveScript();
@@ -374,15 +486,261 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
 
       await vm(w).saveScript();
 
       expect(vm(w).linePartCuts).toEqual([42]);
       expect(vm(w).savingInProgress).toBe(false);
     });
+
+    /** Starts a save of [42] which stays in flight until the returned `finish` is called. */
+    async function startSlowCutSave(save: 'saveScript' | 'autosave' = 'saveScript') {
+      const scriptStore = useScriptStore();
+      scriptStore.cuts = [];
+      let finishSave: () => void = () => {};
+      const saveCuts = vi.spyOn(scriptStore, 'saveCuts').mockImplementation((cuts) => {
+        const sent = [...cuts];
+        return new Promise<boolean>((resolve) => {
+          finishSave = () => {
+            scriptStore.cuts = sent;
+            resolve(true);
+          };
+        });
+      });
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      const saving = vm(w)[save]();
+      return {
+        w,
+        saveCuts,
+        finish: async () => {
+          finishSave();
+          await saving;
+        },
+      };
+    }
+
+    it('keeps a cut added while the save is in flight as an unsaved change', async () => {
+      const { w, saveCuts, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(43);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42, 43]);
+      expect(vm(w).scriptChanges).toBe(true);
+      void vm(w).saveScript();
+      expect(saveCuts).toHaveBeenLastCalledWith([42, 43]);
+    });
+
+    it('keeps a cut removed while the save is in flight as an unsaved change', async () => {
+      const { w, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(42);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([]);
+      expect(vm(w).scriptChanges).toBe(true);
+    });
+
+    it('keeps a cut added while an autosave is in flight', async () => {
+      const { w, finish } = await startSlowCutSave('autosave');
+      vm(w).cutLinePart(43);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42, 43]);
+    });
+
+    it.each(['saveScript', 'autosave'] as const)(
+      'does not allow cuts to be re-entered while %s is in flight',
+      async (save) => {
+        vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+        const { w, finish } = await startSlowCutSave(save);
+        // The state stopEditing() leaves behind
+        useScriptConfigStore().setCutMode(false);
+        useScriptConfigStore().setEditStatus({ canRequestEdit: true, currentEditor: null });
+        await flushPromises();
+        const cutsButton = () => w.findAll('button').find((b) => b.text() === 'Cuts');
+
+        expect(cutsButton()?.attributes('disabled')).toBeDefined();
+
+        await finish();
+        expect(cutsButton()?.attributes('disabled')).toBeUndefined();
+      }
+    );
+
+    const findButton = (w: VueWrapper, text: string) =>
+      w.findAll('button').find((b) => b.text() === text);
+
+    it('does not start a second save while one is in flight', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const { w, saveCuts, finish } = await startSlowCutSave();
+      vm(w).cutLinePart(43);
+      await flushPromises();
+
+      expect(findButton(w, 'Save')?.attributes('disabled')).toBeDefined();
+      await vm(w).autosave();
+      expect(saveCuts).toHaveBeenCalledTimes(1);
+
+      await finish();
+      expect(findButton(w, 'Save')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('keeps Cuts disabled while an autosave is finishing after the page save', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const scriptStore = useScriptStore();
+      let release: () => void = () => {};
+      vi.spyOn(scriptStore, 'getMaxPage')
+        .mockResolvedValueOnce(true)
+        .mockImplementationOnce(
+          () => new Promise<boolean>((resolve) => (release = () => resolve(true)))
+        );
+      vi.spyOn(scriptStore, 'saveChangedPage').mockResolvedValue(true);
+      seedSavedPage(1, [makeLine(1), makeLine(2)]);
+      const w = await mountEditor();
+      vm(w).deleteLine(1, 0);
+      const saving = vm(w).autosave();
+      await flushPromises();
+      useScriptConfigStore().setEditStatus({ canRequestEdit: true, currentEditor: null });
+      await flushPromises();
+
+      expect(findButton(w, 'Cuts')?.attributes('disabled')).toBeDefined();
+
+      release();
+      await saving;
+      await flushPromises();
+      expect(findButton(w, 'Cuts')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('does not autosave again once closed during a save', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        useUserStore().userSettings = {
+          enable_script_auto_save: true,
+          script_auto_save_interval: 1,
+        };
+        const { w, saveCuts, finish } = await startSlowCutSave();
+        w.unmount();
+        wrapper = null;
+        await finish();
+        // The closed editor cannot save cuts either way, so look for the timer itself
+        expect(vi.getTimerCount()).toBe(0);
+        vi.advanceTimersByTime(5 * 60_000);
+
+        expect(saveCuts).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows the saved cuts if cut mode ends while the save is in flight', async () => {
+      const { w, finish } = await startSlowCutSave();
+      // What stopEditing() does, from a confirm opened before an autosave started
+      vm(w).linePartCuts = [];
+      useScriptConfigStore().setCutMode(false);
+      await finish();
+
+      expect(vm(w).linePartCuts).toEqual([42]);
+    });
+
+    it('does not treat the same cuts in another order as a change', async () => {
+      useScriptStore().cuts = [1, 2];
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+
+      vm(w).cutLinePart(1);
+      vm(w).cutLinePart(1);
+
+      expect(vm(w).scriptChanges).toBe(false);
+    });
   });
 
   describe('autosave does not misreport success when it cannot actually save', () => {
+    async function mountWithAChange(): Promise<VueWrapper> {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      vm(w).insertLineAt(1, 0, LINE_TYPES.SPACING);
+      vm(w).doneEditingLine(1, 1);
+      await flushPromises();
+      return w;
+    }
+
+    it('does not report success when the server cannot be reached', async () => {
+      const w = await mountWithAChange();
+      vi.spyOn(useScriptStore(), 'getMaxPage').mockRejectedValue(new TypeError('offline'));
+
+      await vm(w).autosave();
+
+      expect(toast.info).toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith('Unable to save script. Please try again.');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(vm(w).savingInProgress).toBe(false);
+    });
+
+    it('does not report success when a page is rejected', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      const save = vi.spyOn(store, 'saveChangedPage').mockResolvedValue(false);
+
+      await vm(w).autosave();
+
+      expect(save).toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+
+    it('reports success for a good save', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      vi.spyOn(store, 'saveChangedPage').mockResolvedValue(true);
+
+      await vm(w).autosave();
+
+      expect(toast.success).toHaveBeenCalledWith('Autosave successful');
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+
+    it('warns, and still counts the save, when a saved page cannot be reloaded', async () => {
+      const w = await mountWithAChange();
+      const store = useScriptStore();
+      vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+      vi.spyOn(store, 'saveChangedPage').mockResolvedValue(true);
+      vi.mocked(store.loadScriptPage).mockResolvedValue(false);
+      const reset = vi.spyOn(useScriptConfigStore(), 'resetTracking');
+
+      expect(await vm(w).saveScript()).toBe(true);
+
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Page 1 was saved, but could not be reloaded. Reload the page before editing further.'
+      );
+      expect(reset).toHaveBeenCalledWith(1);
+    });
+
+    it.each([
+      ['rejected', false, 0],
+      ['accepted', true, 1],
+    ])('reports a cut mode autosave correctly when %s', async (_, saved, successes) => {
+      const scriptStore = useScriptStore();
+      scriptStore.cuts = [7];
+      const save = vi.spyOn(scriptStore, 'saveCuts').mockResolvedValue(saved);
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).linePartCuts.push(42);
+      await flushPromises();
+      vi.mocked(toast.success).mockClear();
+
+      await vm(w).autosave();
+
+      expect(save).toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledTimes(successes);
+    });
+
     it('stays silent while a line is open for editing', async () => {
       // Regression: autosave always showed "Performing autosave..." then
       // "Autosave successful" around saveScript(), even once saveScript()

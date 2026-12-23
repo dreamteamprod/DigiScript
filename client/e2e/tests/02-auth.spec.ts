@@ -34,26 +34,26 @@ test('login page renders correctly', async () => {
   await page.goto(`${UI_BASE}/login`);
   await waitForAppReady(page);
   await expect(page.locator('h3')).toHaveText('Login to DigiScript');
-  await expect(page.locator('#username-input')).toBeVisible();
-  await expect(page.locator('#password-input')).toBeVisible();
+  await expect(page.locator('#login-username-input')).toBeVisible();
+  await expect(page.locator('#login-password-input')).toBeVisible();
   await expect(page.locator('button:has-text("Login")')).toBeDisabled();
 });
 
 test('Login button is enabled once both fields are filled', async () => {
-  await page.fill('#username-input', ADMIN_USERNAME);
-  await page.fill('#password-input', ADMIN_PASSWORD);
+  await page.fill('#login-username-input', ADMIN_USERNAME);
+  await page.fill('#login-password-input', ADMIN_PASSWORD);
   await expect(page.locator('button:has-text("Login")')).toBeEnabled();
   await docShot(page, 'getting_started/user_login');
 });
 
 test('shows error message on wrong credentials', async () => {
-  await page.fill('#password-input', 'wrongpassword');
+  await page.fill('#login-password-input', 'wrongpassword');
   await page.click('button:has-text("Login")');
   await expect(page.locator('b:has-text("Login unsuccessful.")')).toBeVisible();
 });
 
 test('successful login redirects to home page', async () => {
-  await page.fill('#password-input', ADMIN_PASSWORD);
+  await page.fill('#login-password-input', ADMIN_PASSWORD);
   await page.click('button:has-text("Login")');
   await page.waitForURL(`${UI_BASE}/`);
   await waitForAppReady(page);
@@ -85,6 +85,20 @@ test('can log back in after logout', async () => {
   await loginAsAdmin(page);
   // Allow extra time for user data to populate the nav after WS reconnect
   await expect(page.locator('nav').getByText(ADMIN_USERNAME)).toBeVisible({ timeout: 15_000 });
+});
+
+test('a server error during startup offers a retry', async () => {
+  const roles = '**/api/v1/rbac/roles';
+  await page.route(roles, (route) => route.fulfill({ status: 502 }));
+  try {
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible({ timeout: 15_000 });
+  } finally {
+    await page.unroute(roles);
+  }
+  await page.getByRole('button', { name: 'Retry' }).click();
+  // Only rendered once loaded; the button goes as soon as it is clicked
+  await expect(page.locator('.home')).toBeVisible({ timeout: 15_000 });
 });
 
 test('the retired Vue 2 UI has no switch link and its URLs redirect here', async () => {

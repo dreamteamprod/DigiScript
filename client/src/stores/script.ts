@@ -2,10 +2,12 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { sendWrite } from '@/js/sendWrite';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import type {
   ScriptLine,
   StageDirectionStyle,
+  StageDirectionStylePayload,
   CompiledScript,
   ScriptCut,
 } from '@/types/api/script';
@@ -64,6 +66,13 @@ let cueSubscription: { owner: unknown; off: () => void } | null = null;
 /** Order in which `loadCues` requests were issued, and that of the snapshot shown. */
 let cueLoadsIssued = 0;
 let cueLoadApplied = 0;
+
+// Outlives the editor which started the save. Not state: nothing renders from it.
+let pendingCutSave: { promise: Promise<unknown> } | null = null;
+
+// Numbers the cuts requests, so that a slow one cannot overwrite the result of a later one
+let cutsRequest = 0;
+let appliedCutsRequest = 0;
 
 export const useScriptStore = defineStore('script', {
   state: () => ({
@@ -275,56 +284,59 @@ export const useScriptStore = defineStore('script', {
       return false;
     },
 
-    async getStageDirectionStyles(): Promise<void> {
+    async getStageDirectionStyles(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'));
       if (response.ok) {
         const data = await response.json();
         this.stageDirectionStyles = data.styles;
-      } else {
-        log.error('Unable to load stage direction styles');
+        return true;
       }
+      log.error('Unable to load stage direction styles');
+      return false;
     },
 
-    async addStageDirectionStyle(style: Partial<StageDirectionStyle>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(style),
-      });
-      if (response.ok) {
-        await this.getStageDirectionStyles();
-        toast.success('Added new stage direction style!');
-      } else {
-        toast.error('Unable to add new stage direction style');
-      }
-    },
-
-    async updateStageDirectionStyle(style: Partial<StageDirectionStyle>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(style),
-      });
-      if (response.ok) {
-        await this.getStageDirectionStyles();
-        toast.success('Updated stage direction style!');
-      } else {
-        toast.error('Unable to edit stage direction style');
-      }
-    },
-
-    async deleteStageDirectionStyle(id: number): Promise<void> {
-      const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(
-        `${makeURL('/api/v1/show/script/stage_direction_styles')}?${params}`,
-        { method: 'DELETE' }
+    async addStageDirectionStyle(
+      style: StageDirectionStylePayload,
+      success = 'Added new stage direction style!'
+    ): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/stage_direction_styles'),
+          method: 'POST',
+          body: style,
+          success,
+          failure: 'Unable to add new stage direction style',
+        },
+        () => this.getStageDirectionStyles()
       );
-      if (response.ok) {
-        await this.getStageDirectionStyles();
-        toast.success('Deleted stage direction style!');
-      } else {
-        toast.error('Unable to delete stage direction style');
-      }
+    },
+
+    async updateStageDirectionStyle(
+      style: StageDirectionStylePayload & { id: number }
+    ): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/stage_direction_styles'),
+          method: 'PATCH',
+          body: style,
+          success: 'Updated stage direction style!',
+          failure: 'Unable to edit stage direction style',
+        },
+        () => this.getStageDirectionStyles()
+      );
+    },
+
+    async deleteStageDirectionStyle(id: number): Promise<boolean> {
+      const params = new URLSearchParams({ id: String(id) });
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/script/stage_direction_styles')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted stage direction style!',
+          failure: 'Unable to delete stage direction style',
+        },
+        () => this.getStageDirectionStyles()
+      );
     },
 
     async getImportableStyles(): Promise<unknown> {
@@ -333,50 +345,57 @@ export const useScriptStore = defineStore('script', {
       return response.json();
     },
 
-    async getCompiledScripts(): Promise<void> {
+    async getCompiledScripts(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/compiled_scripts'));
       if (response.ok) {
         const data = await response.json();
         this.compiledScripts = data.scripts;
-      } else {
-        log.error('Unable to load compiled scripts');
+        return true;
       }
+      log.error('Unable to load compiled scripts');
+      return false;
     },
 
-    async generateCompiledScript(revisionId: number): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/compiled_scripts'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision_id: revisionId }),
-      });
-      if (response.ok) {
-        await this.getCompiledScripts();
-        toast.success('Generated compiled script!');
-      } else {
-        toast.error('Unable to generate compiled script');
-      }
+    async generateCompiledScript(revisionId: number): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/compiled_scripts'),
+          method: 'POST',
+          body: { revision_id: revisionId },
+          success: 'Generated compiled script!',
+          failure: 'Unable to generate compiled script',
+        },
+        () => this.getCompiledScripts()
+      );
     },
 
-    async deleteCompiledScript(revisionId: number): Promise<void> {
+    async deleteCompiledScript(revisionId: number): Promise<boolean> {
       const params = new URLSearchParams({ revision_id: String(revisionId) });
-      const response = await fetch(`${makeURL('/api/v1/show/script/compiled_scripts')}?${params}`, {
-        method: 'DELETE',
-      });
-      if (response.ok) {
-        await this.getCompiledScripts();
-        toast.success('Deleted compiled script!');
-      } else {
-        toast.error('Unable to delete compiled script');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/script/compiled_scripts')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted compiled script!',
+          failure: 'Unable to delete compiled script',
+        },
+        () => this.getCompiledScripts()
+      );
     },
 
-    async getCuts(): Promise<void> {
+    async getCuts(): Promise<boolean> {
+      cutsRequest += 1;
+      const request = cutsRequest;
       const response = await fetch(makeURL('/api/v1/show/script/cuts'));
       if (response.ok) {
         const data = await response.json();
-        this.cuts = data.cuts;
+        if (request > appliedCutsRequest) {
+          appliedCutsRequest = request;
+          this.cuts = data.cuts;
+        }
+        return true;
       } else {
         log.error('Unable to load script cuts');
+        return false;
       }
     },
 
@@ -387,11 +406,33 @@ export const useScriptStore = defineStore('script', {
      * @returns true if the cuts were saved, false if the save failed.
      */
     async saveCuts(cuts: ScriptCut[]): Promise<boolean> {
+      const save = { promise: this.sendCuts(cuts) };
+      pendingCutSave = save;
+      try {
+        return await save.promise;
+      } finally {
+        if (pendingCutSave === save) pendingCutSave = null;
+      }
+    },
+
+    // An action, as a getter would cache a value read from outside the state
+    isCutSavePending(): boolean {
+      return pendingCutSave !== null;
+    },
+
+    /** Resolves once any cut save in flight has finished, whether or not it succeeded. */
+    async waitForCutSave(): Promise<void> {
+      await pendingCutSave?.promise;
+    },
+
+    async sendCuts(cuts: ScriptCut[]): Promise<boolean> {
+      // The caller's array can change while the save is in flight
+      const sent = [...cuts];
       try {
         const response = await fetch(makeURL('/api/v1/show/script/cuts'), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cuts }),
+          body: JSON.stringify({ cuts: sent }),
         });
         if (!response.ok) {
           toast.error('Unable to save script cuts');
@@ -404,10 +445,16 @@ export const useScriptStore = defineStore('script', {
       }
       // The PUT alone decides success: a failed refresh below must not report a
       // saved save as failed, which would leave callers holding stale pending cuts.
-      try {
-        await this.getCuts();
-      } catch (error) {
-        log.error('Script cuts saved, but could not be refreshed', error);
+      const refreshed = await this.getCuts().catch((error) => {
+        log.error('Unable to load script cuts', error);
+        return false;
+      });
+      if (!refreshed) {
+        // The PUT replaces the whole list, so what was sent is what the server now has. Keeping
+        // the old list would let the next save remove these cuts again.
+        cutsRequest += 1;
+        appliedCutsRequest = cutsRequest;
+        this.cuts = sent;
         toast.warning('Script cuts saved, but could not be refreshed');
         return true;
       }

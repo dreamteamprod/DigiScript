@@ -28,7 +28,9 @@
               </BButton>
               <BButton
                 variant="warning"
-                :disabled="!scriptConfigStore.editStatus.canRequestEdit"
+                :disabled="
+                  !scriptConfigStore.editStatus.canRequestEdit || savingInProgress || isAutoSaving
+                "
                 @click="requestCutEdit"
               >
                 Cuts
@@ -44,7 +46,7 @@
               </BButton>
               <BButton
                 variant="success"
-                :disabled="!canSave && !isAutoSaving"
+                :disabled="savingInProgress || (!canSave && !isAutoSaving)"
                 :title="saveDisabledReason ?? undefined"
                 @click="saveScript"
               >
@@ -118,7 +120,7 @@
               :characters="showStore.characterList"
               :character-groups="showStore.characterGroupList"
               :previous-line="currentPageLines[index - 1] ?? null"
-              :can-edit="canEdit"
+              :can-edit="scriptConfigStore.cutMode ? cutsReady : canEdit"
               :line-part-cuts="linePartCuts"
               :stage-direction-styles="scriptStore.stageDirectionStyles"
               :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
@@ -228,6 +230,7 @@ import { useWebSocket } from '@/composables/useWebSocket';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useConfirm } from '@/composables/useConfirm';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
+import { useCutEditing } from '@/composables/useCutEditing';
 import { toast } from '@/js/toast';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
@@ -258,7 +261,6 @@ const loaded = ref(false);
 const currentPage = ref(1);
 const navbarHeight = ref(56);
 const editingLines = ref(new Set<string>());
-const linePartCuts = ref<number[]>([]);
 const savingInProgress = ref(false);
 const saveError = ref(false);
 const curSavePage = ref(0);
@@ -288,6 +290,16 @@ const isEditor = computed(
     wsStore.internalUUID !== null &&
     wsStore.internalUUID === scriptConfigStore.editStatus.currentEditor
 );
+const {
+  linePartCuts,
+  cutsReady,
+  cutsChanged,
+  cutLinePart,
+  resetCuts,
+  saveCuts,
+  loadForDisplay,
+  checkLockOnMount,
+} = useCutEditing(() => scriptConfigStore.cutMode && isEditor.value, stopEditing);
 const canEdit = computed(() => isEditor.value);
 
 const pagesWithOpenEdits = computed(() =>
@@ -296,7 +308,7 @@ const pagesWithOpenEdits = computed(() =>
 
 const scriptChanges = computed<boolean>(() => {
   if (scriptConfigStore.cutMode) {
-    return JSON.stringify(linePartCuts.value) !== JSON.stringify(scriptStore.cuts);
+    return cutsChanged.value;
   }
   return Object.keys(scriptConfigStore.tmpScript).some((pageStr) => {
     const actual = scriptStore.getScriptPage(pageStr);
@@ -396,6 +408,7 @@ function getNextLine(lineIndex: number): ScriptLine | null {
 }
 
 function requestEdit(): void {
+  scriptConfigStore.setCutMode(false);
   sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} });
 }
 
@@ -404,27 +417,34 @@ function requestCutEdit(): void {
   sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} });
 }
 
-async function stopEditing(): Promise<void> {
+/** :returns: false if editing was not stopped. */
+async function stopEditing(): Promise<boolean> {
   if (scriptChanges.value) {
     const ok = await confirm(
       'Are you sure you want to stop editing the script? This will cause all unsaved changes to be lost.'
     );
-    if (!ok) return;
+    if (!ok) return false;
   }
   const wasCutMode = scriptConfigStore.cutMode;
+  // Stay in cut mode if the server cannot be told, as it still holds the lock
+  if (wasCutMode && !sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
+    toast.error('Cannot stop cutting: not connected to the server');
+    return false;
+  }
   editingLines.value.clear();
   clearSelection();
-  linePartCuts.value = [...scriptStore.cuts];
+  resetCuts();
   scriptConfigStore.setCutMode(false);
   scriptConfigStore.setEditStatus({
     canRequestEdit: scriptConfigStore.editStatus.canRequestEdit,
     currentEditor: null,
   });
-  sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
   if (!wasCutMode) {
+    sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
     scriptConfigStore.emptyScript();
     await loadPage(currentPage.value);
   }
+  return true;
 }
 
 async function loadPage(page: number): Promise<void> {
@@ -639,20 +659,11 @@ function deleteLine(pageIndex: number, lineIndex: number): void {
   }
 }
 
-function cutLinePart(linePartId: number): void {
-  const idx = linePartCuts.value.indexOf(linePartId);
-  if (idx === -1) linePartCuts.value.push(linePartId);
-  else linePartCuts.value.splice(idx, 1);
-}
-
-/** The cut-mode half of `saveScript`: persists the cut line parts. The store toasts its
- * own failures, so on failure the user's pending cuts are simply kept. */
-async function saveCutsOnly(): Promise<void> {
+/** The cut-mode half of `saveScript`: persists the cut line parts. */
+async function saveCutsOnly(): Promise<boolean> {
   savingInProgress.value = true;
   try {
-    if (await scriptStore.saveCuts(linePartCuts.value)) {
-      linePartCuts.value = [...scriptStore.cuts];
-    }
+    return await saveCuts();
   } finally {
     setupAutoSave();
     savingInProgress.value = false;
@@ -692,54 +703,68 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | 'failed'> {
   }
 
   if (!ok) return 'failed';
-  await scriptStore.loadScriptPage(pageNo);
+  // Tracking is reset even if this fails: keeping it would add the new lines again next save
+  if (!(await scriptStore.loadScriptPage(pageNo))) {
+    toast.warning(
+      `Page ${pageNo} was saved, but could not be reloaded. Reload the page before editing further.`
+    );
+  }
   scriptConfigStore.addPage(pageNo, scriptStore.getScriptPage(pageNo));
   scriptConfigStore.resetTracking(pageNo);
   return 'ok';
 }
 
-async function saveScript(): Promise<void> {
+async function saveScript(): Promise<boolean> {
   if (scriptConfigStore.cutMode) {
-    await saveCutsOnly();
-    return;
+    return saveCutsOnly();
   }
 
   if (!scriptChanges.value) {
     toast.warning('No changes to save!');
-    return;
+    return false;
   }
   // The Save button is disabled whenever !canSave, but autosave calls this
   // function directly on a timer regardless — without this, it could persist a
   // half-typed open line, or one firstInvalidLine would otherwise catch, that
   // the button itself would never have let through.
-  if (editingLines.value.size > 0 || firstInvalidLine.value !== null) return;
+  if (editingLines.value.size > 0 || firstInvalidLine.value !== null) return false;
 
   savingInProgress.value = true;
   saveError.value = false;
-  const maxPageOk = await scriptStore.getMaxPage();
-  if (!maxPageOk) {
-    toast.error('Unable to save script — could not determine page count. Please try again.');
-    savingInProgress.value = false;
-    return;
-  }
-  const tmpPageKeys = Object.keys(scriptConfigStore.tmpScript).map((x) => Number.parseInt(x, 10));
-  const maxPage = Math.max(scriptStore.maxPage, ...tmpPageKeys, 0);
-  totalSavePages.value = maxPage;
-  curSavePage.value = 0;
-  saveModal.value?.show();
-
-  for (let pageNo = 1; pageNo <= maxPage; pageNo++) {
-    curSavePage.value = pageNo;
-    if ((await savePage(pageNo)) === 'failed') {
-      toast.error('Unable to save script. Please try again.');
-      saveError.value = true;
-      break;
+  let saved = true;
+  try {
+    const maxPageOk = await scriptStore.getMaxPage();
+    if (!maxPageOk) {
+      toast.error('Unable to save script — could not determine page count. Please try again.');
+      return false;
     }
-  }
+    const tmpPageKeys = Object.keys(scriptConfigStore.tmpScript).map((x) => Number.parseInt(x, 10));
+    const maxPage = Math.max(scriptStore.maxPage, ...tmpPageKeys, 0);
+    totalSavePages.value = maxPage;
+    curSavePage.value = 0;
+    saveModal.value?.show();
 
-  savingInProgress.value = false;
+    for (let pageNo = 1; pageNo <= maxPage; pageNo++) {
+      curSavePage.value = pageNo;
+      if ((await savePage(pageNo)) === 'failed') {
+        toast.error('Unable to save script. Please try again.');
+        saveError.value = true;
+        saved = false;
+        break;
+      }
+    }
+  } catch (error) {
+    log.error('Error saving the script:', error);
+    toast.error('Unable to save script. Please try again.');
+    saveError.value = true;
+    return false;
+  } finally {
+    savingInProgress.value = false;
+  }
   setupAutoSave();
-  await scriptStore.getMaxPage();
+  // Only refreshes the page count, so a failure here doesn't change whether the save worked
+  await scriptStore.getMaxPage().catch((error) => log.error('Unable to fetch max page:', error));
+  return saved;
 }
 
 const autoSave = useAutoSave(autosave);
@@ -754,12 +779,12 @@ async function autosave(): Promise<void> {
   // before either toast, so a tick that can't actually save anything (an open
   // editor, an invalid line) stays silent instead of claiming success for
   // nothing. saveScript()'s own copy of this guard stays as a backstop.
-  if (isAutoSaving.value || !canSave.value) return;
+  if (isAutoSaving.value || savingInProgress.value || !canSave.value) return;
   isAutoSaving.value = true;
   toast.info('Performing autosave...');
   try {
-    await saveScript();
-    toast.success('Autosave successful');
+    // A save which failed has already said why
+    if (await saveScript()) toast.success('Autosave successful');
   } catch {
     toast.error('Autosave failed');
   } finally {
@@ -977,11 +1002,11 @@ onMounted(async () => {
     showStore.getCharacterList(),
     showStore.getCharacterGroupList(),
     scriptStore.getStageDirectionStyles(),
-    scriptConfigStore.getScriptConfigStatus(),
-    scriptStore.getCuts(),
+    scriptConfigStore.getScriptConfigStatus().then((loadedStatus) => {
+      if (loadedStatus) checkLockOnMount();
+    }),
+    loadForDisplay(),
   ]);
-
-  linePartCuts.value = [...scriptStore.cuts];
 
   const storedPage = localStorage.getItem('scriptEditPage');
   const startPage = storedPage == null ? 1 : Number.parseInt(storedPage, 10);

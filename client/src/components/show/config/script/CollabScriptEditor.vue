@@ -112,11 +112,14 @@
         <BCol cols="2">
           <BButtonGroup v-if="systemStore.isScriptEditor">
             <template v-if="scriptConfigStore.cutMode">
-              <BButton variant="warning" @click="stopCutting">Stop Cutting</BButton>
+              <!-- Disabled mid-save: the cuts still read as unsaved until it returns. -->
+              <BButton variant="warning" :disabled="cuttingSaveInProgress" @click="stopCutting">
+                Stop Cutting
+              </BButton>
               <BButton
                 variant="success"
                 :disabled="!cutsChanged || cuttingSaveInProgress"
-                @click="saveCuts"
+                @click="saveCutsOnly"
               >
                 Save Cuts
               </BButton>
@@ -268,7 +271,7 @@
             :characters="showStore.characterList"
             :character-groups="showStore.characterGroupList"
             :previous-line="viewerPreviousLine(index)"
-            :can-edit="scriptConfigStore.cutMode"
+            :can-edit="cutsReady"
             :line-part-cuts="linePartCuts"
             :stage-direction-styles="scriptStore.stageDirectionStyles"
             :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
@@ -355,6 +358,7 @@
 </template>
 
 <script setup lang="ts">
+import type { LineType } from '@/constants/lineTypes';
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import type { BModal } from 'bootstrap-vue-next';
 import { LINE_TYPES } from '@/constants/lineTypes';
@@ -369,6 +373,7 @@ import { useWebSocket } from '@/composables/useWebSocket';
 import { useDraftPages } from '@/composables/useDraftPages';
 import { useDraftWriter } from '@/composables/useDraftWriter';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
+import { useCutEditing } from '@/composables/useCutEditing';
 import { useConfirm } from '@/composables/useConfirm';
 import log from 'loglevel';
 import { toast } from '@/js/toast';
@@ -441,8 +446,24 @@ let jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 // shared with the classic editor and ScriptLineViewer (which reads it directly to
 // decide whether to render its cut-clickable UI) — not derived from the server's
 // `cutters` list, matching the classic editor's own optimistic set-then-roll-back
-// pattern (requestEditFailure already resets it to false on a rejected request).
-const linePartCuts = ref<number[]>([]);
+// pattern (requestEditFailure already resets it to false on a rejected request). Though
+// cutMode is set optimistically, lines are only clickable once `cutters` lists this
+// client and the cuts have loaded (see useCutEditing).
+const {
+  linePartCuts,
+  cutsReady,
+  cutsChanged,
+  cutLinePart,
+  resetCuts,
+  saveCuts,
+  loadForDisplay,
+  checkLockOnMount,
+} = useCutEditing(
+  () =>
+    scriptConfigStore.cutMode &&
+    scriptConfigStore.cutters.some((c) => c.internal_id === wsStore.internalUUID),
+  stopCutting
+);
 const cuttingSaveInProgress = ref(false);
 // D6: a stable key, not an index — an insert/delete elsewhere in the draft (ours or
 // another editor's) must not silently shift which lines a bulk edit lands on. Resolved
@@ -622,15 +643,6 @@ const remoteEditorsByLineUid = computed<Record<string, string[]>>(() => {
     }
   }
   return result;
-});
-// A set comparison, not an ordered one: cutLinePart() splice-then-pushes, so toggling
-// an already-saved cut off and back on (without saving in between) reorders the same
-// *set* of ids — an ordered JSON.stringify compare would see that as a change and
-// spuriously enable Save Cuts for a no-op save.
-const cutsChanged = computed(() => {
-  if (linePartCuts.value.length !== scriptStore.cuts.length) return true;
-  const saved = new Set(scriptStore.cuts);
-  return linePartCuts.value.some((id) => !saved.has(id));
 });
 // Proactive client-side disable, mirroring _op_request_script_cuts's own rejection
 // order — the server enforces every one of these regardless, this just avoids a
@@ -866,7 +878,7 @@ function broadcastOpenLines(): void {
   draftStore.sendOpenLines(Array.from(editingLines.value), currentPage.value);
 }
 
-function beginEditingLine(lineUid: string): void {
+function beginEditingLine(lineUid: LineUid): void {
   editingLines.value.add(lineUid);
   broadcastOpenLines();
   // See ScriptEditor.vue's own beginEditingLine: the hovered checkbox is
@@ -875,7 +887,7 @@ function beginEditingLine(lineUid: string): void {
   hoveredIndex.value = null;
 }
 
-function doneEditingLine(lineUid: string): void {
+function doneEditingLine(lineUid: LineUid): void {
   editingLines.value.delete(lineUid);
   broadcastOpenLines();
 }
@@ -918,7 +930,7 @@ function navigateDown(index: number): void {
  * position, carrying the open-editor bookkeeping across to the new uid. Only ever
  * invoked for an unsaved line — CollabScriptLineEditor.vue disables the control
  * otherwise. */
-function retypeLine(oldUid: string, index: number, newType: number): void {
+function retypeLine(oldUid: LineUid, index: number, newType: LineType): void {
   // Resolved before the delete below, same as addNewLine/insertLineAt — at index 0
   // of page 2+, draftLines.value[index - 1] would be undefined (it only sees the
   // current page), but draftPages.previousLineOf looks back across pages.
@@ -936,7 +948,7 @@ function retypeLine(oldUid: string, index: number, newType: number): void {
   broadcastOpenLines();
 }
 
-function deleteLine(lineUid: string): void {
+function deleteLine(lineUid: LineUid): void {
   writer.deleteLine(currentPage.value, lineUid);
   editingLines.value.delete(lineUid);
   broadcastOpenLines();
@@ -948,7 +960,7 @@ function deleteLine(lineUid: string): void {
 // onMounted seeding (guarded on `line_parts.length === 0`) never runs for it. Seed the
 // character here instead, the same lookup addLinePart() does for a part added later.
 function seedFirstPart(
-  lineType: number,
+  lineType: LineType,
   anchor: DraftScriptLine | null | undefined
 ): { characterId?: number | null; characterGroupId?: number | null } | undefined {
   if (lineType !== LINE_TYPES.DIALOGUE || !anchor) return undefined;
@@ -959,7 +971,7 @@ function seedFirstPart(
   return undefined;
 }
 
-function addNewLine(lineType: number): void {
+function addNewLine(lineType: LineType): void {
   const insertIndex = draftLines.value.length;
   const prev = draftPages.previousLineOf(currentPage.value, insertIndex);
   const { lineUid } = writer.addLine(currentPage.value, {
@@ -972,7 +984,7 @@ function addNewLine(lineType: number): void {
   broadcastOpenLines();
 }
 
-function insertLineAt(index: number, lineType: number): void {
+function insertLineAt(index: number, lineType: LineType): void {
   const anchor: DraftScriptLine | undefined = draftLines.value[index];
   const { lineUid } = writer.addLine(currentPage.value, {
     lineType,
@@ -1012,7 +1024,7 @@ function findMemberLineOnCurrentPage(clientId: string | null): string | null {
   if (!clientId) return null;
   const uids = draftStore.remoteAwareness[clientId]?.openLineUids ?? [];
   if (uids.length === 0) return null;
-  const pageLineUids = new Set(draftLines.value.map((l) => l._uid));
+  const pageLineUids = new Set<string>(draftLines.value.map((l) => l._uid));
   return uids.find((uid) => pageLineUids.has(uid)) ?? null;
 }
 
@@ -1103,38 +1115,30 @@ function requestCuts(): void {
 // Confirms first when there are unsaved cuts, matching the classic editor's
 // stopEditing() (ScriptEditor.vue) for the equivalent case — stopping without saving
 // would otherwise silently discard them.
-async function stopCutting(): Promise<void> {
+async function stopCutting(): Promise<boolean> {
   if (cutsChanged.value) {
     const ok = await confirm(
       'Are you sure you want to stop cutting? This will discard your unsaved cuts.'
     );
-    if (!ok) return;
+    if (!ok) return false;
   }
   // Only leave cut mode once the server has been told: if the send fails the server
   // still holds the cut slot, so flipping the UI first would strand us out of sync.
   if (!sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
     toast.error('Cannot stop cutting: not connected to the server');
-    return;
+    return false;
   }
   scriptConfigStore.setCutMode(false);
+  return true;
 }
 
-async function saveCuts(): Promise<void> {
+async function saveCutsOnly(): Promise<void> {
   cuttingSaveInProgress.value = true;
   try {
-    // saveCuts() toasts its own failures; on failure keep the user's pending cuts.
-    if (await scriptStore.saveCuts(linePartCuts.value)) {
-      linePartCuts.value = [...scriptStore.cuts];
-    }
+    await saveCuts();
   } finally {
     cuttingSaveInProgress.value = false;
   }
-}
-
-function cutLinePart(linePartId: number): void {
-  const idx = linePartCuts.value.indexOf(linePartId);
-  if (idx === -1) linePartCuts.value.push(linePartId);
-  else linePartCuts.value.splice(idx, 1);
 }
 
 // STOP only: the server demotes, and checkpoints if now dirty with no editors left
@@ -1322,15 +1326,13 @@ function onDeleteSelection(): void {
   clearSelection();
 }
 
-// Covers every way cutMode can go true -> false, not just our own stopCutting()/
-// saveCuts(): a server-side rejection of REQUEST_SCRIPT_CUTS (requestEditFailure()
-// in scriptConfig.ts) also resets cutMode, and any line part clicked during the
-// brief optimistic window before that rejection arrives must not leak into the
-// next cut session.
+// Covers every way cutMode can go true -> false, not just our own stopCutting(): a
+// server-side rejection of REQUEST_SCRIPT_CUTS (requestEditFailure() in
+// scriptConfig.ts) also resets cutMode. Unsaved toggles must not stay on screen.
 watch(
   () => scriptConfigStore.cutMode,
   (now, was) => {
-    if (!now && was) linePartCuts.value = [...scriptStore.cuts];
+    if (!now && was) resetCuts();
   }
 );
 
@@ -1474,10 +1476,17 @@ onMounted(async () => {
     ['characters', showStore.getCharacterList()],
     ['character groups', showStore.getCharacterGroupList()],
     ['stage direction styles', scriptStore.getStageDirectionStyles()],
-    ['editor status', scriptConfigStore.getScriptConfigStatus()],
-    ['cuts', scriptStore.getCuts()],
+    [
+      'editor status',
+      scriptConfigStore.getScriptConfigStatus().then((loadedStatus) => {
+        if (loadedStatus) checkLockOnMount();
+      }),
+    ],
   ];
-  const results = await Promise.allSettled(referenceLoads.map(([, load]) => load));
+  const [results] = await Promise.all([
+    Promise.allSettled(referenceLoads.map(([, load]) => load)),
+    loadForDisplay(),
+  ]);
   const failedLoads: string[] = [];
   results.forEach((result, i) => {
     if (result.status !== 'rejected') return;
@@ -1488,7 +1497,6 @@ onMounted(async () => {
   if (failedLoads.length > 0) {
     toast.error(`Could not load ${failedLoads.join(', ')} — try refreshing the page`);
   }
-  linePartCuts.value = [...scriptStore.cuts];
 
   const storedPage = Number.parseInt(localStorage.getItem('scriptEditPage') ?? '1', 10);
   currentPage.value = Number.isInteger(storedPage) && storedPage > 0 ? storedPage : 1;

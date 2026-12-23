@@ -3,11 +3,12 @@ import { createPinia, setActivePinia } from 'pinia';
 import { useDraftPages } from './useDraftPages';
 import { useScriptDraftStore } from '@/stores/scriptDraft';
 import type { SnapshotLine } from '@/js/yjs/yjsSnapshot';
+import { asLineUid, asPartUid } from '@/js/yjs/testUids';
 
 function line(uid: string, id: number | null = null, text = uid): SnapshotLine {
   return {
     _id: id === null ? uid : String(id),
-    _uid: uid,
+    _uid: asLineUid(uid),
     id,
     act_id: 1,
     scene_id: 1,
@@ -16,7 +17,7 @@ function line(uid: string, id: number | null = null, text = uid): SnapshotLine {
     parts: [
       {
         _id: `${uid}-p`,
-        _uid: `${uid}-p`,
+        _uid: asPartUid(`${uid}-p`),
         id: null,
         part_index: 0,
         character_id: 1,

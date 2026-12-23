@@ -310,13 +310,18 @@ import type { BModal } from 'bootstrap-vue-next';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { makeURL } from '@/js/utils';
 import { useUserStore } from '@/stores/user';
 import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { usePagination } from '@/composables/usePagination';
 import type { StageDirectionStyle } from '@/types/api/script';
-import type { UserSettings } from '@/types/api/user';
+import type {
+  StageDirectionStyleOverride,
+  StageDirectionOverrideSettings,
+  UserSettings,
+} from '@/types/api/user';
 
 interface StyleOption {
   caption: string;
@@ -416,28 +421,26 @@ const vEdit$ = useVuelidate(vEditRules, editStyleFormState);
 
 const tableData = computed(() =>
   userStore.stageDirectionStyleOverrides.filter((item) =>
-    stageDirectionStyles.value.map((s) => s.id).includes(item.settings?.id ?? -1)
+    stageDirectionStyles.value.map((s) => s.id).includes(item.settings.id)
   )
 );
 
 const overrideChoices = computed(() => [
   { value: null, text: 'Please select an option', disabled: true },
   ...stageDirectionStyles.value
-    .filter(
-      (s) => !userStore.stageDirectionStyleOverrides.map((o) => o.settings?.id).includes(s.id)
-    )
+    .filter((s) => !userStore.stageDirectionStyleOverrides.map((o) => o.settings.id).includes(s.id))
     .map((s) => ({ value: s.id, text: s.description })),
 ]);
 
-function exampleCss(settings: Record<string, unknown>): Record<string, string> {
+function exampleCss(settings: StageDirectionOverrideSettings): Record<string, string> {
   const style: Record<string, string> = {
     'font-weight': settings.bold ? 'bold' : 'normal',
     'font-style': settings.italic ? 'italic' : 'normal',
     'text-decoration-line': settings.underline ? 'underline' : 'none',
-    color: settings.text_colour as string,
+    color: settings.text_colour,
   };
   if (settings.enable_background_colour) {
-    style['background-color'] = settings.background_colour as string;
+    style['background-color'] = settings.background_colour;
   }
   return style;
 }
@@ -481,13 +484,14 @@ async function onSubmitDefaultStyle(): Promise<void> {
   if (isSubmittingDefault.value) return;
   isSubmittingDefault.value = true;
   try {
-    await userStore.updateDefaultStageDirectionStyle(
+    const saved = await userStore.updateDefaultStageDirectionStyle(
       defaultFormState.value.backgroundColour,
       defaultFormState.value.enableTextColour ? defaultFormState.value.textColour : null
     );
-    defaultModal.value?.hide();
+    if (saved) defaultModal.value?.hide();
   } catch (e) {
     log.error('Error updating default stage direction style:', e);
+    toast.error('Unable to update default stage direction style');
   } finally {
     isSubmittingDefault.value = false;
   }
@@ -500,6 +504,7 @@ async function resetDefaultStyle(): Promise<void> {
     await userStore.updateDefaultStageDirectionStyle(null, null);
   } catch (e) {
     log.error('Error resetting default stage direction style:', e);
+    toast.error('Unable to reset default stage direction style');
   } finally {
     isSubmittingDefault.value = false;
   }
@@ -526,17 +531,16 @@ function openNewOverrideModal(): void {
     log.error('Could not find style to override!');
     return;
   }
+  // Most style columns are nullable, but the override endpoint requires a value for each
   newStyleFormState.value.styleOptions = [
-    { caption: 'Bold', state: (style as Record<string, unknown>).bold as boolean },
-    { caption: 'Italic', state: (style as Record<string, unknown>).italic as boolean },
-    { caption: 'Underline', state: (style as Record<string, unknown>).underline as boolean },
+    { caption: 'Bold', state: style.bold ?? false },
+    { caption: 'Italic', state: style.italic ?? false },
+    { caption: 'Underline', state: style.underline ?? false },
   ];
-  newStyleFormState.value.textFormat = (style as Record<string, unknown>).text_format as string;
-  newStyleFormState.value.textColour = (style as Record<string, unknown>).text_colour as string;
-  newStyleFormState.value.enableBackgroundColour = (style as Record<string, unknown>)
-    .enable_background_colour as boolean;
-  newStyleFormState.value.backgroundColour = (style as Record<string, unknown>)
-    .background_colour as string;
+  newStyleFormState.value.textFormat = style.text_format ?? 'default';
+  newStyleFormState.value.textColour = style.text_colour ?? '#FFFFFF';
+  newStyleFormState.value.enableBackgroundColour = style.enable_background_colour ?? false;
+  newStyleFormState.value.backgroundColour = style.background_colour || '#000000';
   selectModal.value?.hide();
   newModal.value?.show();
 }
@@ -570,12 +574,17 @@ function resetEditFormState(): void {
 
 async function onSubmitNewOverride(): Promise<void> {
   const valid = await vNew$.value.$validate();
+  const { styleId } = newStyleFormState.value;
   if (!valid || isSubmittingNew.value) return;
+  if (styleId === null) {
+    log.error('Unable to add an override with no style selected');
+    return;
+  }
 
   isSubmittingNew.value = true;
   try {
-    await userStore.addStageDirectionStyleOverride({
-      styleId: newStyleFormState.value.styleId,
+    const saved = await userStore.addStageDirectionStyleOverride({
+      styleId,
       bold: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Bold')!.state,
       italic: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Italic')!.state,
       underline: newStyleFormState.value.styleOptions.find((o) => o.caption === 'Underline')!.state,
@@ -584,10 +593,13 @@ async function onSubmitNewOverride(): Promise<void> {
       enableBackgroundColour: newStyleFormState.value.enableBackgroundColour,
       backgroundColour: newStyleFormState.value.backgroundColour,
     });
-    newModal.value?.hide();
-    resetNewFormState();
+    if (saved) {
+      newModal.value?.hide();
+      resetNewFormState();
+    }
   } catch (e) {
     log.error('Error adding stage direction style override:', e);
+    toast.error('Unable to add new stage direction style override');
   } finally {
     isSubmittingNew.value = false;
   }
@@ -595,12 +607,17 @@ async function onSubmitNewOverride(): Promise<void> {
 
 async function onSubmitEditOverride(): Promise<void> {
   const valid = await vEdit$.value.$validate();
+  const { id } = editStyleFormState.value;
   if (!valid || isSubmittingEdit.value) return;
+  if (id === null) {
+    log.error('Unable to edit an override with no id');
+    return;
+  }
 
   isSubmittingEdit.value = true;
   try {
-    await userStore.updateStageDirectionStyleOverride({
-      id: editStyleFormState.value.id,
+    const saved = await userStore.updateStageDirectionStyleOverride({
+      id,
       bold: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Bold')!.state,
       italic: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Italic')!.state,
       underline: editStyleFormState.value.styleOptions.find((o) => o.caption === 'Underline')!
@@ -610,31 +627,32 @@ async function onSubmitEditOverride(): Promise<void> {
       enable_background_colour: editStyleFormState.value.enableBackgroundColour,
       background_colour: editStyleFormState.value.backgroundColour,
     });
-    editModal.value?.hide();
-    resetEditFormState();
+    if (saved) {
+      editModal.value?.hide();
+      resetEditFormState();
+    }
   } catch (e) {
     log.error('Error updating stage direction style override:', e);
+    toast.error('Unable to edit stage direction style override');
   } finally {
     isSubmittingEdit.value = false;
   }
 }
 
-function openEditStyleForm(data: {
-  item: { id: number; settings: Record<string, unknown> };
-}): void {
+function openEditStyleForm(data: { item: StageDirectionStyleOverride }): void {
   const { settings, id } = data.item;
   editStyleFormState.value = {
     id,
-    styleId: settings.id as number,
+    styleId: settings.id,
     styleOptions: [
-      { caption: 'Bold', state: settings.bold as boolean },
-      { caption: 'Italic', state: settings.italic as boolean },
-      { caption: 'Underline', state: settings.underline as boolean },
+      { caption: 'Bold', state: settings.bold },
+      { caption: 'Italic', state: settings.italic },
+      { caption: 'Underline', state: settings.underline },
     ],
-    textFormat: settings.text_format as string,
-    textColour: settings.text_colour as string,
-    enableBackgroundColour: settings.enable_background_colour as boolean,
-    backgroundColour: settings.background_colour as string,
+    textFormat: settings.text_format,
+    textColour: settings.text_colour,
+    enableBackgroundColour: settings.enable_background_colour,
+    backgroundColour: settings.background_colour,
   };
   editModal.value?.show();
 }
@@ -651,6 +669,7 @@ async function confirmDelete(): Promise<void> {
     await userStore.deleteStageDirectionStyleOverride(pendingDeleteId.value);
   } catch (e) {
     log.error('Error deleting stage direction style override:', e);
+    toast.error('Unable to delete stage direction style override');
   } finally {
     isDeleting.value = false;
     pendingDeleteId.value = null;

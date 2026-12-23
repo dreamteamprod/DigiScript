@@ -1,4 +1,11 @@
-import { errors, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import {
+  errors,
+  expect,
+  type APIRequestContext,
+  type Locator,
+  type Page,
+  type Route,
+} from '@playwright/test';
 
 import { BASE_URL } from './env.js';
 
@@ -23,8 +30,8 @@ export async function waitForToastsToClear(page: Page): Promise<void> {
 export async function loginAs(page: Page, username: string, password: string): Promise<void> {
   await page.goto(`${UI_BASE}/login`);
   await waitForAppReady(page);
-  await page.fill('#username-input', username);
-  await page.fill('#password-input', password);
+  await page.fill('#login-username-input', username);
+  await page.fill('#login-password-input', password);
   await page.click('button:has-text("Login")');
   await page.waitForURL(`${UI_BASE}/`);
   await waitForAppReady(page);
@@ -109,6 +116,17 @@ export async function waitForModal(page: Page, title: string | RegExp): Promise<
     .waitFor({ timeout: 5_000 });
 }
 
+/**
+ * Wait until a modal has taken focus, which BootstrapVueNext does once its open transition ends.
+ * Use before filling a field that is then captured with `docShot()`: filling earlier lets the
+ * modal take focus back, so the field's focus ring is in the screenshot on some runs only.
+ */
+export async function waitForModalFocus(page: Page, title: string | RegExp): Promise<void> {
+  await expect(
+    page.locator('.modal.show', { has: page.locator('.modal-title', { hasText: title }) })
+  ).toBeFocused();
+}
+
 /** Click the OK/confirm button in the currently open Bootstrap modal. */
 export async function confirmModal(page: Page): Promise<void> {
   await page.click('.modal.show .modal-footer button.btn-primary');
@@ -119,8 +137,11 @@ export async function cancelModal(page: Page): Promise<void> {
   await page.click('.modal.show .modal-footer button:has-text("Cancel")');
 }
 
-/** Wait for the currently-open Bootstrap modal to fully close. */
-export async function waitForModalClosed(page: Page, timeout = 5_000): Promise<void> {
+/**
+ * Wait for the currently-open Bootstrap modal to fully close. Modals that save on OK stay open
+ * until the server replies, so this allows for a slow save.
+ */
+export async function waitForModalClosed(page: Page, timeout = 10_000): Promise<void> {
   await page.waitForSelector('.modal.show', { state: 'detached', timeout });
 }
 
@@ -294,6 +315,12 @@ export async function expectCardLineKeyboardNavigation(
     await expect(textInput).toBeFocused({ timeout: 5_000 });
     await expect(card.locator('.keyboard-hint')).toBeVisible();
     await expect(card.locator('.keyboard-hint-row')).toBeHidden();
+    // Losing focus hides the hint without resizing the card, so buttons stay put.
+    const focusedHeight = (await card.boundingBox())!.height;
+    await textInput.blur();
+    await expect(card.locator('.keyboard-hint')).toBeHidden();
+    expect((await card.boundingBox())!.height).toBe(focusedHeight);
+    await textInput.focus();
     // ...and Down comes back to the cue/gap line, focusing its card again.
     await page.keyboard.press('ArrowDown');
     await expect(textInput).toHaveCount(0, { timeout: 5_000 });
@@ -311,4 +338,59 @@ export async function expectCardLineKeyboardNavigation(
       if (!failed) throw cleanupError;
     });
   }
+}
+
+/** Run `submit` while requests with this method to `url` are failed, and check the user is told. */
+async function expectFailureToast(
+  page: Page,
+  url: string,
+  method: string,
+  message: string,
+  submit: () => Promise<void>,
+  fail: (route: Route) => Promise<void>
+): Promise<void> {
+  const pattern = `**${url}`;
+  await waitForToastsToClear(page);
+  await page.route(pattern, (route) =>
+    route.request().method() === method ? fail(route) : route.continue()
+  );
+  try {
+    await submit();
+    await expect(page.locator('.v-toast__item', { hasText: message })).toBeVisible();
+  } finally {
+    await page.unroute(pattern);
+  }
+  await waitForToastsToClear(page);
+}
+
+/**
+ * Run `submit` while requests with this method to `url` fail as if the server could not be
+ * reached, check that the user is told, and wait for that toast to clear.
+ */
+export async function expectUnreachableToast(
+  page: Page,
+  url: string,
+  method: string,
+  message: string,
+  submit: () => Promise<void>
+): Promise<void> {
+  await expectFailureToast(page, url, method, message, submit, (route) => route.abort());
+}
+
+/**
+ * Run `submit` while the server rejects requests with this method to `url`, check that its
+ * reason is shown, and wait for that toast to clear.
+ */
+export async function expectRejectedToast(
+  page: Page,
+  url: string,
+  method: string,
+  submit: () => Promise<void>,
+  /** What the app shows, if not the server's reason. */
+  shown?: string
+): Promise<void> {
+  const message = 'Rejected by the E2E test';
+  await expectFailureToast(page, url, method, shown ?? message, submit, (route) =>
+    route.fulfill({ status: 400, json: { message } })
+  );
 }

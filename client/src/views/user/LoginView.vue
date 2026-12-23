@@ -8,30 +8,38 @@
     <BRow style="margin-top: 1rem">
       <BCol cols="4" offset="4">
         <BForm @submit.prevent="doLogin">
-          <BFormGroup id="username-input-group" label="Username" label-for="username-input">
+          <BFormGroup
+            id="login-username-input-group"
+            label="Username"
+            label-for="login-username-input"
+          >
             <BFormInput
-              id="username-input"
+              id="login-username-input"
               v-model="v$.username.$model"
-              name="username-input"
+              name="login-username-input"
               :state="validationState(v$.username)"
-              aria-describedby="username-feedback"
+              aria-describedby="login-username-feedback"
               @keydown.enter="doLogin"
             />
-            <BFormInvalidFeedback id="username-feedback">
+            <BFormInvalidFeedback id="login-username-feedback">
               This is a required field.
             </BFormInvalidFeedback>
           </BFormGroup>
-          <BFormGroup id="password-input-group" label="Password" label-for="password-input">
+          <BFormGroup
+            id="login-password-input-group"
+            label="Password"
+            label-for="login-password-input"
+          >
             <BFormInput
-              id="password-input"
+              id="login-password-input"
               v-model="v$.password.$model"
-              name="password-input"
+              name="login-password-input"
               :state="validationState(v$.password)"
-              aria-describedby="password-feedback"
+              aria-describedby="login-password-feedback"
               type="password"
               @keydown.enter="doLogin"
             />
-            <BFormInvalidFeedback id="password-feedback">
+            <BFormInvalidFeedback id="login-password-feedback">
               This is a required field.
             </BFormInvalidFeedback>
           </BFormGroup>

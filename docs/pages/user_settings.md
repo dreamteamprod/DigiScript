@@ -2,6 +2,8 @@
 
 DigiScript provides personal settings that each user can configure for their own account. These settings are accessed by clicking on your username in the top-right navigation bar and are organized into six tabs: About, Settings, Stage Direction Styles, Cue Colour Preferences, Change Password, and API Tokens.
 
+DigiScript also remembers the number of **Rows per page** you choose for each paginated table. If the choice cannot be saved, the table still changes, and a warning tells you that it was not remembered.
+
 ### About
 
 The About tab displays information about your user account, including your username and assigned roles.
@@ -79,6 +81,8 @@ This feature is particularly useful for:
 4. Preview how the cue button will look with your selected colour
 5. Click **OK** to save the override
 
+Each cue type can have one override. To change its colour, edit the existing override.
+
 The preview shows the cue button with automatic text colour adjustment to ensure readability - the text colour is automatically calculated to provide optimal contrast against your chosen background colour.
 
 #### Managing Your Overrides
@@ -112,6 +116,8 @@ API tokens allow external applications to authenticate with DigiScript and perfo
 
 - **Regenerate**: Creates a new token, invalidating the previous one
 - **Revoke**: Permanently removes the token and prevents it from being used
+
+If DigiScript cannot tell whether you have a token, for example because the server cannot be reached, it shows a **Retry** button instead of offering to generate one.
 
 Tokens are sent unchanged in the `X-API-Key` header. DigiScript stores only a one-way hash of the token. Tokens created by earlier versions of DigiScript keep working and are upgraded to the new storage format automatically the first time they are used.
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { ScriptLine } from '@/types/api/script';
 import { computePageStatus, useScriptConfigStore } from './scriptConfig';
@@ -163,6 +163,25 @@ describe('insertBlankLine after deleteLine shifts later indices', () => {
   });
 });
 
+describe('getScriptConfigStatus', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [200, true],
+    [500, false],
+  ])('reports whether the status was loaded from a %i response', async (status, loaded) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status })));
+
+    expect(await useScriptConfigStore().getScriptConfigStatus()).toBe(loaded);
+  });
+});
+
 describe('requestEditFailure', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -170,7 +189,7 @@ describe('requestEditFailure', () => {
 
   it('shows the server reason when there is one', async () => {
     const store = useScriptConfigStore();
-    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue(true);
 
     await store.requestEditFailure({ reason: 'Collaborative editing is enabled' });
 
@@ -181,7 +200,7 @@ describe('requestEditFailure', () => {
 
   it('falls back to a generic message with no reason', async () => {
     const store = useScriptConfigStore();
-    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue(true);
 
     await store.requestEditFailure();
 
