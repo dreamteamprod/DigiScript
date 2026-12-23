@@ -110,7 +110,7 @@ describe('ScriptRevisions', () => {
     ws.internalUUID = 'me';
     useSystemStore().rbacRoles = [];
     vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
-    vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue(true);
   });
 
   afterEach(() => {
@@ -381,7 +381,7 @@ describe('ScriptRevisions loading from the detail modal', () => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
     confirmMock.mockReset().mockResolvedValue(true);
-    vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue(true);
     useSystemStore().rbacRoles = [];
   });
 

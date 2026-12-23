@@ -532,6 +532,92 @@ test('cut styling persists after re-entering cut mode', async () => {
   });
 });
 
+test('entering cut mode loads cuts saved since the page was opened', async () => {
+  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
+  await expect(cutLine).toHaveCount(0);
+
+  // Another client cuts the line, which this page is not told about
+  await page.evaluate(async () => {
+    const script = await (await fetch('/api/v1/show/script?page=1')).json();
+    const part = script.lines
+      .flatMap(
+        (line: { line_parts: { id: number; line_text: string | null }[] }) => line.line_parts
+      )
+      .find((p: { line_text: string | null }) => p.line_text?.includes('To be or not to be'));
+    // A relative URL skips the app's fetch interceptor, so the token is added here
+    const response = await fetch('/api/v1/show/script/cuts', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${localStorage.getItem('digiscript_auth_token')}`,
+      },
+      body: JSON.stringify({ cuts: [part.id] }),
+    });
+    if (!response.ok) throw new Error(`Could not save cuts: ${response.status}`);
+  });
+
+  await page.click('button:has-text("Cuts")');
+  await expect(cutLine).toBeVisible({ timeout: 10_000 });
+});
+
+test('blocks cut editing while an earlier save is still running', async () => {
+  const line = page.locator('a.viewable-line-cut').filter({ hasText: 'To be or not to be' });
+  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await waitForToastsToClear(page);
+
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/v1/show/script/cuts', async (route) => {
+    if (route.request().method() === 'PUT') await held;
+    await route.continue();
+  });
+
+  await line.click();
+  await expect(cutLine).toHaveCount(0);
+  const request = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/cuts'));
+  await save.click();
+  await request;
+
+  // Leave and return within the app, so the save stays in flight
+  await page.locator('.sticky-nav').getByText('Acts & Scenes').click();
+  await expect(save).toHaveCount(0);
+  await page.locator('.sticky-nav').getByText('Script', { exact: true }).click();
+  await expect(page).toHaveURL(/show-config\/script$/);
+  // The script is shown with the old cuts, but cannot be cut until the save finishes
+  await expect(
+    page.locator('.viewable-line').filter({ hasText: 'To be or not to be' })
+  ).toBeVisible({ timeout: 10_000 });
+  await expect(line).toHaveCount(0);
+  release();
+
+  await expect(line).toBeVisible({ timeout: 10_000 });
+  await expect(cutLine).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await page.unroute('**/api/v1/show/script/cuts');
+
+  await page.click('button:has-text("Stop Editing")');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+});
+
+test('leaves cut mode if the cuts cannot be loaded', async () => {
+  await waitForToastsToClear(page);
+  await page.route('**/api/v1/show/script/cuts', (route) => route.fulfill({ status: 500 }));
+
+  await page.click('button:has-text("Cuts")');
+
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: 'cutting has been stopped' })
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  await expect(page.locator('a.viewable-line-cut')).toHaveCount(0);
+  await page.unroute('**/api/v1/show/script/cuts');
+});
+
 // ── Stage Direction Styles ────────────────────────────────────────────────
 
 test('switches to Stage Direction Styles sub-tab', async () => {
