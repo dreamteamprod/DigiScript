@@ -71,8 +71,10 @@ class UserSettingsController(BaseAPIController):
             # Merged rather than replaced, so a client only needs to know about the
             # tables it is changing. A new dict, as in-place changes are not tracked.
             if page_sizes:
+                stored = user_settings.table_page_sizes
                 user_settings.table_page_sizes = {
-                    **(user_settings.table_page_sizes or {}),
+                    # An older server stored whatever it was sent
+                    **(stored if isinstance(stored, dict) else {}),
                     **page_sizes,
                 }
 

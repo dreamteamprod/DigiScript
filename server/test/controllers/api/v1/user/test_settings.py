@@ -90,6 +90,22 @@ class TestUserSettingsController(DigiScriptTestCase):
 
         self.assertEqual(200, response.code)
         self.assertEqual({"config_cast": 50}, self._stored_page_sizes(token))
+        with self._app.get_db().sessionmaker() as session:
+            admin = session.scalars(select(User).where(User.username == "admin")).one()
+            self.assertTrue(session.get(UserSettings, admin.id).cue_position_right)
+
+    def test_patch_replaces_a_stored_non_object(self):
+        token = self._create_and_login_admin()
+        self._patch({"table_page_sizes": {"config_cast": 50}}, token)
+        with self._app.get_db().sessionmaker() as session:
+            admin = session.scalars(select(User).where(User.username == "admin")).one()
+            session.get(UserSettings, admin.id).table_page_sizes = [1]
+            session.commit()
+
+        response = self._patch({"table_page_sizes": {"config_acts": 25}}, token)
+
+        self.assertEqual(200, response.code)
+        self.assertEqual({"config_acts": 25}, self._stored_page_sizes(token))
 
     def test_patch_non_object_table_page_sizes_saves_nothing(self):
         token = self._create_and_login_admin()

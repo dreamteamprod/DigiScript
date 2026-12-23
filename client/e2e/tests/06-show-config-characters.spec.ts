@@ -1,7 +1,7 @@
 /**
  * Show Config — Characters tab: character CRUD, character groups, cast CRUD.
  */
-import { test, expect, type BrowserContext, type Page, type Response } from '@playwright/test';
+import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import {
   UI_BASE,
   loginAsAdmin,
@@ -202,15 +202,29 @@ test('a page size change keeps sizes this tab has not fetched yet', async ({ req
     );
   const token = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
 
+  const saveElsewhere = async (size: number) => {
+    const response = await request.patch(`${UI_BASE}/api/v1/user/settings`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { table_page_sizes: { config_cast: size } },
+    });
+    expect(response.ok()).toBe(true);
+  };
+
+  // Give this tab an older size for the other table, which it must not send back
+  const loaded = page.waitForResponse(
+    async (res) =>
+      res.request().method() === 'GET' &&
+      res.url().endsWith('/api/v1/user/settings') &&
+      (await res.json()).table_page_sizes?.config_cast === 10
+  );
+  await saveElsewhere(10);
+  await loaded;
+
   // Hold back the refetch, so that this tab's copy of the settings stays out of date
   await page.route(url, (route) =>
     route.request().method() === 'GET' ? route.abort() : route.fallback()
   );
-  const elsewhere = await request.patch(`${UI_BASE}/api/v1/user/settings`, {
-    headers: { Authorization: `Bearer ${token}` },
-    data: { table_page_sizes: { config_cast: 50 } },
-  });
-  expect(elsewhere.ok()).toBe(true);
+  await saveElsewhere(50);
   await Promise.all([savedSize(25), select.selectOption('25')]);
   await page.unroute(url);
 
@@ -223,10 +237,7 @@ test('a page size change keeps sizes this tab has not fetched yet', async ({ req
   });
 
   // Put both tables back to the default for the tests which follow
-  await request.patch(`${UI_BASE}/api/v1/user/settings`, {
-    headers: { Authorization: `Bearer ${token}` },
-    data: { table_page_sizes: { config_cast: 15 } },
-  });
+  await saveElsewhere(15);
   await Promise.all([savedSize(15), select.selectOption('15')]);
 });
 
