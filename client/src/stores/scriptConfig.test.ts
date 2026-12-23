@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { ScriptLine } from '@/types/api/script';
 import { computePageStatus, useScriptConfigStore } from './scriptConfig';
@@ -160,6 +160,25 @@ describe('insertBlankLine after deleteLine shifts later indices', () => {
     store.deleteLine(1, 0); // removes the unsaved line itself (splice-out)
     expect(store.getInsertedLines(1)).toEqual([]); // the deleted index itself, gone
     expect(store.getDeletedLines(1)).toEqual([3]); // shifted back down with it
+  });
+});
+
+describe('getScriptConfigStatus', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [200, true],
+    [500, false],
+  ])('reports whether the status was loaded from a %i response', async (status, loaded) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status })));
+
+    expect(await useScriptConfigStore().getScriptConfigStatus()).toBe(loaded);
   });
 });
 

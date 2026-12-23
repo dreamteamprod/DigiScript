@@ -247,9 +247,7 @@ describe('useCutEditing', () => {
   });
 
   it('leaves alone a cut mode requested after it mounted', async () => {
-    useScriptConfigStore().setCutMode(false);
     const cuts = setup();
-    useScriptConfigStore().setCutMode(true);
     useScriptConfigStore().setCutMode(false);
     useScriptConfigStore().setCutMode(true);
 
