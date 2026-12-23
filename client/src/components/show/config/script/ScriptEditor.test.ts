@@ -14,13 +14,15 @@ import { LINE_TYPES } from '@/constants/lineTypes';
 import type { ScriptLine } from '@/types/api/script';
 
 vi.mock('@/composables/useWebSocket', () => ({
-  useWebSocket: () => ({ sendObj: vi.fn(), connect: vi.fn() }),
+  useWebSocket: () => ({ sendObj, connect: vi.fn() }),
 }));
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
+const sendObj = vi.hoisted(() => vi.fn((_data: object) => true));
+const confirmMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock('@/composables/useConfirm', () => ({
-  useConfirm: () => ({ confirm: vi.fn().mockResolvedValue(true) }),
+  useConfirm: () => ({ confirm: confirmMock }),
 }));
 
 import { toast } from '@/js/toast';
@@ -33,6 +35,7 @@ const ViewerStub = defineComponent({
     line: { type: Object, required: true },
     lineIndex: { type: Number, default: 0 },
     selected: { type: Boolean, default: false },
+    canEdit: { type: Boolean, default: false },
     previewed: { type: Boolean, default: false },
   },
   emits: ['edit-line', 'toggle-select', 'hover-checkbox', 'unhover-checkbox', 'cut-line-part'],
@@ -351,6 +354,111 @@ describe('ScriptEditor', () => {
     });
   });
 
+  describe('cut lock', () => {
+    const cutLines = (w: VueWrapper) => w.findComponent(ViewerStub).props('canEdit');
+    const STOP = { OP: 'STOP_SCRIPT_EDIT', DATA: {} };
+
+    beforeEach(() => sendObj.mockClear());
+
+    async function mountInCutMode(currentEditor: string | null, statusLoads = true) {
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor };
+      useScriptConfigStore().setCutMode(true);
+      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      return mountEditor();
+    }
+
+    it('leaves a cut mode whose lock was lost while the editor was closed', async () => {
+      await mountInCutMode(null);
+
+      expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it.each([
+      ['the lock is still held', 'me', true],
+      ['the status cannot be loaded', null, false],
+    ])('stays in cut mode on mount when %s', async (_, editor, statusLoads) => {
+      await mountInCutMode(editor, statusLoads);
+
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(sendObj).not.toHaveBeenCalledWith(STOP);
+    });
+
+    it('does not open cut mode from Edit after a failed status load', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const w = await mountInCutMode(null, false);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Edit')!
+        .trigger('click');
+
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it('stays in cut mode, keeping the toggles, when the stop cannot be sent', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      await flushPromises();
+      sendObj.mockReturnValueOnce(false);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Stop Editing')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(toast.error).toHaveBeenCalledWith('Cannot stop cutting: not connected to the server');
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(useScriptConfigStore().editStatus.currentEditor).toBe('me');
+      expect(vm(w).linePartCuts).toEqual([42]);
+    });
+
+    it('does not load or allow cutting until the lock is granted', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      vi.mocked(useScriptStore().getCuts).mockClear();
+
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+      expect(cutLines(w)).toBe(false);
+
+      useScriptConfigStore().editStatus = { canRequestEdit: false, currentEditor: 'me' };
+      await flushPromises();
+
+      expect(useScriptStore().getCuts).toHaveBeenCalledTimes(1);
+      expect(cutLines(w)).toBe(true);
+    });
+
+    it('leaves cut mode, saying the cuts were discarded, when the lock is lost', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      confirmMock.mockClear();
+
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      await flushPromises();
+
+      expect(toast.error).toHaveBeenCalledWith(
+        'Cutting was interrupted and your unsaved cuts were discarded.'
+      );
+      expect(useScriptConfigStore().cutMode).toBe(false);
+      expect(confirmMock).not.toHaveBeenCalled();
+      expect(vm(w).linePartCuts).toEqual([]);
+    });
+  });
+
   describe('saving cuts (cut mode)', () => {
     it('keeps the pending cuts and clears the in-progress flag when the save fails', async () => {
       const scriptStore = useScriptStore();
@@ -359,6 +467,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
       vm(w).linePartCuts.push(42);
 
       await vm(w).saveScript();
@@ -377,6 +486,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
 
       await vm(w).saveScript();
 
@@ -401,6 +511,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
       vm(w).cutLinePart(42);
       const saving = vm(w)[save]();
       return {
@@ -513,10 +624,8 @@ describe('ScriptEditor', () => {
         w.unmount();
         wrapper = null;
         await finish();
-        // Newer cuts saved elsewhere, which the closed editor's own list would overwrite.
-        // Needed: without it a leaked tick has nothing to save, and this passes with the bug
-        useScriptStore().cuts = [42, 43];
-
+        // The closed editor cannot save cuts either way, so look for the timer itself
+        expect(vi.getTimerCount()).toBe(0);
         vi.advanceTimersByTime(5 * 60_000);
 
         expect(saveCuts).toHaveBeenCalledTimes(1);
@@ -540,6 +649,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
 
       vm(w).cutLinePart(1);
       vm(w).cutLinePart(1);
@@ -620,6 +730,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       const w = await mountEditor();
       useScriptConfigStore().setCutMode(true);
+      await flushPromises();
       vm(w).linePartCuts.push(42);
       await flushPromises();
       vi.mocked(toast.success).mockClear();
