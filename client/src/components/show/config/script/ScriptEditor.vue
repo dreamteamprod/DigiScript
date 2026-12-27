@@ -476,10 +476,12 @@ function getNextLine(lineIndex: number): ScriptLine | null {
 }
 
 function requestEdit(): void {
-  // A lock requested again must not be released as one given up earlier
-  scriptConfigStore.releaseUnconfirmed = false;
   scriptConfigStore.setCutMode(false);
-  sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} });
+  // A lock asked for again must not be released as one given up earlier. Cuts use the
+  // same lock, but cut mode itself shows that it is wanted
+  if (sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} })) {
+    scriptConfigStore.releaseUnconfirmed = false;
+  }
 }
 
 function requestCutEdit(): void {

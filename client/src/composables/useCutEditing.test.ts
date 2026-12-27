@@ -166,6 +166,16 @@ describe('useCutEditing', () => {
     expect(cuts.cutsReady.value).toBe(false);
   });
 
+  it('neither loads cuts nor leaves cut mode while the lock is for editing', async () => {
+    useScriptConfigStore().setCutMode(false);
+    setup();
+
+    await grantLock();
+
+    expect(useScriptStore().getCuts).not.toHaveBeenCalled();
+    expect(leaveCutMode).not.toHaveBeenCalled();
+  });
+
   it('reloads when the lock is lost and granted again', async () => {
     const cuts = setup();
     await grantLock();
@@ -439,6 +449,30 @@ describe('useCutEditing', () => {
 
         expect(sendObj).not.toHaveBeenCalled();
         expect(useScriptConfigStore().cutMode).toBe(true);
+      });
+
+      it('releases it after a request for cuts which could not be sent', async () => {
+        await giveUp();
+
+        // What an editor does when the request fails to send
+        useScriptConfigStore().setCutMode(true);
+        useScriptConfigStore().setCutMode(false);
+        await listed(true);
+
+        expect(sendObj).toHaveBeenCalledWith(STOP);
+      });
+
+      it('gives a new request for cuts all its retries', async () => {
+        await giveUp();
+        await statusRefreshed(false);
+        await vi.advanceTimersByTimeAsync(3_000);
+        useScriptConfigStore().setCutMode(true);
+        refresh.mockClear();
+
+        await statusRefreshed(false);
+        await vi.advanceTimersByTimeAsync(7_000);
+
+        expect(refresh).toHaveBeenCalledTimes(3);
       });
 
       it('refreshes on reconnecting, retrying until it gets an answer', async () => {

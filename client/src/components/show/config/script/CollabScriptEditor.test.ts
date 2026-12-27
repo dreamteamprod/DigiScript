@@ -758,17 +758,30 @@ describe('CollabScriptEditor', () => {
     expect(useScriptConfigStore().cutMode).toBe(false);
   });
 
-  it('forgets an unconfirmed release once editing is requested', async () => {
+  it.each([
+    ['nothing is pressed', null],
+    ['Edit could not be sent', 'Edit'],
+    ['Cuts could not be sent', 'Cuts'],
+  ])('releases a cut lock still held after giving up, when %s', async (_, pressed) => {
     vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
     const w = await mountEditor();
     useScriptConfigStore().releaseUnconfirmed = true;
+    if (pressed) {
+      sendObj.mockReturnValueOnce(false);
+      await w
+        .findAll('button')
+        .find((b) => b.text() === pressed)!
+        .trigger('click');
+      await flushPromises();
+    }
+    sendObj.mockClear();
+    sendObj.mockImplementation(() => true);
 
-    await w
-      .findAll('button')
-      .find((b) => b.text() === 'Edit')!
-      .trigger('click');
+    useScriptConfigStore().cutters = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
 
-    expect(useScriptConfigStore().releaseUnconfirmed).toBe(false);
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
   });
 
   it('is chosen by the server setting', () => {

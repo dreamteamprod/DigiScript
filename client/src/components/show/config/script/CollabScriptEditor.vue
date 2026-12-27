@@ -1099,8 +1099,6 @@ async function goToPage(): Promise<void> {
 }
 
 function requestEdit(): void {
-  // A lock requested again must not be released as one given up earlier
-  scriptConfigStore.releaseUnconfirmed = false;
   if (!sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: { collab: true } })) {
     toast.error('Cannot edit script: not connected to the server');
   }

@@ -612,15 +612,17 @@ describe('ScriptEditor', () => {
     });
 
     it.each([
-      ['releases a lock still held after giving up', false, true],
+      ['releases a lock still held after giving up', null, true],
       ['leaves a lock requested again alone', true, false],
-    ])('%s', async (_, requestedAgain, stopSent) => {
+      ['releases it after a request which could not be sent', false, true],
+    ])('%s', async (_, editSent, stopSent) => {
       vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
       seedSavedPage(1, [makeLine(1)]);
       useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
       const w = await mountEditor();
       useScriptConfigStore().releaseUnconfirmed = true;
-      if (requestedAgain) {
+      if (editSent !== null) {
+        sendObj.mockReturnValueOnce(editSent);
         await w
           .findAll('button')
           .find((b) => b.text() === 'Edit')!

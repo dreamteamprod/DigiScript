@@ -223,7 +223,8 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
   /** Release a lock which the server still holds after cut mode was given up. */
   function confirmRelease(): void {
     if (!scriptConfigStore.releaseUnconfirmed) return;
-    if (lockListed()) {
+    // Cut mode on again means the lock is wanted after all
+    if (lockListed() && !scriptConfigStore.cutMode) {
       sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
     } else {
       scriptConfigStore.releaseUnconfirmed = false;
@@ -277,13 +278,9 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
   watch(
     () => scriptConfigStore.cutMode,
     (cutMode) => {
-      if (cutMode) {
-        // A lock requested again must not be released as the one given up
-        scriptConfigStore.releaseUnconfirmed = false;
-        return;
-      }
-      lockUnverified = false;
+      // Either way, what was being retried no longer applies
       stopRetrying();
+      if (!cutMode) lockUnverified = false;
     },
     { flush: 'sync' }
   );
