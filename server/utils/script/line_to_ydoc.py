@@ -318,6 +318,24 @@ class _DraftLines:
         return True
 
 
+def restore_missing_lines(
+    doc: pycrdt.Doc, script_data: list[dict], revision_id: int
+) -> None:
+    """Add back stored lines which a loaded draft neither holds nor deleted.
+
+    A draft built while the script's line order was broken lacks some of its lines,
+    and saving it would cut them out of the script again. Only for drafts being
+    loaded, before any client has joined.
+
+    :param doc: The loaded draft.
+    :param script_data: ``fetch_script_line_data`` for the revision.
+    :param revision_id: The draft's revision.
+    """
+    pages = doc.get("pages", type=pycrdt.Map)
+    deleted = {str(i) for i in doc.get("deleted_line_ids", type=pycrdt.Array)}
+    _restore_stored_lines(_DraftLines(pages), {}, deleted, script_data, revision_id)
+
+
 def _restore_stored_lines(
     draft: _DraftLines,
     stray: dict[str, pycrdt.Map],
@@ -341,8 +359,8 @@ def _restore_stored_lines(
             if line_id in deleted:
                 continue
             get_logger().warning(
-                f"fold_unusable_pages: restoring line {line_id}, which the draft "
-                f"had lost"
+                f"Restoring line {line_id} of revision {revision_id}, which its "
+                f"draft had lost"
             )
             page = entry["line"]["page"]
             page_key = str(page) if is_usable_page(page) else None

@@ -31,6 +31,7 @@ from models.script_draft import ScriptDraft
 from models.session import Session
 from models.user import User
 from utils.database import DigiDBSession
+from utils.script.line_order import check_revision
 from utils.script.line_to_ydoc import (
     backfill_uids,
     build_ydoc,
@@ -38,6 +39,7 @@ from utils.script.line_to_ydoc import (
     fetch_script_line_data,
     fold_unusable_pages,
     numeric_page_keys,
+    restore_missing_lines,
 )
 from utils.script.ydoc_to_lines import _save_script_page, extract_lines_from_ydoc
 from utils.script.yjs_debug import attach_trace_observers
@@ -451,18 +453,31 @@ class ScriptRoom:
                 f"deleted_line_ids={deleted_line_ids}"
             )
 
-            new_line_id_map, new_part_id_map, changed_pages = await self._save_pages(
-                session, revision, show, lines_by_page, deleted_line_ids
-            )
+            # The caller may handle the error and leave its session block normally,
+            # which commits, so whatever was written has to be undone here
+            try:
+                (
+                    new_line_id_map,
+                    new_part_id_map,
+                    changed_pages,
+                ) = await self._save_pages(
+                    session, revision, show, lines_by_page, deleted_line_ids
+                )
+                # Better to refuse the save than to store lines which can't be read back
+                session.flush()
+                check_revision(session, revision.id)
 
-            log.info(
-                f"save_draft: revision={self.revision_id} commit starting. "
-                f"new_line_id_map={new_line_id_map} "
-                f"new_part_ids={list(new_part_id_map.keys())}"
-            )
-            # Sorted before the commit so bookkeeping can never fail after it.
-            saved_pages = sorted(changed_pages)
-            session.commit()
+                log.info(
+                    f"save_draft: revision={self.revision_id} commit starting. "
+                    f"new_line_id_map={new_line_id_map} "
+                    f"new_part_ids={list(new_part_id_map.keys())}"
+                )
+                # Sorted before the commit so bookkeeping can never fail after it.
+                saved_pages = sorted(changed_pages)
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
             log.info(f"save_draft: revision={self.revision_id} commit successful")
             self._record_id_aliases(new_line_id_map)
 
@@ -1105,8 +1120,12 @@ class RoomManager:
 
         :param revision_id: The script revision ID.
         :returns: A pycrdt.Doc instance.
+        :raises BrokenScriptError: If the stored line order is broken. A draft
+            built from it would drop lines, so any stored draft is left alone.
         """
         with self._application.get_db().sessionmaker() as session:
+            check_revision(session, revision_id)
+
             draft: ScriptDraft | None = session.scalar(
                 select(ScriptDraft).where(ScriptDraft.revision_id == revision_id)
             )
@@ -1127,6 +1146,7 @@ class RoomManager:
                     doc.apply_update(data)
                     # Before the trailing page check, as this can fill page 1
                     fold_unusable_pages(doc, stored_lines, revision_id)
+                    restore_missing_lines(doc, stored_lines, revision_id)
                     # A draft checkpointed before the trailing-page rule existed may
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.

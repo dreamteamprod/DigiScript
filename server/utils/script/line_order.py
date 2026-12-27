@@ -21,6 +21,10 @@ class LineOrderError(ValueError):
     """The stored line order is too broken to be read or changed."""
 
 
+class BrokenScriptError(LineOrderError):
+    """A revision's whole line order is broken. The message is shown to the user."""
+
+
 def _association(
     session: Session, revision_id: int, line_id: int | None
 ) -> ScriptLineRevisionAssociation | None:
@@ -184,3 +188,24 @@ def find_order_problem(
             f"(on pages: {pages_of(missed)})"
         )
     return None
+
+
+def check_revision(session: Session, revision_id: int) -> None:
+    """Make sure a revision's stored line order is sound.
+
+    :raises BrokenScriptError: If it is not, saying what is wrong.
+    """
+    problem = find_order_problem(
+        session.execute(
+            select(
+                ScriptLineRevisionAssociation.line_id,
+                ScriptLineRevisionAssociation.previous_line_id,
+                ScriptLineRevisionAssociation.next_line_id,
+                ScriptLine.page,
+            )
+            .join(ScriptLine, ScriptLine.id == ScriptLineRevisionAssociation.line_id)
+            .where(ScriptLineRevisionAssociation.revision_id == revision_id)
+        ).all()
+    )
+    if problem:
+        raise BrokenScriptError(f"The line order of this script is broken: {problem}.")

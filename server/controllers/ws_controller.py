@@ -31,6 +31,7 @@ from models.session import Interval, Session, ShowSession
 from models.show import Act, Show
 from models.user import User
 from rbac.role import Role
+from utils.script.line_order import BrokenScriptError
 from utils.web import app_metrics
 from utils.web.base_controller import DatabaseMixin
 from utils.web.jwt_service import (
@@ -1372,6 +1373,16 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
 
         try:
             room = await room_manager.get_or_create_room(revision_id)
+        except BrokenScriptError as exc:
+            get_logger().error(f"Not opening revision {revision_id}: {exc}")
+            await self.write_message(
+                {
+                    "OP": "NOOP",
+                    "ACTION": "COLLAB_ERROR",
+                    "DATA": {"error": str(exc)},
+                }
+            )
+            return
         except Exception:
             get_logger().exception(
                 f"Failed to build/load Y.Doc for revision {revision_id}"

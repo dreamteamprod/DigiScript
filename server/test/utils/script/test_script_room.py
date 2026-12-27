@@ -35,6 +35,7 @@ from test.utils.script.test_ydoc_to_lines import (
     _build_empty_doc,
     _ScriptTestSetup,
 )
+from utils.script.line_order import BrokenScriptError
 from utils.script.line_to_ydoc import (
     _fill_line_map,
     build_ydoc,
@@ -775,6 +776,22 @@ class TestScriptRoomSaveDraft(_ScriptTestSetup):
                 current = by_id.get(current.next_line_id)
             self.assertEqual(len(assocs), len(script))
             return script
+
+    @gen_test
+    async def test_save_draft_which_fails_leaves_the_stored_script_alone(self):
+        """The room manager handles the error inside its session block, which
+        commits, so nothing written before the failure may be left behind."""
+        self._seed_chain([1])
+        room = self._build_room()
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        # A dialogue line with no parts, which fails validation
+        _add_line_to_doc(room.doc, "2", str(uuid.uuid4()), line_type=1, parts=[])
+
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertRaises(ValueError):
+                await room.save_draft(session)
+
+        self.assertEqual([(1, "Line 0")], self._stored_script())
 
     def _build_room(self):
         with self._app.get_db().sessionmaker() as session:
@@ -2216,3 +2233,103 @@ class TestRoomManagerRegistration:
 
         assert manager in app_metrics._room_managers
         assert app not in app_metrics._applications
+
+
+class TestRoomManagerBrokenLineOrder(_ScriptTestSetup):
+    """A draft built from a broken line order drops lines, so it is refused
+    (issues #1704 and #1707)."""
+
+    _seed_line = TestScriptRoomSaveDraft._seed_line
+    _seed_chain = TestScriptRoomSaveDraft._seed_chain
+
+    def _links(self):
+        with self._app.get_db().sessionmaker() as session:
+            return {
+                a.line_id: (a.previous_line_id, a.next_line_id, a.line.page)
+                for a in session.scalars(select(ScriptLineRevisionAssociation))
+            }
+
+    async def _assert_refused(self, message):
+        before = self._links()
+
+        with self.assertRaises(BrokenScriptError) as raised:
+            await RoomManager(self._app).get_or_create_room(self.revision_id)
+
+        self.assertEqual(
+            f"The line order of this script is broken: {message}.",
+            str(raised.exception),
+        )
+        self.assertEqual(before, self._links())
+
+    @gen_test
+    async def test_pages_going_backwards_are_refused(self):
+        self._seed_chain([1, 2, 1])
+
+        await self._assert_refused("a line on page 1 comes after a line on page 2")
+
+    @gen_test
+    async def test_two_first_lines_are_refused(self):
+        ids = self._seed_chain([1, 1, 1])
+        with self._app.get_db().sessionmaker() as session:
+            # As saved before #1703: the replaced first line's successor was unlinked
+            second = session.get(
+                ScriptLineRevisionAssociation, (self.revision_id, ids[1])
+            )
+            second.previous_line_id = None
+            session.commit()
+
+        await self._assert_refused(
+            "2 lines are marked as the first line of the script (on pages: 1)"
+        )
+
+    @gen_test
+    async def test_save_which_would_break_the_order_is_refused(self):
+        self._seed_chain([1, 2, 1])
+        before = self._links()
+        # A room built without the check on opening, which has already dropped a line
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        room = ScriptRoom(self.revision_id, build_ydoc(data, self.revision_id))
+
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertRaises(BrokenScriptError):
+                await room.save_draft(session)
+
+        self.assertEqual(before, self._links())
+
+
+class TestRoomManagerDraftMissingStoredLines(_ScriptTestSetup):
+    """A draft built while the line order was broken lacks lines. Saving it after
+    the repair must not cut them out again (issue #1707)."""
+
+    _seed_line = TestScriptRoomSaveDraft._seed_line
+    _seed_chain = TestScriptRoomSaveDraft._seed_chain
+    _stored_script = TestScriptRoomSaveDraft._stored_script
+    _store_old_draft = TestRoomManagerLoadOldDraftWithUnusablePages._store_old_draft
+    _load_and_save = TestRoomManagerLoadOldDraftWithUnusablePages._load_and_save
+
+    @gen_test
+    async def test_missing_line_is_restored(self):
+        ids = self._seed_chain([1, 1, 1])
+        self._store_old_draft(deleted=[ids[0]])
+        draft_path = os.path.join(
+            self._app.digi_settings.settings.get("draft_script_path").get_value(),
+            f"draft_{self.revision_id}.yjs",
+        )
+        doc = pycrdt.Doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        deleted = doc.get("deleted_line_ids", type=pycrdt.Array)
+        with open(draft_path, "rb") as f:
+            doc.apply_update(f.read())
+        # Lines 1 and 2 are in the draft and line 0 was never in it, rather than
+        # having been deleted by the user
+        del deleted[0 : len(deleted)]
+        self.assertEqual(2, len(pages["1"]))
+        with open(draft_path, "wb") as f:
+            f.write(doc.get_update())
+
+        await self._load_and_save()
+
+        self.assertEqual(
+            [(1, "Line 0"), (1, "Line 1"), (1, "Line 2")], self._stored_script()
+        )
