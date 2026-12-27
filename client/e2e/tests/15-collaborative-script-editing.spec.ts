@@ -927,6 +927,12 @@ test('moving a scene to another act takes its script lines with it', async () =>
   await moveScene1('Temp Act');
 
   await openScriptEditor(page);
+  // Only a page 1 line is sure to show its act: later pages omit it where it is unchanged
+  await page.click('button:has-text("Go to Page")');
+  await waitForModal(page, 'Go to Page');
+  await page.fill('.modal.show input[type="number"]', '1');
+  await confirmModal(page);
+  await waitForModalClosed(page);
   await expect(firstRow(page)).toContainText('Temp Act', { timeout: 15_000 });
 
   // The lines now belong to the new act, so it can't be deleted
