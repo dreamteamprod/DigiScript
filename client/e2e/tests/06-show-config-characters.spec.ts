@@ -241,6 +241,22 @@ test('a page size change keeps sizes this tab has not fetched yet', async ({ req
   await Promise.all([savedSize(15), select.selectOption('15')]);
 });
 
+test('a page size changed elsewhere reaches the table on screen', async ({ request }) => {
+  const token = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
+  const select = page.locator('select#character-table-per-page');
+  await expect(select).toHaveValue('15');
+
+  // As another tab or device would. The last size puts back the default.
+  for (const size of [10, 15]) {
+    const response = await request.patch(`${UI_BASE}/api/v1/user/settings`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { table_page_sizes: { config_characters: size } },
+    });
+    expect(response.ok()).toBe(true);
+    await expect(select).toHaveValue(String(size));
+  }
+});
+
 // ── Character Merge ────────────────────────────────────────────────────────
 
 test('Merge button is visible for each character row', async () => {

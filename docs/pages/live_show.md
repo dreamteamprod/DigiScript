@@ -57,7 +57,7 @@ If the leader's client stays disconnected for longer than that, leadership passe
 
 A "Current Cues" footer bar at the bottom of the script area shows the last cue that has been passed for every cue type, updating automatically as the script scrolls. This gives a quick "where are we" reference without needing to keep the script's cue column in view. Cues are displayed using the same colours and labels as they appear in the script itself.
 
-The footer is shown by default, but it can be turned off independently by each user from the **Settings** tab of the User Settings page (**Show current cue footer in Live view**). The preference is saved to your account and persists across sessions and devices.
+The footer is shown by default, including to people watching without logging in. Each logged-in user can turn it off independently from the **Settings** tab of the User Settings page (**Show current cue footer in Live view**). The preference is saved to your account and persists across sessions and devices.
 
 ### Jumping to a Page
 
