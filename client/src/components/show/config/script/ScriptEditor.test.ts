@@ -1119,6 +1119,53 @@ describe('ScriptEditor', () => {
       expect(show).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['Next', 3],
+      ['Prev', 1],
+    ] as const)(
+      'drops lines ticked while %s was loading, so bulk actions cannot hit the new page',
+      async (direction, target) => {
+        localStorage.setItem('scriptEditPage', '2');
+        seedSavedPage(2, [makeLine(1)]);
+        seedSavedPage(target, [makeLine(2)]);
+        const w = await mountEditor();
+        useScriptConfigStore().removePage(target);
+        const finish = deferPage(target);
+        const dialogs = w.vm as unknown as {
+          setCharDialog: { hide: () => void };
+          moveToSceneModal: { hide: () => void };
+        };
+        const hideCharacter = vi.spyOn(dialogs.setCharDialog, 'hide');
+        const hideScene = vi.spyOn(dialogs.moveToSceneModal, 'hide');
+
+        const pending = direction === 'Next' ? nav(w).incrPage() : nav(w).decrPage();
+        vm(w).onToggleSelect(0);
+        await finish(true);
+        await pending;
+
+        expect(nav(w).currentPage).toBe(target);
+        expect(vm(w).selectionCount).toBe(0);
+        expect(hideCharacter).toHaveBeenCalled();
+        expect(hideScene).toHaveBeenCalled();
+      }
+    );
+
+    it('does not let an older Move to Scene overwrite the lines around a newer selection', async () => {
+      seedSavedPage(1, [makeLine(1, { scene_id: 1 }), makeLine(2, { scene_id: 2 }), makeLine(3)]);
+      const w = await mountEditor();
+      useScriptConfigStore().removePage(2);
+      const finish = deferPage(2);
+      vm(w).onToggleSelect(2);
+
+      const older = vm(w).loadBoundaryLines();
+      vm(w).onToggleSelect(2);
+      vm(w).onToggleSelect(1);
+      await finish(true);
+      await older;
+
+      expect(vm(w).previousLineOfStart).toBeNull();
+    });
+
     it('offers a retry when the page cannot be reloaded after editing stops', async () => {
       const w = await mountEditor();
       failPages(1);

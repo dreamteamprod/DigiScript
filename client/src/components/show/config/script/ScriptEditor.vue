@@ -991,17 +991,22 @@ const selectionPreviewLines = computed<SelectedLinePreview[]>(() => {
   return result;
 });
 
-/** False if the lines either side of the selection could not be found. */
+/** False if the lines either side of the selection could not be found, or the
+ * selection changed while looking for them. */
 async function loadBoundaryLines(): Promise<boolean> {
-  if (!bulkEditStart.value || !bulkEditEnd.value) return false;
-  const { page: startPage, lineIndex: startIndex } = bulkEditStart.value;
-  const { page: endPage, lineIndex: endIndex } = bulkEditEnd.value;
+  const start = bulkEditStart.value;
+  const end = bulkEditEnd.value;
+  if (!start || !end) return false;
+  const { page: startPage, lineIndex: startIndex } = start;
+  const { page: endPage, lineIndex: endIndex } = end;
 
   // The neighbours may sit on an adjacent page (a soft-deleted row can push the nearest
   // live one past the page edge), so make sure both are loaded.
   // A page which failed to load would look like the start or end of the script
   if (startPage > 1 && !(await loadPage(startPage - 1))) return false;
   if (!(await loadPage(endPage + 1))) return false;
+
+  if (bulkEditStart.value !== start || bulkEditEnd.value !== end) return false;
 
   // getPreviousLine/getNextLine skip soft-deleted rows, which a raw `lines[i - 1]` would
   // wrongly offer as the boundary. The selection never leaves the current page (it is
@@ -1079,6 +1084,11 @@ watch(
 watch(currentPage, (val) => {
   localStorage.setItem('scriptEditPage', val.toString());
   hoveredIndex.value = null;
+  // The old page stays usable while the new one loads, and the selection is held as
+  // positions, so anything ticked meanwhile would name lines on the new page
+  setCharDialog.value?.hide();
+  moveToSceneModal.value?.hide();
+  clearSelection();
 });
 
 onMounted(async () => {
