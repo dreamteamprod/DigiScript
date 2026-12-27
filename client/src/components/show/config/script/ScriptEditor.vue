@@ -880,8 +880,11 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | SaveError> {
 function reportSaveFailure(failure: SaveFailure): void {
   saveError.value = describeSaveFailure(failure);
   toast.error(saveError.value);
-  if (shouldPauseAutosave(failure.status)) {
-    scriptConfigStore.autosavePaused = failure.status === null ? 'unknown' : 'rejected';
+  if (failure.status === null) {
+    scriptConfigStore.autosavePaused = 'unknown';
+  } else if (shouldPauseAutosave(failure.status)) {
+    // An earlier save whose result is unknown still needs checking
+    scriptConfigStore.autosavePaused ??= 'rejected';
   }
 }
 

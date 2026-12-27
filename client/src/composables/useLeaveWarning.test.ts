@@ -19,6 +19,8 @@ describe('useLeaveWarning', () => {
     setActivePinia(createPinia());
     useUserStore().authToken = 'token';
     confirm.mockClear();
+    // Drops any one-off behaviour which a failed case never used up
+    dismiss.mockReset();
     warning = 'You will lose things';
   });
 

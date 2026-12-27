@@ -1134,7 +1134,7 @@ describe('ScriptEditor', () => {
       await saving;
     });
 
-    // 3: the notice must not send the user towards the save which could duplicate lines
+    // The notice must not send the user towards the save which could duplicate lines
     it.each([
       ['rejected', 'until the script is saved successfully'],
       ['unknown', 'Check the saved script before saving again'],
@@ -1148,6 +1148,18 @@ describe('ScriptEditor', () => {
       await flushPromises();
 
       expect(w.find(paused).text()).toContain(notice);
+    });
+
+    it('keeps the duplicate-lines warning when a later save is rejected', async () => {
+      enableAutosave();
+      const { w, save } = await mountWithThreeChangedPages();
+      save.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(rejected);
+
+      await vm(w).saveScript();
+      await vm(w).saveScript();
+      await flushPromises();
+
+      expect(w.find(paused).text()).toContain('Check the saved script before saving again');
     });
 
     it('does not let a page save pause hold back cut autosave', async () => {
