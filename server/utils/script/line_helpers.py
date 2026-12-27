@@ -20,6 +20,7 @@ from models.script import (
     ScriptLineType,
 )
 from utils.show.line_type_validator import LineTypeValidatorRegistry
+from utils.show.script_lines import act_of_scene
 
 
 if TYPE_CHECKING:
@@ -65,8 +66,9 @@ def create_new_line(
         (e.g. when replacing an edited line).
     :returns: ``(association_or_None, line_object)`` tuple.
     """
+    # From the scene, as the caller's copy predates any move of the scene
     line_obj = ScriptLine(
-        act_id=line["act_id"],
+        act_id=act_of_scene(session, line["scene_id"], line["act_id"]),
         scene_id=line["scene_id"],
         page=line["page"],
         line_type=ScriptLineType(line["line_type"]),

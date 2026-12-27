@@ -521,7 +521,9 @@ async function onSubmitFirstScene(): Promise<void> {
 
 async function deleteScene(scene: Scene): Promise<void> {
   if (deletingScene.value) return;
-  const ok = await confirm(`Are you sure you want to delete ${scene.name}?`);
+  const ok = await confirm(
+    `Are you sure you want to delete ${scene.name}? A scene with script lines can't be deleted.`
+  );
   if (ok) {
     deletingScene.value = true;
     try {

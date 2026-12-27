@@ -26,13 +26,15 @@ from tornado.ioloop import IOLoop
 from tornado.websocket import WebSocketClosedError
 
 from digi_server.logger import get_logger
-from models.script import CompiledScript, ScriptRevision
+from models.script import CompiledScript, Script, ScriptRevision
 from models.script_draft import ScriptDraft
 from models.session import Session
+from models.show import Scene
 from models.user import User
 from utils.database import DigiDBSession
 from utils.script.line_order import BrokenScriptError, check_revision
 from utils.script.line_to_ydoc import (
+    align_line_acts,
     backfill_uids,
     build_ydoc,
     ensure_trailing_page,
@@ -632,7 +634,8 @@ class RoomManager:
         # Serializes every operation that creates, saves, discards, checkpoints or
         # closes the active room: get_or_create_room, save_room, discard_room,
         # discard_active_room, close_active_room/_close_active_room_locked, and
-        # checkpoint_if_dirty. Without this, e.g. a discard's _delete_draft could
+        # checkpoint_if_dirty. The act and scene handlers which must not overlap a
+        # draft hold it too, through ``script_lock``. Without this, e.g. a discard's _delete_draft could
         # race a save's own _delete_draft, or a periodic maintenance checkpoint
         # could fire mid-discard and write the just-discarded content straight
         # back to a new draft file. `asyncio.Lock` is not reentrant: any method
@@ -641,6 +644,36 @@ class RoomManager:
         self._room_lock: asyncio.Lock = asyncio.Lock()
         self._maintenance_handle = None
         app_metrics.register_room_manager(self)
+
+    @property
+    def script_lock(self) -> asyncio.Lock:
+        """The lock which stops drafts being opened, saved or discarded."""
+        return self._room_lock
+
+    def has_open_draft(self, session: DigiDBSession, show_id: int) -> bool:
+        """Whether a room has an editor or unsaved edits, or any revision of a show's
+        script has a stored draft.
+
+        :param session: Active SQLAlchemy session.
+        :param show_id: ID of the show.
+        :returns: True if there is a draft which a change could conflict with.
+        """
+        if self._room is not None and self._room.is_in_use:
+            return True
+        draft = session.scalar(
+            select(ScriptDraft)
+            .join(ScriptRevision, ScriptRevision.id == ScriptDraft.revision_id)
+            .join(Script, Script.id == ScriptRevision.script_id)
+            .where(Script.show_id == show_id)
+        )
+        return draft is not None
+
+    async def close_idle_room(self):
+        """Close a room nobody is editing, so its document is rebuilt from the
+        stored script when next opened. The caller must hold ``script_lock``.
+        """
+        if self._room is not None and not self._room.is_in_use:
+            await self._close_active_room_locked()
 
     def start(self):
         self._schedule_maintenance()
@@ -970,7 +1003,7 @@ class RoomManager:
     async def _close_active_room_locked(self):
         """``close_active_room()``'s body. Callers that already hold
         ``_room_lock`` (``get_or_create_room``, ``discard_room``,
-        ``discard_active_room``) must call this directly — ``asyncio.Lock`` is
+        ``discard_active_room``, ``close_idle_room``) must call this directly — ``asyncio.Lock`` is
         not reentrant, so going through ``close_active_room()`` from inside the
         lock would deadlock.
 
@@ -1158,6 +1191,7 @@ class RoomManager:
                 # Outside the try: a failed query says nothing about the draft file,
                 # which would otherwise be discarded as corrupt
                 stored_lines = fetch_script_line_data(session, revision_id)
+                scene_acts = dict(session.execute(select(Scene.id, Scene.act_id)).all())
                 # Load from existing draft file
                 try:
                     data = await IOLoop.current().run_in_executor(
@@ -1176,6 +1210,7 @@ class RoomManager:
                     # corrupt-draft recovery as any other undecodable draft.
                     ensure_trailing_page(doc)
                     backfill_uids(doc)
+                    align_line_acts(doc, scene_acts)
                     get_logger().info(
                         f"Loaded draft for revision {revision_id} "
                         f"from {draft.data_path}"

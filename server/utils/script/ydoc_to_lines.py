@@ -24,6 +24,7 @@ from models.script import (
 )
 from utils.script.line_helpers import create_new_line, validate_line
 from utils.script.line_to_ydoc import is_usable_page, numeric_page_keys
+from utils.show.script_lines import act_of_scene
 
 
 if TYPE_CHECKING:
@@ -757,6 +758,11 @@ def _save_script_page(
     # Pass 1: process Y.Doc lines in array order
     # ------------------------------------------------------------------
     for idx, line_data in enumerate(page_data):
+        # A draft stored before its scene moved names the old act. Corrected before
+        # the line is compared with the stored one, or it would count as edited
+        line_data["act_id"] = act_of_scene(
+            session, line_data["scene_id"], line_data["act_id"]
+        )
         line_dict = _ydoc_line_to_dict(line_data, page_number)
         db_id = _parse_db_id(line_data["_id"])
         ydoc_id_str = str(line_data["_id"])

@@ -334,7 +334,9 @@ async function onSubmitEdit(): Promise<void> {
 
 async function deleteAct(act: Act): Promise<void> {
   if (deletingAct.value) return;
-  const ok = await confirm(`Are you sure you want to delete ${act.name}?`);
+  const ok = await confirm(
+    `Are you sure you want to delete ${act.name}? An act with script lines can't be deleted.`
+  );
   if (ok) {
     deletingAct.value = true;
     try {

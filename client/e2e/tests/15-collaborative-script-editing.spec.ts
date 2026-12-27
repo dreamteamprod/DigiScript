@@ -22,6 +22,7 @@ import {
   waitForAppReady,
   waitForModal,
   waitForModalClosed,
+  waitForToastsToClear,
   confirmModal,
   confirmDialog,
   fillOpenLineEditor,
@@ -634,6 +635,34 @@ test('the Revisions page blocks New Revision and offers Discard while the draft 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
 });
 
+test('refuses to move a scene to another act while the draft is unsaved', async () => {
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  // Somewhere to move the scene to, removed by the last test of this spec
+  await page.click('button:has-text("New Act")');
+  await waitForModal(page, 'New Act');
+  await page.fill('.modal.show input[type="text"]', 'Temp Act');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await waitForToastsToClear(page);
+
+  await page.getByRole('tab', { name: 'Scenes' }).click();
+  const sceneRow = page.locator('#scene-table tbody tr', { hasText: 'Scene 1' });
+  await sceneRow.getByRole('button', { name: 'Edit' }).click({ timeout: 10_000 });
+  await waitForModal(page, 'Edit Scene');
+  await page.locator('.modal.show select').first().selectOption({ label: 'Temp Act' });
+  await confirmModal(page);
+
+  await expect(page.getByText('The script is being edited or has an unsaved draft')).toBeVisible();
+  await page.locator('.modal.show .modal-footer button.btn-secondary').click();
+  await waitForModalClosed(page);
+  await expect(sceneRow).toContainText('Act 1');
+
+  // The next test carries on from the script editor
+  await openScriptEditor(page);
+});
+
 test('re-entering resumes the kept draft, with Save already enabled (D8)', async () => {
   await editButton(page).click();
   await expect(stopEditing(page)).toBeVisible({ timeout: 10_000 });
@@ -869,4 +898,55 @@ test('Stop Editing returns to Edit', async () => {
   await stopEditing(page).click();
 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
+/** Move Scene 1 to another act on the Acts & Scenes page. */
+async function moveScene1(actName: string) {
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  await page.getByRole('tab', { name: 'Scenes' }).click();
+  const sceneRow = page.locator('#scene-table tbody tr', { hasText: 'Scene 1' });
+  await sceneRow.getByRole('button', { name: 'Edit' }).click({ timeout: 10_000 });
+  await waitForModal(page, 'Edit Scene');
+  await page.locator('.modal.show select').first().selectOption({ label: actName });
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(sceneRow).toContainText(actName);
+  await waitForToastsToClear(page);
+}
+
+async function deleteTempAct() {
+  await page.getByRole('tab', { name: 'Acts', exact: true }).click();
+  const actRow = page.locator('#acts-table tbody tr', { hasText: 'Temp Act' });
+  await actRow.getByRole('button', { name: 'Delete' }).click({ timeout: 10_000 });
+  await confirmDialog(page);
+  return actRow;
+}
+
+test('moving a scene to another act takes its script lines with it', async () => {
+  await moveScene1('Temp Act');
+
+  await openScriptEditor(page);
+  // Only a page 1 line is sure to show its act: later pages omit it where it is unchanged
+  await page.click('button:has-text("Go to Page")');
+  await waitForModal(page, 'Go to Page');
+  await page.fill('.modal.show input[type="number"]', '1');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(firstRow(page)).toContainText('Temp Act', { timeout: 15_000 });
+
+  // The lines now belong to the new act, so it can't be deleted
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  const actRow = await deleteTempAct();
+  await expect(page.getByText("This act can't be deleted, as it has lines in")).toBeVisible();
+  await expect(actRow).toBeVisible();
+});
+
+test('the temporary act can be deleted once the scene has moved back', async () => {
+  await moveScene1('Act 1');
+
+  const actRow = await deleteTempAct();
+
+  await expect(actRow).toHaveCount(0);
 });
