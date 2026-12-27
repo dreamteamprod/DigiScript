@@ -8,9 +8,11 @@
 **Real-time digital script management for theatrical productions**
 
 [![ESLint](https://github.com/dreamteamprod/DigiScript/actions/workflows/nodelint.yml/badge.svg?branch=main)](https://github.com/dreamteamprod/DigiScript/actions/workflows/nodelint.yml)
-
 [![Pylint](https://github.com/dreamteamprod/DigiScript/actions/workflows/pylint.yml/badge.svg?branch=main)](https://github.com/dreamteamprod/DigiScript/actions/workflows/pylint.yml)
-
+[![Python Unit Tests](https://github.com/dreamteamprod/DigiScript/actions/workflows/python-test.yml/badge.svg?branch=main)](https://github.com/dreamteamprod/DigiScript/actions/workflows/python-test.yml)
+[![Client Unit Tests](https://github.com/dreamteamprod/DigiScript/actions/workflows/client-test.yml/badge.svg?branch=main)](https://github.com/dreamteamprod/DigiScript/actions/workflows/client-test.yml)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=dreamteamprod_DigiScript&metric=coverage)](https://sonarcloud.io/component_measures?id=dreamteamprod_DigiScript&metric=coverage)
+[![Maintainability Rating](https://sonarcloud.io/api/project_badges/measure?project=dreamteamprod_DigiScript&metric=sqale_rating)](https://sonarcloud.io/summary/overall?id=dreamteamprod_DigiScript)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/dreamteamprod/DigiScript)
 
 ## Overview
