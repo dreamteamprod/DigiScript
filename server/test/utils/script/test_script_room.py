@@ -624,6 +624,29 @@ class TestRoomManagerCloseRoomDemotesEditors(_ScriptTestSetup):
         self.assertFalse(viewer_row.is_cutting)
 
     @gen_test
+    async def test_closing_an_idle_room_leaves_a_cut_lock_alone(self):
+        """Someone only cutting views the room, so it counts as idle. Their cuts
+        are saved outside the room and would be refused without the lock."""
+        cutter_id = str(uuid.uuid4())
+        with self._app.get_db().sessionmaker() as session:
+            self._seed_session(session, cutter_id, is_cutting=True)
+            session.commit()
+
+        room = _make_room(revision_id=self.revision_id)
+        ws_cutter = _make_mock_ws()
+        ws_cutter.internal_id = cutter_id
+        room.add_client(ws_cutter, "viewer")
+        manager = RoomManager(self._app)
+        manager._room = room
+
+        async with manager.script_lock:
+            await manager.close_idle_room()
+
+        self.assertIsNone(manager._room)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertTrue(session.get(Session, cutter_id).is_cutting)
+
+    @gen_test
     async def test_is_harmless_for_a_client_already_demoted_by_its_own_stop(self):
         """The caller of STOP_SCRIPT_EDIT already cleared its own row in a separate,
         already-committed transaction before close_active_room ever runs — this must

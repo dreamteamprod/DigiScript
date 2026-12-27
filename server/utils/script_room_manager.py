@@ -683,9 +683,12 @@ class RoomManager:
     async def close_idle_room(self):
         """Close a room nobody is editing, so its document is rebuilt from the
         stored script when next opened. The caller must hold ``script_lock``.
+
+        Cut locks are left alone. Someone only cutting does not make a room in use,
+        and their cuts are saved outside it.
         """
         if self._room is not None and not self._room.is_in_use:
-            await self._close_active_room_locked()
+            await self._close_active_room_locked(demote=False)
 
     def start(self):
         self._schedule_maintenance()
@@ -1012,7 +1015,7 @@ class RoomManager:
         async with self._room_lock:
             await self._close_active_room_locked()
 
-    async def _close_active_room_locked(self):
+    async def _close_active_room_locked(self, demote: bool = True):
         """``close_active_room()``'s body. Callers that already hold
         ``_room_lock`` (``get_or_create_room``, ``discard_room``,
         ``discard_active_room``, ``close_idle_room``) must call this directly — ``asyncio.Lock`` is
@@ -1028,6 +1031,8 @@ class RoomManager:
         client that already demoted itself (e.g. the one calling STOP, whose
         row is already clear) — a plain idempotent re-clear, in a session
         separate from that caller's own commit.
+
+        :param demote: Whether to clear the edit and cut flags of the room's clients.
         """
         room = self._room
         if room is None:
@@ -1038,7 +1043,8 @@ class RoomManager:
         # applied to a doc which will not be written again
         room.stop_observing()
         self._room = None
-        self._demote_room_clients(room)
+        if demote:
+            self._demote_room_clients(room)
 
         message = {"OP": "NOOP", "ACTION": "ROOM_CLOSED", "DATA": {}}
         for ws in list(room.clients.keys()):
