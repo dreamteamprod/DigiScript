@@ -334,8 +334,11 @@ describe('UserSettingsConfig', () => {
     (wrapper.vm as unknown as Vm).state.script_auto_save_interval = 20;
 
     await submit();
+    const disabled = () => wrapper.findAll('bbutton').map((b) => b.attributes('disabled'));
+    expect(disabled()).toEqual(['true', 'true']);
     await submit();
     await answer(false);
+    expect(disabled()).not.toContain('true');
 
     expect(sentBodies()).toHaveLength(1);
     await submit();
@@ -355,4 +358,27 @@ describe('UserSettingsConfig', () => {
 
     expect(vm.v$.$errors).not.toEqual([]);
   });
+
+  it.each([
+    { outcome: 'fails', ok: false, unsaved: true },
+    { outcome: 'succeeds', ok: true, unsaved: false },
+  ])(
+    'keeps the value being saved over an unrelated refetch, when the save $outcome',
+    async ({ ok, unsaved }) => {
+      const { wrapper, submit, sentBodies } = await mountWithSettings();
+      const vm = wrapper.vm as unknown as Vm;
+      const answer = holdNextSave();
+      vm.state.script_auto_save_interval = 20;
+      await submit();
+
+      await refetch({ table_page_sizes: { config_cast: 10 } });
+      expect(vm.state.script_auto_save_interval).toBe(20);
+      await answer(ok);
+
+      expect(vm.state.script_auto_save_interval).toBe(20);
+      // Only a save which failed leaves the form with something to send
+      const [reset] = wrapper.findAll('bbutton');
+      expect(reset.attributes('disabled')).toBe(String(!unsaved));
+    }
+  );
 });

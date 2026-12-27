@@ -56,6 +56,7 @@ export const useUserStore = defineStore('user', {
     /** Numbers the settings fetches, as they need not be answered in order. */
     settingsRequest: 0,
     settingsFailedRequest: 0,
+    settingsAppliedRequest: 0,
     stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
   }),
@@ -366,6 +367,9 @@ export const useUserStore = defineStore('user', {
           const settings = await response.json();
           // These belong to whoever was signed in when they were asked for
           if (this.sessionNumber !== session) return false;
+          // What is held came from a later fetch
+          if (request < this.settingsAppliedRequest) return true;
+          this.settingsAppliedRequest = request;
           this.userSettings = settings;
           // A later fetch which failed still needs retrying, as these may be older
           if (request > this.settingsFailedRequest) this._stopSettingsRetry();

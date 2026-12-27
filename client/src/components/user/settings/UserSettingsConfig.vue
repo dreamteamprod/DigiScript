@@ -242,7 +242,7 @@ function discardChanges(): void {
  */
 function mergeSettings(): void {
   // Cleared at logout, when edits must not carry over to whoever signs in next
-  const edits = loaded.value ? changedSettings() : {};
+  const edits = loaded.value ? { ...pendingChanges, ...changedSettings() } : {};
   if (isEmpty(edits)) {
     resetForm();
     return;
@@ -269,7 +269,7 @@ function changedSettings(): Partial<FormSettings> {
 }
 
 async function handleSubmit(): Promise<void> {
-  // Pressing Enter submits the form even while the button is disabled
+  // A second submit can arrive before the button is rendered as disabled
   if (saving.value) return;
   saving.value = true;
   try {

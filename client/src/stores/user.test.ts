@@ -879,4 +879,18 @@ describe('user store: settings which fail to load', () => {
     expect(store.userSettings).toEqual(stored);
     store._stopTokenRefresh();
   });
+
+  it('ignores an older answer which arrives after a newer one', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fetchMock.mockResolvedValue(response(200, stored));
+    const store = useUserStore();
+    const older = store.getUserSettings();
+    await store.getUserSettings();
+
+    answer(response(200, { show_current_cue_footer: true }));
+
+    await expect(older).resolves.toBe(true);
+    expect(store.userSettings).toEqual(stored);
+  });
 });
