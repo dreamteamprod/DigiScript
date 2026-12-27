@@ -5,7 +5,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
 import ScriptEditor from './ScriptEditor.vue';
 import { passthrough, SelectStub, AlertStub, ModalStub } from './testStubs';
-import { mockCommonScriptStores } from './scriptEditorTestMocks';
+import { mockCommonScriptStores, mockStatusLoad } from './scriptEditorTestMocks';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import { useScriptStore } from '@/stores/script';
 import { useSystemStore } from '@/stores/system';
@@ -102,6 +102,8 @@ describe('ScriptEditor', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     wrapper?.unmount();
     wrapper = null;
   });
@@ -552,7 +554,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor };
       useScriptConfigStore().setCutMode(true);
-      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      mockStatusLoad(statusLoads);
       return mountEditor();
     }
 
@@ -572,6 +574,8 @@ describe('ScriptEditor', () => {
 
       expect(useScriptConfigStore().cutMode).toBe(true);
       expect(sendObj).not.toHaveBeenCalledWith(STOP);
+      const notLoaded = 'Could not load editor status — try refreshing the page';
+      expect(vi.mocked(toast.error).mock.calls.some(([m]) => m === notLoaded)).toBe(!statusLoads);
     });
 
     it('does not open cut mode from Edit after a failed status load', async () => {
@@ -584,6 +588,68 @@ describe('ScriptEditor', () => {
         .trigger('click');
 
       expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it('gives up the cut lock when the status refresh keeps failing', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+      vi.useFakeTimers();
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Cuts')!
+        .trigger('click');
+      // As the server's GET_SCRIPT_CONFIG_STATUS message does
+      await useScriptConfigStore().getScriptConfigStatus();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('cutting has been stopped'));
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it.each([
+      ['releases a lock still held after giving up', null, true],
+      ['leaves a lock requested again alone', true, false],
+      ['releases it after a request which could not be sent', false, true],
+    ])('%s', async (_, editSent, stopSent) => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      useScriptConfigStore().releaseUnconfirmed = true;
+      if (editSent !== null) {
+        sendObj.mockReturnValueOnce(editSent);
+        await w
+          .findAll('button')
+          .find((b) => b.text() === 'Edit')!
+          .trigger('click');
+      }
+      sendObj.mockClear();
+
+      useScriptConfigStore().editStatus = { canRequestEdit: false, currentEditor: 'me' };
+      useScriptConfigStore().statusResult = { ok: true };
+      await flushPromises();
+
+      expect(sendObj.mock.calls.some(([m]) => (m as { OP: string }).OP === STOP.OP)).toBe(stopSent);
+    });
+
+    it('keeps the lock while an earlier editor is still saving cuts', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const w = await mountInCutMode('me');
+      vi.spyOn(useScriptStore(), 'isCutSavePending').mockReturnValue(true);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Stop Editing')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(sendObj).not.toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(true);
     });
 
     it('stays in cut mode, keeping the toggles, when the stop cannot be sent', async () => {

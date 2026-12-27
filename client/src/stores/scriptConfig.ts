@@ -92,6 +92,15 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     editors: [] as ScriptConfigParticipant[],
     cutters: [] as ScriptConfigParticipant[],
     hasDraft: false,
+    // Outcome of the latest status refresh, as a new object each time, so that the cut
+    // editors can react to failures and to a later success
+    statusResult: null as { ok: boolean } | null,
+    // Refreshes can overlap, and an old response must not overwrite a newer one
+    statusRequests: 0,
+    statusApplied: 0,
+    statusFailed: 0,
+    // Set when cut mode was given up without knowing whether the server had the lock
+    releaseUnconfirmed: false,
   }),
 
   getters: {
@@ -219,20 +228,34 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     },
 
     async getScriptConfigStatus(): Promise<boolean> {
-      const response = await fetch(makeURL('/api/v1/show/script/config'));
-      if (response.ok) {
-        const data = await response.json();
-        this.editStatus = {
-          canRequestEdit: data.canRequestEdit,
-          currentEditor: data.currentEditor,
-        };
-        this.editors = data.editors ?? [];
-        this.cutters = data.cutters ?? [];
-        this.hasDraft = data.hasDraft ?? false;
-        return true;
+      this.statusRequests += 1;
+      const request = this.statusRequests;
+      let data = null;
+      try {
+        const response = await fetch(makeURL('/api/v1/show/script/config'));
+        if (response.ok) data = await response.json();
+      } catch (error) {
+        log.error(error);
       }
-      log.error('Unable to get script config status');
-      return false;
+      // The status held is from a newer request than this one, so is current enough
+      if (request < this.statusApplied) return true;
+      if (data === null) {
+        log.error('Unable to get script config status');
+        this.statusFailed = Math.max(this.statusFailed, request);
+        this.statusResult = { ok: false };
+        return false;
+      }
+      this.statusApplied = request;
+      this.editStatus = {
+        canRequestEdit: data.canRequestEdit,
+        currentEditor: data.currentEditor,
+      };
+      this.editors = data.editors ?? [];
+      this.cutters = data.cutters ?? [];
+      this.hasDraft = data.hasDraft ?? false;
+      // Whatever is retrying a newer failure must carry on, as this may be out of date
+      if (request > this.statusFailed) this.statusResult = { ok: true };
+      return true;
     },
 
     async requestEditFailure(data?: { reason?: string }): Promise<void> {

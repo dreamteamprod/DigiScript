@@ -122,6 +122,12 @@ ERROR_CANNOT_MERGE_SAME_CHARACTER = (
 )
 
 # Collaborative script editing
+# Carries the caller's WebSocket session id, to tie a REST request to its locks
+CLIENT_SESSION_HEADER = "X-Client-Session-ID"
+ERROR_CUT_LOCK_NOT_HELD = (
+    "Cuts can only be saved while you are cutting the script. Reload the page if "
+    "this keeps happening."
+)
 ERROR_SCRIPT_DRAFT_ACTIVE = (
     "409 cannot modify script while collaborative edit in progress"
 )

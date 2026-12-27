@@ -459,11 +459,8 @@ const {
   saveCuts,
   unsavedCutsWarning,
   loadForDisplay,
-  checkLockOnMount,
 } = useCutEditing(
-  () =>
-    scriptConfigStore.cutMode &&
-    scriptConfigStore.cutters.some((c) => c.internal_id === wsStore.internalUUID),
+  () => scriptConfigStore.cutters.some((c) => c.internal_id === wsStore.internalUUID),
   stopCutting
 );
 useLeaveWarning(unsavedCutsWarning);
@@ -1125,6 +1122,11 @@ async function stopCutting(): Promise<boolean> {
     );
     if (!ok) return false;
   }
+  // The server would refuse a cut save which arrived after the lock was given up
+  if (scriptStore.isCutSavePending()) {
+    toast.warning('The cuts are being saved. Stop cutting once it has finished.');
+    return false;
+  }
   // Only leave cut mode once the server has been told: if the send fails the server
   // still holds the cut slot, so flipping the UI first would strand us out of sync.
   if (!sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
@@ -1186,11 +1188,16 @@ function discardAndStop(): void {
   }
 }
 
+// Set on unmount, as a mount still loading carries on afterwards and nothing would
+// then make it leave a room it joined (#1680).
+let closed = false;
+
 // Join if not already in the room; otherwise just ask the server to re-evaluate our
 // role (editor vs viewer) from the current is_editor flag, without tearing down the
 // already-synced Y.Doc — used both for the first join (any role) and for every later
 // isEditor transition while we stay on the page (Phase 4 Step A).
 function retryJoin(): void {
+  if (closed) return;
   if (draftStore.isDraftActive) {
     draftStore.refreshRoomRole();
   } else {
@@ -1481,8 +1488,8 @@ onMounted(async () => {
     ['stage direction styles', scriptStore.getStageDirectionStyles()],
     [
       'editor status',
-      scriptConfigStore.getScriptConfigStatus().then((loadedStatus) => {
-        if (loadedStatus) checkLockOnMount();
+      scriptConfigStore.getScriptConfigStatus().then((ok) => {
+        if (!ok) throw new Error('No script config status');
       }),
     ],
   ];
@@ -1528,6 +1535,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  closed = true;
   window.removeEventListener('resize', calculateNavbarHeight);
   clearViewerRecoveryTimer();
   clearRoomClosedGrace();

@@ -11,7 +11,10 @@ const userStore = vi.hoisted(() => ({
   logout: vi.fn<() => Promise<void>>(),
 }));
 
+const wsStore = vi.hoisted(() => ({ internalUUID: null as string | null }));
+
 vi.mock('@/stores/user', () => ({ useUserStore: () => userStore }));
+vi.mock('@/stores/websocket', () => ({ useWebSocketStore: () => wsStore }));
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }));
@@ -25,6 +28,7 @@ describe('token refresh and retry after a 401', () => {
     vi.clearAllMocks();
     userStore.logout.mockReset();
     userStore.authToken = 'old-token';
+    wsStore.internalUUID = null;
     userStore.refreshToken.mockReset().mockImplementation(async () => {
       userStore.authToken = 'new-token';
       return { status: 'refreshed' };
@@ -48,6 +52,27 @@ describe('token refresh and retry after a 401', () => {
     expect(fetchMock).toHaveBeenLastCalledWith(url, {
       headers: { Authorization: 'Bearer new-token' },
     });
+  });
+
+  it('names the WebSocket session on API requests, including the retry', async () => {
+    wsStore.internalUUID = 'this-tab';
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+
+    await window.fetch(url);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, options] of fetchMock.mock.calls) {
+      expect(options?.headers).toMatchObject({ 'X-Client-Session-ID': 'this-tab' });
+    }
+  });
+
+  it('does not name the session to anything but the API', async () => {
+    wsStore.internalUUID = 'this-tab';
+    fetchMock.mockReset().mockResolvedValue(new Response('{}'));
+
+    await window.fetch('https://example.com/api/v1/show');
+
+    expect(fetchMock).toHaveBeenCalledWith('https://example.com/api/v1/show', {});
   });
 
   it('keeps the method, body and content type on the retry', async () => {

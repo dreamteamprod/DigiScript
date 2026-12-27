@@ -6,8 +6,13 @@ from sqlalchemy import func, select
 from tornado import escape
 from tornado.ioloop import IOLoop
 
-from controllers.api.constants import ERROR_SHOW_NOT_FOUND
+from controllers.api.constants import (
+    CLIENT_SESSION_HEADER,
+    ERROR_CUT_LOCK_NOT_HELD,
+    ERROR_SHOW_NOT_FOUND,
+)
 from digi_server.logger import get_logger
+from digi_server.settings import COLLAB_EDITING_SETTING
 from models.cue import CueAssociation
 from models.script import (
     CompiledScript,
@@ -17,6 +22,7 @@ from models.script import (
     ScriptLineRevisionAssociation,
     ScriptRevision,
 )
+from models.session import Session
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import ScriptLineSchema
@@ -528,6 +534,24 @@ class CompiledScriptController(BaseAPIController):
 
 @ApiRoute("/show/script/cuts", ApiVersion.V1)
 class ScriptCutsController(BaseAPIController):
+    def _holds_cut_lock(self, session) -> bool:
+        """Whether the calling client may replace the script's cuts.
+
+        The classic editor cuts under the edit lock. In collaborative mode that
+        lock belongs to draft editors, who must not write cuts.
+
+        :param session: Active SQLAlchemy session.
+        """
+        client_id = self.request.headers.get(CLIENT_SESSION_HEADER)
+        entry = session.get(Session, client_id) if client_id else None
+        # Session ids are visible to other users, so ownership must match too
+        if entry is None or entry.user_id != self.current_user["id"]:
+            return False
+        if entry.is_cutting:
+            return True
+        collab = self.application.digi_settings.get_sync(COLLAB_EDITING_SETTING)
+        return bool(entry.is_editor) and not collab
+
     @requires_show
     def get(self):
         current_show = self.get_current_show()
@@ -561,6 +585,30 @@ class ScriptCutsController(BaseAPIController):
                 self.finish({"message": ERROR_SHOW_NOT_FOUND})
                 return
 
+    @staticmethod
+    def _replace_cuts(session, revision_id: int, cuts: list) -> None:
+        """Make the revision's cuts match *cuts*, without committing.
+
+        :param session: Active SQLAlchemy session.
+        :param revision_id: The revision being cut.
+        :param cuts: IDs of every line part which is to be cut.
+        """
+        line_cuts: List[ScriptCuts] = session.scalars(
+            select(ScriptCuts).where(ScriptCuts.revision_id == revision_id)
+        ).all()
+
+        # Remove any cuts not in the list
+        existing_cuts = []
+        for cut in line_cuts:
+            if cut.line_part_id not in cuts:
+                session.delete(cut)
+            else:
+                existing_cuts.append(cut.line_part_id)
+
+        # Add new cuts
+        for cut in [cut for cut in cuts if cut not in existing_cuts]:
+            session.add(ScriptCuts(line_part_id=cut, revision_id=revision_id))
+
     @requires_show
     @no_active_script_draft
     @no_live_session
@@ -575,6 +623,11 @@ class ScriptCutsController(BaseAPIController):
                     select(Script).where(Script.show_id == show.id)
                 ).first()
                 self.requires_role(script, Role.WRITE)
+
+                if not self._holds_cut_lock(session):
+                    self.set_status(409)
+                    self.finish({"message": ERROR_CUT_LOCK_NOT_HELD})
+                    return
 
                 if script.current_revision:
                     revision: ScriptRevision = session.get(
@@ -597,28 +650,7 @@ class ScriptCutsController(BaseAPIController):
                     )
                     return
 
-                line_cuts: List[ScriptCuts] = session.scalars(
-                    select(ScriptCuts).where(ScriptCuts.revision_id == revision.id)
-                ).all()
-
-                # Remove any cuts not in the list
-                existing_cuts = []
-                for cut in line_cuts:
-                    if cut.line_part_id not in cuts:
-                        session.delete(cut)
-                    else:
-                        existing_cuts.append(cut.line_part_id)
-
-                # Add new cuts
-                cuts_to_add = [cut for cut in cuts if cut not in existing_cuts]
-                for cut in cuts_to_add:
-                    session.add(
-                        ScriptCuts(
-                            line_part_id=cut,
-                            revision_id=revision.id,
-                        )
-                    )
-
+                self._replace_cuts(session, revision.id, cuts)
                 session.commit()
 
 

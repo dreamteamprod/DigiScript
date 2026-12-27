@@ -1,6 +1,8 @@
 import tornado.escape
 from sqlalchemy import select
 
+from controllers.api.constants import CLIENT_SESSION_HEADER, ERROR_CUT_LOCK_NOT_HELD
+from digi_server.settings import COLLAB_EDITING_SETTING
 from models.cue import Cue, CueAssociation, CueGroup, CueType
 from models.script import (
     CompiledScript,
@@ -12,6 +14,7 @@ from models.script import (
     ScriptLineType,
     ScriptRevision,
 )
+from models.session import Session
 from models.show import Act, Character, CharacterGroup, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
@@ -356,12 +359,10 @@ class TestScriptCutsController(DigiScriptTestCase):
         @no_active_script_draft, which must not assume every wrapped method
         is async — regression test for exactly that bug.
         """
-        response = self.fetch(
-            "/api/v1/show/script/cuts",
-            method="PUT",
-            body=tornado.escape.json_encode({"cuts": [self.line_part_id]}),
-            headers={"Authorization": f"Bearer {self.token}"},
-        )
+        self._add_client("my-tab", user_id=self.user_id, is_cutting=True)
+
+        response = self._put_cuts([self.line_part_id], client_id="my-tab")
+
         self.assertEqual(200, response.code)
 
         with self._app.get_db().sessionmaker() as session:
@@ -370,6 +371,79 @@ class TestScriptCutsController(DigiScriptTestCase):
             ).all()
         self.assertEqual(1, len(cuts))
         self.assertEqual(self.line_part_id, cuts[0].line_part_id)
+
+    def _add_client(self, client_id, **kwargs):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(Session(internal_id=client_id, **kwargs))
+            session.commit()
+
+    def _put_cuts(self, cuts, client_id=None):
+        headers = {"Authorization": f"Bearer {self.token}"}
+        if client_id:
+            headers[CLIENT_SESSION_HEADER] = client_id
+        return self.fetch(
+            "/api/v1/show/script/cuts",
+            method="PUT",
+            body=tornado.escape.json_encode({"cuts": cuts}),
+            headers=headers,
+        )
+
+    def _stored_cuts(self):
+        with self._app.get_db().sessionmaker() as session:
+            return [cut.line_part_id for cut in session.scalars(select(ScriptCuts))]
+
+    def _assert_refused(self, client_id):
+        response = self._put_cuts([self.line_part_id], client_id=client_id)
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            ERROR_CUT_LOCK_NOT_HELD,
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self.assertEqual([], self._stored_cuts())
+
+    def test_put_cuts_refused_without_a_client_id(self):
+        self._add_client("my-tab", user_id=self.user_id, is_cutting=True)
+        self._assert_refused(None)
+
+    def test_put_cuts_refused_for_an_unknown_client_id(self):
+        self._assert_refused("gone")
+
+    def test_put_cuts_refused_from_a_tab_without_the_lock(self):
+        self._add_client("cutting-tab", user_id=self.user_id, is_cutting=True)
+        self._add_client("stale-tab", user_id=self.user_id)
+        self._assert_refused("stale-tab")
+
+    def test_put_cuts_refused_using_another_users_client_id(self):
+        with self._app.get_db().sessionmaker() as session:
+            other = User(username="other", is_admin=True, password="test")
+            session.add(other)
+            session.commit()
+            other_id = other.id
+        self._add_client("their-tab", user_id=other_id, is_cutting=True)
+        self._assert_refused("their-tab")
+
+    def test_put_cuts_removes_cuts_which_are_no_longer_listed(self):
+        self._add_client("my-tab", user_id=self.user_id, is_cutting=True)
+        self._put_cuts([self.line_part_id], client_id="my-tab")
+
+        response = self._put_cuts([], client_id="my-tab")
+
+        self.assertEqual(200, response.code)
+        self.assertEqual([], self._stored_cuts())
+
+    def test_put_cuts_accepts_the_edit_lock_of_the_classic_editor(self):
+        self._add_client("my-tab", user_id=self.user_id, is_editor=True)
+
+        response = self._put_cuts([self.line_part_id], client_id="my-tab")
+
+        self.assertEqual(200, response.code)
+        self.assertEqual([self.line_part_id], self._stored_cuts())
+
+    def test_put_cuts_refused_for_a_collaborative_draft_editor(self):
+        self._app.digi_settings.settings[COLLAB_EDITING_SETTING].set_value(True)
+        self._add_client("my-tab", user_id=self.user_id, is_editor=True)
+        self._assert_refused("my-tab")
 
 
 class TestScriptMaxPageController(DigiScriptTestCase):

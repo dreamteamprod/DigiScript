@@ -4,23 +4,33 @@ import { sameCuts } from '@/js/scriptUtils';
 import { toast } from '@/js/toast';
 import { useScriptStore } from '@/stores/script';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
+import { useWebSocketStore } from '@/stores/websocket';
 import { useWebSocket } from '@/composables/useWebSocket';
+
+const STATUS_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 
 /**
  * The working list of cuts, shared by both script editors.
  *
  * Saving replaces every cut on the server, so the list may only be edited or saved once it
  * has been loaded while this client holds the lock (the edit lock in the classic editor).
- * That stops other editors cutting through the UI; the server does not enforce it on PUT.
+ * The server refuses a save from a client which does not hold it.
  *
- * :param lockHeld: true while in cut mode and the server has granted this client the lock.
+ * The client only learns that it holds the lock by refreshing the script status. If that
+ * fails in cut mode it is retried, and if it keeps failing the lock is given up (#1690). Cut
+ * mode is kept if the server cannot be told, until a later refresh settles who has the lock.
+ *
+ * :param lockListed: true while the server lists this client as holding the lock which cuts
+ *     are made under, whether or not in cut mode.
  * :param leaveCutMode: gives up a held lock and leaves cut mode. Resolves to false if it
  *     could not.
  */
-export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promise<boolean>) {
+export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Promise<boolean>) {
   const scriptStore = useScriptStore();
   const scriptConfigStore = useScriptConfigStore();
   const { sendObj } = useWebSocket();
+  const wsStore = useWebSocketStore();
+  const lockHeld = () => scriptConfigStore.cutMode && lockListed();
 
   const linePartCuts = ref<number[]>([]);
   const cutsReady = ref(false);
@@ -28,8 +38,9 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
   // Bumped whenever the lock changes hands, so a slow load cannot apply to a later session
   let generation = 0;
   let disposed = false;
-  // True while still in a cut mode which began before this editor was mounted
-  let mountedInCutMode = scriptConfigStore.cutMode;
+  // True while in a cut mode whose lock the next successful status must confirm: one
+  // which began before this editor was mounted, or which could not be given up
+  let lockUnverified = scriptConfigStore.cutMode;
 
   const cutsChanged = computed(
     () => cutsReady.value && !sameCuts(linePartCuts.value, scriptStore.cuts)
@@ -156,13 +167,97 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
     }
   }
 
-  /**
-   * Call once the lock status has been loaded on mount. The lock may have been lost while
-   * no editor was mounted to notice.
-   */
-  function checkLockOnMount(): void {
-    if (!disposed && mountedInCutMode && !lockHeld()) lockLost(false);
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retries = 0;
+
+  function stopRetrying(): void {
+    if (retryTimer !== null) clearTimeout(retryTimer);
+    retryTimer = null;
+    retries = 0;
   }
+
+  function retryStatus(): void {
+    if (retryTimer !== null) return;
+    // An unconfirmed release is chased until answered. Otherwise only cut mode needs a
+    // refresh, and not while its lock is known to be held
+    if (
+      !scriptConfigStore.releaseUnconfirmed &&
+      (!scriptConfigStore.cutMode || (lockHeld() && !lockUnverified))
+    ) {
+      return;
+    }
+    const delay = STATUS_RETRY_DELAYS_MS[retries];
+    if (delay === undefined) {
+      stopRetrying();
+      if (scriptConfigStore.cutMode && !lockHeld()) giveUpUnconfirmedLock();
+      return;
+    }
+    retries += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void scriptConfigStore.getScriptConfigStatus();
+    }, delay);
+  }
+
+  /**
+   * The server may have granted the lock, so cut mode is only left if it can be told.
+   * Otherwise the lock would outlive the control which releases it.
+   */
+  function giveUpUnconfirmedLock(): void {
+    if (!sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
+      lockUnverified = true;
+      toast.error(
+        'Could not check that you are cutting. DigiScript will check again once reconnected.'
+      );
+      return;
+    }
+    // The socket may be dead without knowing it yet, losing the frame
+    scriptConfigStore.releaseUnconfirmed = true;
+    toast.error(
+      'Could not check that you are cutting, so cutting has been stopped. Please try again.'
+    );
+    resetCuts();
+    scriptConfigStore.setCutMode(false);
+  }
+
+  /** Release a lock which the server still holds after cut mode was given up. */
+  function confirmRelease(): void {
+    if (!scriptConfigStore.releaseUnconfirmed) return;
+    // Cut mode on again means the lock is wanted after all
+    if (lockListed() && !scriptConfigStore.cutMode) {
+      sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
+    } else {
+      scriptConfigStore.releaseUnconfirmed = false;
+    }
+  }
+
+  // Nothing sends the status again after a reconnect
+  watch(
+    () => wsStore.authenticated,
+    (authenticated) => {
+      if (authenticated && (lockUnverified || scriptConfigStore.releaseUnconfirmed)) {
+        void scriptConfigStore.getScriptConfigStatus();
+      }
+    }
+  );
+
+  watch(
+    () => scriptConfigStore.statusResult,
+    (result) => {
+      if (!result) return;
+      if (!result.ok) {
+        retryStatus();
+        return;
+      }
+      stopRetrying();
+      confirmRelease();
+      // The lock may have been lost while no editor was mounted to notice
+      if (lockUnverified) {
+        lockUnverified = false;
+        if (scriptConfigStore.cutMode && !lockHeld()) lockLost(false);
+      }
+    }
+  );
 
   watch(
     lockHeld,
@@ -183,7 +278,9 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
   watch(
     () => scriptConfigStore.cutMode,
     (cutMode) => {
-      if (!cutMode) mountedInCutMode = false;
+      // Either way, what was being retried no longer applies
+      stopRetrying();
+      if (!cutMode) lockUnverified = false;
     },
     { flush: 'sync' }
   );
@@ -191,6 +288,7 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
   onScopeDispose(() => {
     disposed = true;
     generation += 1;
+    stopRetrying();
     // A save timer left running on a closed editor must not write its old list
     cutsReady.value = false;
   });
@@ -204,6 +302,5 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
     saveCuts,
     unsavedCutsWarning,
     loadForDisplay,
-    checkLockOnMount,
   };
 }

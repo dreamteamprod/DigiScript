@@ -6,7 +6,7 @@ import { defineComponent, h, nextTick } from 'vue';
 import * as Y from 'yjs';
 import CollabScriptEditor from './CollabScriptEditor.vue';
 import { passthrough, SelectStub, AlertStub, ModalStub } from './testStubs';
-import { mockCommonScriptStores } from './scriptEditorTestMocks';
+import { mockCommonScriptStores, mockStatusLoad } from './scriptEditorTestMocks';
 import { useScriptDraftStore } from '@/stores/scriptDraft';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import { useScriptStore } from '@/stores/script';
@@ -148,6 +148,8 @@ describe('CollabScriptEditor', () => {
   }
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     wrapper?.unmount();
     wrapper = null;
     useScriptDraftStore()._teardown();
@@ -692,6 +694,94 @@ describe('CollabScriptEditor', () => {
 
     expect(sentOps()).toContain('LEAVE_SCRIPT_ROOM');
     expect(useScriptDraftStore().isDraftActive).toBe(false);
+  });
+
+  it.each([
+    ['before the join', false],
+    ['after an earlier join', true],
+  ])('does not join the room once closed while loading, %s', async (_when, joinedEarly) => {
+    let finishLoading = (): void => {};
+    vi.mocked(useScriptStore().getCuts).mockReturnValue(
+      new Promise((resolve) => {
+        finishLoading = () => resolve(true);
+      })
+    );
+    await mountEditor();
+    // Becoming an editor joins without waiting for the load
+    if (joinedEarly) {
+      becomeEditor();
+      await flushPromises();
+      expect(sentOps()).toContain('JOIN_SCRIPT_ROOM');
+    }
+
+    wrapper!.unmount();
+    wrapper = null;
+    sendObj.mockClear();
+    finishLoading();
+    await flushPromises();
+
+    expect(sentOps()).not.toContain('JOIN_SCRIPT_ROOM');
+    expect(useScriptDraftStore().isDraftActive).toBe(false);
+  });
+
+  it('reports an editor status which could not be loaded from an unreachable server', async () => {
+    const { toast } = await import('@/js/toast');
+    vi.mocked(toast.error).mockClear();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+
+    await mountEditor();
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('editor status'));
+  });
+
+  it('gives up the cut lock when the status refresh keeps failing', async () => {
+    const { toast } = await import('@/js/toast');
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+    // The server grants the lock, but this client cannot find that out
+    sendObj.mockImplementation(() => true);
+    sendObj.mockClear();
+    vi.useFakeTimers();
+
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Cuts')!
+      .trigger('click');
+    // As the server's GET_SCRIPT_CONFIG_STATUS message does
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('cutting has been stopped'));
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+    expect(useScriptConfigStore().cutMode).toBe(false);
+  });
+
+  it.each([
+    ['nothing is pressed', null],
+    ['Edit could not be sent', 'Edit'],
+    ['Cuts could not be sent', 'Cuts'],
+  ])('releases a cut lock still held after giving up, when %s', async (_, pressed) => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    useScriptConfigStore().releaseUnconfirmed = true;
+    if (pressed) {
+      sendObj.mockReturnValueOnce(false);
+      await w
+        .findAll('button')
+        .find((b) => b.text() === pressed)!
+        .trigger('click');
+      await flushPromises();
+    }
+    sendObj.mockClear();
+    sendObj.mockImplementation(() => true);
+
+    useScriptConfigStore().cutters = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
   });
 
   it('is chosen by the server setting', () => {
@@ -2230,7 +2320,7 @@ describe('CollabScriptEditor', () => {
     async function mountInCutMode(holdsLock: boolean, statusLoads = true) {
       useScriptConfigStore().setCutMode(true);
       if (holdsLock) grantCutLock({ OP: 'REQUEST_SCRIPT_CUTS' });
-      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      mockStatusLoad(statusLoads);
       sendObj.mockClear();
       return mountEditor();
     }
@@ -2491,6 +2581,21 @@ describe('CollabScriptEditor', () => {
       finishSave(true);
       await flushPromises();
       expect(button(w, 'Stop Cutting')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('keeps the lock while an earlier editor is still saving cuts', async () => {
+      const w = await mountEditor();
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+      // A save from before a tab switch, which this editor's buttons know nothing of
+      vi.spyOn(useScriptStore(), 'isCutSavePending').mockReturnValue(true);
+      sendObj.mockClear();
+
+      await button(w, 'Stop Cutting')!.trigger('click');
+      await flushPromises();
+
+      expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+      expect(useScriptConfigStore().cutMode).toBe(true);
     });
 
     it('Stop Cutting stays in cut mode when the send fails, since the server still holds the slot', async () => {

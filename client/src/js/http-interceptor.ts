@@ -5,13 +5,20 @@ import type { RefreshResult, useUserStore } from '@/stores/user';
 
 type UserStore = ReturnType<typeof useUserStore>;
 
+/** Names this tab's WebSocket session, which holds any script locks the tab has. */
+export const CLIENT_SESSION_HEADER = 'X-Client-Session-ID';
+
 function buildAuthenticatedOptions(
   options: RequestInit,
-  token: string | null
+  token: string | null,
+  clientId: string | null
 ): RequestInit & { headers: Record<string, string> } {
   const headers = { ...(options.headers as Record<string, string>) };
   if (token && !Object.keys(headers).includes('Authorization')) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (clientId) {
+    headers[CLIENT_SESSION_HEADER] = clientId;
   }
   if (!headers['Content-Type'] && (options.method === 'POST' || options.method === 'PUT')) {
     headers['Content-Type'] = 'application/json';
@@ -122,9 +129,14 @@ export default function setupHttpInterceptor(): void {
 
     // Import store inside the override — Pinia context isn't active at module load time
     const { useUserStore } = await import('@/stores/user');
+    const { useWebSocketStore } = await import('@/stores/websocket');
     const userStore = useUserStore();
 
-    const newOptions = buildAuthenticatedOptions(options, userStore.authToken);
+    const newOptions = buildAuthenticatedOptions(
+      options,
+      userStore.authToken,
+      useWebSocketStore().internalUUID
+    );
     const isLogoutRequest = resource.includes('/api/v1/auth/logout');
     const isLoginRequest = resource.includes('/api/v1/auth/login');
     const isRefreshRequest = resource.includes('/api/v1/auth/refresh-token');
