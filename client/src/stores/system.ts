@@ -153,7 +153,7 @@ export const useSystemStore = defineStore('system', {
   actions: {
     // WS-triggered. Handled here as this store always exists, and whoever made the edits
     // may have left the script editor
-    async draftEditsLost(data: { error: string }): Promise<void> {
+    draftEditsLost(data: { error: string }): void {
       toast.error(data.error, { duration: 0, dismissible: true });
     },
 

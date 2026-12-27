@@ -67,7 +67,7 @@ describe('system store: draft edits lost as the room closed', () => {
     const { toast } = await import('@/js/toast');
     const error = vi.spyOn(toast, 'error');
 
-    await useSystemStore().draftEditsLost({ error: 'Changes have been lost' });
+    useSystemStore().draftEditsLost({ error: 'Changes have been lost' });
 
     expect(error).toHaveBeenCalledWith('Changes have been lost', {
       duration: 0,
