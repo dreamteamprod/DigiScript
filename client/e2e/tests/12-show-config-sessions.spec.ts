@@ -11,6 +11,7 @@ import {
   confirmModal,
   waitForModalClosed,
   confirmDialog,
+  networkSwitch,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -111,4 +112,43 @@ test('the finished session appears in the Sessions list', async () => {
       { locator: cell(3), text: '03:16:34' },
     ],
   });
+});
+
+// ── Reconnecting ─────────────────────────────────────────────────────────
+
+test('a client which reconnects catches up with a session started or stopped', async ({
+  browser,
+}) => {
+  const awayCtx = await newContext(browser);
+  try {
+    const away = await awayCtx.newPage();
+    const network = await networkSwitch(away);
+    await loginAsAdmin(away);
+    await away.goto(`${UI_BASE}/show-config`);
+    await waitForAppReady(away);
+    const editShow = away.locator('button:has-text("Edit Show")');
+    await expect(editShow).toBeEnabled();
+
+    await network.disconnect();
+    await page.goto(`${UI_BASE}/show-config/sessions`);
+    await waitForAppReady(page);
+    await page.click('button.btn-success:has-text("Start Session")');
+    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+    await network.reconnect();
+
+    await expect(editShow).toBeDisabled();
+    // It is told of the session, but not taken away from what it was doing
+    await expect(away).toHaveURL(`${UI_BASE}/show-config`);
+
+    await network.disconnect();
+    await page.locator('text=Live Config').click();
+    await page.click('button:has-text("Stop Session")');
+    await confirmDialog(page);
+    await expect(page.locator('a:has-text("Live")')).toHaveClass(/disabled/, { timeout: 10_000 });
+    await network.reconnect();
+
+    await expect(editShow).toBeEnabled();
+  } finally {
+    await awayCtx.close();
+  }
 });

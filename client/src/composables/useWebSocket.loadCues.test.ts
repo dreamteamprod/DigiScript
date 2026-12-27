@@ -4,6 +4,8 @@ import { watch } from 'vue';
 import { toast } from '@/js/toast';
 import { resetReconnectStateForTests, useWebSocket } from './useWebSocket';
 import { useScriptStore } from '@/stores/script';
+import { useShowStore } from '@/stores/show';
+import { useUserStore } from '@/stores/user';
 import { useWebSocketStore } from '@/stores/websocket';
 import { getEventChannel, markEventChannelsStale, resetEventChannels } from '@/js/eventChannel';
 
@@ -304,5 +306,102 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
       socket.readyState = FakeWebSocket.OPEN;
       vi.useRealTimers();
     }
+  });
+});
+
+describe('reloading what a disconnected client missed', () => {
+  const session = { id: 3, client_internal_id: null };
+  let fetched: string[];
+
+  const open = () => FakeWebSocket.instances.at(-1)!;
+
+  /** Close the live socket, let the reconnect timer run, and open the new one. */
+  async function reconnect({ errored = false } = {}): Promise<void> {
+    const old = open();
+    if (errored) old.onerror?.();
+    old.readyState = 3;
+    old.onclose?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(open()).not.toBe(old);
+    open().onopen?.();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  /** The server accepting the socket, which clears the count of errors. */
+  const authenticate = () =>
+    open().onmessage?.({ data: JSON.stringify({ OP: 'WS_AUTH_SUCCESS', DATA: {} }) });
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    fetched = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        fetched.push(new URL(url).pathname);
+        return {
+          ok: true,
+          json: async () =>
+            url.endsWith('/user/settings')
+              ? { cue_position_right: true }
+              : { sessions: [session], current_session: session, current_interval: null },
+        };
+      })
+    );
+    setActivePinia(createPinia());
+    resetEventChannels();
+    resetReconnectStateForTests();
+    useWebSocket().connect();
+    open().onopen?.();
+    // Earlier tests leave errors behind, which would make a later close look like one
+    authenticate();
+    await vi.advanceTimersByTimeAsync(0);
+    useShowStore();
+    useUserStore().authToken = 'token';
+  });
+
+  afterEach(async () => {
+    authenticate();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('fetches nothing when the first socket opens', () => {
+    expect(fetched).toEqual([]);
+  });
+
+  it.each([
+    ['a clean close', false],
+    ['an error', true],
+  ])('loads a session which started before a reconnect after %s', async (_, errored) => {
+    await reconnect({ errored });
+
+    expect(useShowStore().currentSession).toEqual(session);
+  });
+
+  it('refetches the user settings on a reconnect', async () => {
+    await reconnect();
+
+    expect(useUserStore().userSettings).toEqual({ cue_position_right: true });
+  });
+
+  it('asks for no user settings when signed out, but still loads the session', async () => {
+    useUserStore().authToken = null;
+
+    await reconnect();
+
+    expect(fetched).toEqual(['/api/v1/show/sessions']);
+  });
+
+  it('reloads both even if the reconnect toast throws', async () => {
+    vi.mocked(toast.success).mockImplementationOnce(() => {
+      throw new Error('toast failed');
+    });
+
+    await reconnect({ errored: true });
+
+    expect(useShowStore().currentSession).toEqual(session);
+    expect(useUserStore().userSettings).toEqual({ cue_position_right: true });
   });
 });

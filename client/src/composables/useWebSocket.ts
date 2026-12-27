@@ -206,6 +206,19 @@ async function dispatchAction(action: string, data: Record<string, unknown>): Pr
   log.debug(`No handler for WS action: ${action}`);
 }
 
+/**
+ * Fetch again what the server only announces once, so a client which was disconnected at the
+ * time has missed: a show session starting or stopping, and saved user settings.
+ */
+function reloadAfterReconnect(): void {
+  const userStore = useUserStore();
+  // Never rejects, and retries by itself
+  if (userStore.authToken) void userStore.getUserSettings();
+  useShowStore()
+    .getShowSessionData()
+    .catch((e) => log.error('Unable to reload the show session after reconnecting:', e));
+}
+
 function connect(): void {
   const wsStore = useWebSocketStore();
 
@@ -219,12 +232,15 @@ function connect(): void {
   const socket = new WebSocket(wsURL);
   ws = socket;
 
-  ws.onopen = async () => {
+  ws.onopen = () => {
     // First, and outside the try, so nothing below can leave the channels offline or skip the
-    // reload. Any reconnect, clean close included, may have lost events. (`markStale` guards
-    // each listener, so neither call throws.)
+    // reloads. Any reconnect, clean close included, may have lost messages. (`markStale` guards
+    // each listener, so neither channel call throws.)
     markEventChannelsConnected();
-    if (hasConnected) markEventChannelsStale();
+    if (hasConnected) {
+      markEventChannelsStale();
+      reloadAfterReconnect();
+    }
     hasConnected = true;
     try {
       const attempts = Math.max(errorCount, tooBigCount);
@@ -239,12 +255,6 @@ function connect(): void {
         stableTimer = null;
         tooBigCount = 0;
       }, STABLE_CONNECTION_MS);
-      if (wasErrored) {
-        const showStore = useShowStore();
-        if (showStore.currentSession != null) {
-          await showStore.getShowSessionData();
-        }
-      }
     } catch (e) {
       log.error('Error in WebSocket onopen handler:', e);
     }
