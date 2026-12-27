@@ -1057,10 +1057,26 @@ describe('ScriptEditor', () => {
       );
     });
 
-    it('resumes autosave when editing is entered again', async () => {
+    it('resumes autosave after editing is stopped and started again', async () => {
       enableAutosave();
       const { w, save } = await mountWithThreeChangedPages();
       save.mockResolvedValueOnce(rejected);
+      await vm(w).autosave();
+
+      await (w.vm as unknown as { stopEditing: () => Promise<boolean> }).stopEditing();
+      const config = useScriptConfigStore();
+      config.setEditStatus({ canRequestEdit: false, currentEditor: 'me' });
+      await flushPromises();
+      vm(w).onLineChange(0, makeLine(1, { act_id: 7 }));
+      await vm(w).autosave();
+
+      expect(save).toHaveBeenCalledTimes(2);
+    });
+
+    it('stays paused if the lock drops and returns without editing being stopped', async () => {
+      enableAutosave();
+      const { w, save } = await mountWithThreeChangedPages();
+      save.mockRejectedValueOnce(new TypeError('offline'));
       await vm(w).autosave();
 
       const config = useScriptConfigStore();
@@ -1070,7 +1086,44 @@ describe('ScriptEditor', () => {
       await flushPromises();
       await vm(w).autosave();
 
-      expect(save.mock.calls.length).toBeGreaterThan(1);
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays paused in an editor which is closed and reopened', async () => {
+      enableAutosave();
+      const { w, save } = await mountWithThreeChangedPages();
+      save.mockRejectedValueOnce(new TypeError('offline'));
+      await vm(w).autosave();
+      w.unmount();
+
+      const second = await mountEditor();
+      await vm(second).autosave();
+
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(second.find(paused).exists()).toBe(true);
+    });
+
+    it('leaves a reopened editor paused, with its edits, if the save fails after closing', async () => {
+      enableAutosave();
+      const { w, save } = await mountWithThreeChangedPages();
+      let fail: () => void = () => {};
+      save.mockImplementationOnce(
+        () => new Promise((_, reject) => (fail = () => reject(new TypeError('offline'))))
+      );
+      const saving = vm(w).saveScript();
+      await flushPromises();
+      w.unmount();
+      const second = await mountEditor();
+
+      fail();
+      await saving;
+      await flushPromises();
+      await vm(second).autosave();
+
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(second.find(paused).exists()).toBe(true);
+      expect(second.text()).not.toContain('An earlier save is still running');
+      expect(useScriptConfigStore().getTmpPage(1)[0].act_id).toBe(5);
     });
   });
 

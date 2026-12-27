@@ -80,6 +80,9 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     // because a save outlives the editor which started it, and a reopened editor must not
     // change the pages it is still working through.
     pageSave: null as { page: number; total: number } | null,
+    // Set when a failed page save must not be repeated without the user. Held here as the
+    // unsaved pages are, so that a reopened editor does not send them again by itself
+    autosavePaused: false,
     // Collab model fields, kept alongside the old single-editor editStatus above
     // rather than in the newer scriptDraft store, since GET_SCRIPT_CONFIG_STATUS can
     // only be handled by one store's action (useWebSocket dispatches by camelCase
@@ -203,6 +206,8 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       this.lineKeys = {};
       this.deletedLines = {};
       this.insertedLines = {};
+      // The changes which failed to save are gone
+      this.autosavePaused = false;
     },
 
     setCutMode(val: boolean): void {

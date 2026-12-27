@@ -69,7 +69,15 @@
           <small class="text-muted save-disabled-reason">{{ saveDisabledReason }}</small>
         </BCol>
       </BRow>
-      <BRow v-if="autosavePaused && autosaveEnabled && isEditor" class="script-row">
+      <BRow
+        v-if="
+          scriptConfigStore.autosavePaused &&
+          autosaveEnabled &&
+          isEditor &&
+          !scriptConfigStore.cutMode
+        "
+        class="script-row"
+      >
         <BCol cols="12" class="text-end">
           <small class="text-warning" data-testid="autosave-paused">
             Autosave is paused until the script is saved successfully
@@ -305,8 +313,6 @@ const navbarHeight = ref(56);
 const editingLines = ref(new Set<string>());
 const savingInProgress = ref(false);
 const saveError = ref<string | null>(null);
-/** Set when a failed save should not be repeated without the user (see shouldPauseAutosave). */
-const autosavePaused = ref(false);
 const curSavePage = ref(0);
 const totalSavePages = ref<number | null>(null);
 const changingPage = ref(false);
@@ -865,7 +871,7 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | SaveError> {
 function reportSaveFailure(failure: SaveFailure): void {
   saveError.value = describeSaveFailure(failure);
   toast.error(saveError.value);
-  if (shouldPauseAutosave(failure.status)) autosavePaused.value = true;
+  if (shouldPauseAutosave(failure.status)) scriptConfigStore.autosavePaused = true;
 }
 
 /** Saves every changed page in turn, stopping at the first which fails. */
@@ -886,7 +892,7 @@ async function savePages(maxPage: number): Promise<boolean> {
       return false;
     }
   }
-  autosavePaused.value = false;
+  scriptConfigStore.autosavePaused = false;
   return true;
 }
 
@@ -951,7 +957,9 @@ async function autosave(): Promise<void> {
   // editor, an invalid line) stays silent instead of claiming success for
   // nothing. saveScript()'s own copy of this guard stays as a backstop.
   if (isAutoSaving.value || savingInProgress.value || !canSave.value) return;
-  if (autosavePaused.value || earlierSaveRunning.value) return;
+  if (earlierSaveRunning.value) return;
+  // Only page saves pause autosave
+  if (scriptConfigStore.autosavePaused && !scriptConfigStore.cutMode) return;
   isAutoSaving.value = true;
   toast.info('Performing autosave...');
   try {
@@ -1169,10 +1177,7 @@ function onDeleteSelection(): void {
   clearSelection();
 }
 
-watch(isEditor, (now) => {
-  if (now) autosavePaused.value = false;
-  setupAutoSave();
-});
+watch(isEditor, () => setupAutoSave());
 // An earlier save drops a page which it could not reload
 watch(earlierSaveRunning, (running) => {
   if (!running && loaded.value && !pageLoaded.value) void retryPageLoad();
