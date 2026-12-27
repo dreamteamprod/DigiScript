@@ -3,7 +3,7 @@
     <BRow>
       <BCol>
         <template v-if="loaded">
-          <BForm @submit.prevent="handleSubmit" @reset.prevent="resetForm">
+          <BForm @submit.prevent="handleSubmit" @reset.prevent="discardChanges">
             <BFormGroup
               label-cols="4"
               label="Enable Script Autosave"
@@ -187,10 +187,7 @@ const defaultState = (): FormSettings => ({
   show_current_cue_footer: true,
 });
 
-/**
- * The fields this form edits, taken from the stored settings. The others are left out, so that
- * saving the form cannot put back an out of date value for them.
- */
+/** The fields this form edits, taken from the stored settings. */
 function formSettings(): FormSettings {
   const settings = { ...defaultState(), ...(userStore.userSettings as Partial<FormSettings>) };
   const keys = Object.keys(defaultState()) as Array<keyof FormSettings>;
@@ -243,6 +240,12 @@ function resetForm(): void {
   v$.value.$reset();
 }
 
+// Not from the store, which is behind a save whose reload failed
+function discardChanges(): void {
+  state.value = { ...savedSettings.value };
+  v$.value.$reset();
+}
+
 watch(() => userStore.userSettings, resetForm, { deep: true });
 
 onMounted(resetForm);
@@ -250,9 +253,10 @@ onMounted(resetForm);
 async function retryLoad(): Promise<void> {
   retrying.value = true;
   try {
-    await userStore.getUserSettings();
+    if (!(await userStore.getUserSettings())) toast.error('Unable to load your settings');
   } catch (error) {
     log.error('Unable to load user settings:', error);
+    toast.error('Unable to load your settings');
   } finally {
     retrying.value = false;
   }

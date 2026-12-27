@@ -121,6 +121,63 @@ describe('UserSettingsConfig', () => {
     ]);
   });
 
+  it('shows what the server holds once a save has been reloaded', async () => {
+    let server = { ...stored };
+    useUserStore().userSettings = { ...server };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') server = { ...server, ...JSON.parse(init.body as string) };
+        return { ok: true, json: async () => ({ ...server }) };
+      })
+    );
+    const wrapper = mount(UserSettingsConfig);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as Vm;
+
+    server.console_log_level = 'ERROR'; // changed elsewhere
+    vm.state.script_auto_save_interval = 20;
+    await wrapper.find('bform').trigger('submit');
+    await flushPromises();
+
+    expect(vm.state.console_log_level).toBe('ERROR');
+    expect(vm.state.script_auto_save_interval).toBe(20);
+  });
+
+  it('copes with a reload after a save which cannot reach the server', async () => {
+    useUserStore().userSettings = { ...stored };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') return { ok: true };
+        throw new TypeError('offline');
+      })
+    );
+    const errorHandler = vi.fn();
+    const wrapper = mount(UserSettingsConfig, { global: { config: { errorHandler } } });
+    await flushPromises();
+
+    (wrapper.vm as unknown as Vm).state.script_auto_save_interval = 20;
+    await wrapper.find('bform').trigger('submit');
+    await flushPromises();
+
+    expect(errorHandler).not.toHaveBeenCalled();
+  });
+
+  it('resets to the last saved values, even if they could not be reloaded', async () => {
+    const { wrapper, state, submit } = await mountWithSettings(true, false);
+    const vm = wrapper.vm as unknown as Vm;
+    state.script_auto_save_interval = 20;
+    await submit();
+
+    vm.state.cue_position_right = false;
+    await wrapper.find('bform').trigger('reset');
+    await flushPromises();
+
+    expect(vm.state.script_auto_save_interval).toBe(20);
+    expect(vm.state.cue_position_right).toBe(true);
+  });
+
   it.each([
     ['refuses', () => Promise.resolve({ ok: false, status: 500 })],
     ['cannot be reached', () => Promise.reject(new TypeError('offline'))],
@@ -135,6 +192,8 @@ describe('UserSettingsConfig', () => {
     await flushPromises();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(wrapper.find('bform').exists()).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith('Unable to load your settings');
+    expect(wrapper.find('bbutton').attributes('disabled')).toBe('false');
 
     fetchMock.mockResolvedValue({ ok: true, json: async () => stored } as never);
     await wrapper.find('bbutton').trigger('click');
@@ -151,18 +210,8 @@ describe('UserSettingsConfig', () => {
 
     const wrapper = mount(UserSettingsConfig);
     await flushPromises();
-    // The user changes one field and saves, if the form lets them
-    if (wrapper.find('bform').exists()) {
-      const vm = wrapper.vm as unknown as { state: { script_auto_save_interval: number } };
-      vm.state.script_auto_save_interval = 20;
-      await wrapper.find('bform').trigger('submit');
-      await flushPromises();
-    }
-
-    const sent = fetchMock.mock.calls
-      .filter(([, init]) => init?.method === 'PATCH')
-      .flatMap(([, init]) => Object.keys(JSON.parse(init.body as string)));
-    expect(sent.filter((key) => key !== 'script_auto_save_interval')).toEqual([]);
+    expect(wrapper.find('bform').exists()).toBe(false);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toEqual([]);
   });
 
   it('says so when the server cannot be reached', async () => {
