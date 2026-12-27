@@ -522,7 +522,11 @@ def align_line_acts(doc: pycrdt.Doc, scene_acts: dict[int, int]) -> None:
     )
     for page_array in page_arrays:
         for line in page_array:
-            act_id = scene_acts.get(line.get("scene_id"))
+            scene_id = line.get("scene_id")
+            # Anything else can't be looked up, and is left for the save to report
+            if not isinstance(scene_id, (int, float)):
+                continue
+            act_id = scene_acts.get(scene_id)
             if act_id and line.get("act_id") != act_id:
                 line["act_id"] = act_id
 

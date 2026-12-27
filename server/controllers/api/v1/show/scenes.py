@@ -14,6 +14,7 @@ from controllers.api.constants import (
     ERROR_NAME_MISSING,
     ERROR_PREVIOUS_SCENE_FOLLOWED,
     ERROR_SCENE_NOT_FOUND,
+    ERROR_SCRIPT_BEING_CUT,
     ERROR_SCRIPT_IN_USE,
     ERROR_SHOW_NOT_FOUND,
 )
@@ -24,6 +25,7 @@ from models.script import (
     ScriptLine,
     ScriptLineRevisionAssociation,
 )
+from models.session import Session as ClientSession
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
@@ -120,7 +122,8 @@ class SceneController(BaseAPIController):
             .where(ScriptLine.scene_id == scene.id)
             .values(act_id=act_id)
         )
-        # A compiled copy holds the old act, and is rebuilt when next needed
+        # A compiled copy holds the old act. Removed here, so that one can't be
+        # served if rebuilding it fails
         session.execute(
             delete(CompiledScript).where(CompiledScript.revision_id.in_(changed))
         )
@@ -437,6 +440,14 @@ class SceneController(BaseAPIController):
                         if room_manager.has_open_draft(session, show.id):
                             self.set_status(409)
                             await self.finish({"message": ERROR_SCRIPT_IN_USE})
+                            return
+                        # A move closes the script room, which would take a
+                        # cutter's lock and discard their unsaved cuts
+                        if session.scalars(
+                            select(ClientSession).where(ClientSession.is_cutting)
+                        ).first():
+                            self.set_status(409)
+                            await self.finish({"message": ERROR_SCRIPT_BEING_CUT})
                             return
                         moved_lines = self._move_lines(session, entry, act_id)
                         self._unlink_from_act(session, entry)

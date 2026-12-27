@@ -38,7 +38,7 @@ TABLES = (
 class TestAlignScriptLineActsMigration(TestCase):
     def _upgrade(self, lines, revisions):
         """
-        Run the migration on two scenes, 1 in act 1 and 2 in act 2.
+        Run the migration on three scenes, 1 in act 1, 2 in act 2 and 3 in no act.
 
         :param lines: ``{line_id: (act_id, scene_id)}``
         :param revisions: ``{revision_id: [line_id]}``, each with a compiled script
@@ -53,7 +53,8 @@ class TestAlignScriptLineActsMigration(TestCase):
                 conn.execute(sa.text("INSERT INTO shows VALUES (1, 'Show')"))
                 conn.execute(
                     sa.text(
-                        "INSERT INTO scene VALUES (1, 1, 'One', 1), (2, 2, 'Two', 1)"
+                        "INSERT INTO scene VALUES (1, 1, 'One', 1), (2, 2, 'Two', 1), "
+                        "(3, NULL, 'Three', 1)"
                     )
                 )
                 for line_id, (act_id, scene_id) in lines.items():
@@ -93,6 +94,10 @@ class TestAlignScriptLineActsMigration(TestCase):
     def test_lines_without_a_scene_are_left_alone(self):
         lines, _ = self._upgrade({1: (1, None)}, {})
         self.assertEqual({1: (1, None)}, lines)
+
+    def test_lines_of_a_scene_without_an_act_keep_theirs(self):
+        lines, _ = self._upgrade({1: (1, 3)}, {})
+        self.assertEqual({1: (1, 3)}, lines)
 
     def test_only_compiled_scripts_of_changed_revisions_are_dropped(self):
         # Revisions 1 and 2 share the moved line

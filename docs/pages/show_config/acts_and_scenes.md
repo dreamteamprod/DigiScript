@@ -16,7 +16,9 @@ After adding acts, you'll see them listed in the acts overview:
 
 You can use the **Edit** and **Delete** buttons to manage existing acts.
 
-An act can't be deleted while the script has lines in it or in any of its scenes. This includes lines in older [script revisions](../script_config.md), and the message names the revisions which have them. To delete the act, first delete those lines or move them to another act in each of those revisions. You can only edit the current revision, so load each one in turn on the **Revisions** tab, or delete the revisions you no longer need. The first revision can't be deleted.
+An act can't be deleted while the script has lines in it or in any of its scenes. This includes lines in older [script revisions](../script_config.md), and the message names the revisions which have them.
+
+The simplest way to delete such an act is to [move its scenes](#configuring-scenes) to another act first, which takes their lines with them in every revision at once. Otherwise, the lines have to be deleted, or moved with **Move to Scene** in the script editor, in each revision which has them. **Move to Scene** works on one page at a time, and only offers acts between that of the line before your selection and that of the line after it. You can only edit the current revision, so load each one in turn on the **Revisions** tab, or delete the revisions you no longer need. The first revision can't be deleted.
 
 An act also can't be deleted while anyone is editing the script [collaboratively](../script_config.md), or while there is an unsaved draft. Save or discard the changes and stop editing first.
 
@@ -44,7 +46,7 @@ When you delete a scene, the scenes on either side of it are joined up. If it wa
 
 You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If you leave **Previous Scene** empty, it goes at the end of the new act, or becomes its first scene if the act has none.
 
-The scene's script lines move to the new act with it, in every revision. They stay where they are in the script, so check the script afterwards: if the scene was in the middle of the old act, the script now goes from the old act to the new one and back again. A scene can't be moved to another act while the script is being edited collaboratively or has an unsaved draft.
+The scene's script lines move to the new act with it, in every revision. They stay where they are in the script, so check the script afterwards: if the scene was in the middle of the old act, the script now goes from the old act to the new one and back again. A scene can't be moved to another act while the script is being edited collaboratively or has an unsaved draft, or while someone is cutting it.
 
 When upgrading, DigiScript removes links between scenes in different acts and repairs the order where it can. If you moved scenes between acts in an earlier version, check that each act has the right scene in the **First Scene** table and that the **Previous Scene** column is correct.
 

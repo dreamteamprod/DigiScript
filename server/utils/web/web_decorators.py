@@ -130,15 +130,21 @@ def holds_script_lock(
     """Run a handler while no collaborative draft can be opened, saved or discarded.
 
     For handlers which change something a draft refers to, and so must still be
-    true that there is no draft when they commit.
+    true that there is no draft when they commit. Waiting for the lock takes time,
+    so a live session is checked for again once it is held: ``no_live_session``
+    only saw the show as it was when the request arrived.
 
-    :param method: The async request handler.
+    :param method: The async request handler. Must be inside ``requires_show``.
     :returns: The handler, run under the room manager's lock.
     """
 
     @functools.wraps(method)
     async def wrapper(self: BaseController, *args, **kwargs):
         async with self.application.room_manager.script_lock:
+            with self.make_session() as session:
+                show = session.get(Show, self.get_current_show()["id"])
+                if show and show.current_session_id:
+                    raise HTTPError(409, log_message="Current session in progress")
             await method(self, *args, **kwargs)
 
     return wrapper

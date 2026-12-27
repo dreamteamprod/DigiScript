@@ -1,16 +1,20 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pycrdt
 import tornado.escape
 from sqlalchemy import select
+from tornado.testing import gen_test
 
 from digi_server.logger import get_logger
 from models.script import CompiledScript, ScriptLine
 from models.script_draft import ScriptDraft
+from models.session import Session as ClientSession
+from models.session import ShowSession
 from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
-from test.helpers.script_fixtures import ScriptedShow
+from test.helpers.script_fixtures import ScriptedShow, create_show_script_revision
 from utils.show.chain import walk_chain
 
 
@@ -650,14 +654,25 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self.assertEqual(200, self._move("Y", "1", "Renamed").code)
 
-    def test_move_tells_clients_to_reload_and_recompiles(self):
+    def test_move_reloads_every_page_and_rebuilds_every_revision(self):
         self.write_page(("1", "Y"))
+        self.write_page(("1", "Y"), page=2)
+        first_revision = self.revision_id
+        self.new_revision()
+        revisions = {first_revision, self.revision_id}
         with (
             patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send,
             patch.object(
                 CompiledScript, "compile_script", new_callable=AsyncMock
             ) as compile_script,
         ):
+            with self._app.get_db().sessionmaker() as session:
+                for revision_id in revisions:
+                    compiled = session.get(CompiledScript, revision_id)
+                    if not compiled:
+                        session.add(CompiledScript(revision_id=revision_id))
+                session.commit()
+
             self.assertEqual(200, self._move("Y", "2").code)
 
         pages = [
@@ -665,8 +680,12 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
             for call in send.await_args_list
             if call.args[1] == "SCRIPT_PAGE_CHANGED"
         ]
-        self.assertEqual([{"page": 1}], pages)
-        compile_script.assert_called_once_with(self._app, self.revision_id)
+        self.assertEqual([{"page": 1}, {"page": 2}], pages)
+        self.assertEqual(
+            revisions, {call.args[1] for call in compile_script.call_args_list}
+        )
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual([], session.scalars(select(CompiledScript)).all())
 
     def test_stale_classic_save_after_a_move_keeps_the_new_act(self):
         self.write_page(("1", "Y"))
@@ -714,3 +733,94 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self._assert_refused(self._move("Y", "2"), "being edited")
         self._assert_refused(self._delete_scene("Y"), "being edited")
+
+    def test_move_refused_while_someone_is_cutting(self):
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        # A cutter is only a viewer of the room
+        room.add_client(MagicMock(internal_id="cutter"), "viewer")
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ClientSession(internal_id="cutter", is_cutting=True))
+            session.commit()
+
+        self._assert_refused(self._move("Y", "2"), "cutting")
+
+        self.assertIs(room, manager.get_active_room())
+        with self._app.get_db().sessionmaker() as session:
+            self.assertTrue(session.get(ClientSession, "cutter").is_cutting)
+        self.assertEqual(200, self._move("Y", "1", "Renamed").code)
+
+    def test_another_shows_draft_does_not_block_changes(self):
+        with self._app.get_db().sessionmaker() as session:
+            _, _, revision = create_show_script_revision(session)
+            session.add(ScriptDraft(revision_id=revision.id, data_path="x"))
+            session.commit()
+
+        self.assertEqual(200, self._move("Y", "2").code)
+        self.assertEqual(200, self._delete_scene("X").code)
+
+    async def _request_while_locked(self, method, path, body, while_waiting=None):
+        """Send a request while the script lock is held, check that it waits for the
+        lock, then release it.
+        """
+        async with self._app.room_manager.script_lock:
+            pending = asyncio.ensure_future(
+                self.http_client.fetch(
+                    self.get_url(path),
+                    method=method,
+                    body=None if body is None else tornado.escape.json_encode(body),
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    raise_error=False,
+                )
+            )
+            done, _ = await asyncio.wait({pending}, timeout=0.5)
+            self.assertFalse(done, "The request did not wait for the script lock")
+            if while_waiting:
+                while_waiting()
+        return await pending
+
+    def _move_body(self):
+        return {
+            "scene_id": self.scenes["Y"],
+            "name": "Y",
+            "act_id": self.acts["2"],
+            "previous_scene_id": None,
+        }
+
+    @gen_test
+    async def test_move_waits_for_the_script_lock(self):
+        response = await self._request_while_locked(
+            "PATCH", "/api/v1/show/scene", self._move_body()
+        )
+        self.assertEqual(200, response.code)
+
+    @gen_test
+    async def test_delete_waits_for_the_script_lock(self):
+        response = await self._request_while_locked(
+            "DELETE", f"/api/v1/show/scene?id={self.scenes['Y']}", None
+        )
+        self.assertEqual(200, response.code)
+
+    @gen_test
+    async def test_move_refused_if_a_live_session_starts_while_it_waits(self):
+        def start_session():
+            with self._app.get_db().sessionmaker() as session:
+                live = ShowSession(
+                    show_id=self.show_id, script_revision_id=self.revision_id
+                )
+                session.add(live)
+                session.flush()
+                session.get(Show, self.show_id).current_session_id = live.id
+                session.commit()
+
+        response = await self._request_while_locked(
+            "PATCH", "/api/v1/show/scene", self._move_body(), start_session
+        )
+
+        self.assertEqual(409, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                self.acts["1"], session.get(Scene, self.scenes["Y"]).act_id
+            )

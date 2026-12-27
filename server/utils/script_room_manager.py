@@ -634,7 +634,8 @@ class RoomManager:
         # Serializes every operation that creates, saves, discards, checkpoints or
         # closes the active room: get_or_create_room, save_room, discard_room,
         # discard_active_room, close_active_room/_close_active_room_locked, and
-        # checkpoint_if_dirty. Without this, e.g. a discard's _delete_draft could
+        # checkpoint_if_dirty. The act and scene handlers which must not overlap a
+        # draft hold it too, through ``script_lock``. Without this, e.g. a discard's _delete_draft could
         # race a save's own _delete_draft, or a periodic maintenance checkpoint
         # could fire mid-discard and write the just-discarded content straight
         # back to a new draft file. `asyncio.Lock` is not reentrant: any method
@@ -650,7 +651,8 @@ class RoomManager:
         return self._room_lock
 
     def has_open_draft(self, session: DigiDBSession, show_id: int) -> bool:
-        """Whether any revision of a show's script has a draft, or edits in a room.
+        """Whether a room has an editor or unsaved edits, or any revision of a show's
+        script has a stored draft.
 
         :param session: Active SQLAlchemy session.
         :param show_id: ID of the show.
@@ -1001,7 +1003,7 @@ class RoomManager:
     async def _close_active_room_locked(self):
         """``close_active_room()``'s body. Callers that already hold
         ``_room_lock`` (``get_or_create_room``, ``discard_room``,
-        ``discard_active_room``) must call this directly — ``asyncio.Lock`` is
+        ``discard_active_room``, ``close_idle_room``) must call this directly — ``asyncio.Lock`` is
         not reentrant, so going through ``close_active_room()`` from inside the
         lock would deadlock.
 

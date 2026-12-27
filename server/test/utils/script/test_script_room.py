@@ -2560,3 +2560,26 @@ class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
 
         line = doc.get("pages", type=pycrdt.Map)["1"][0]
         self.assertEqual(self.new_act_id, line["act_id"])
+
+    @gen_test
+    async def test_loading_the_draft_aligns_later_pages_past_a_malformed_scene(self):
+        stored = self._stale_doc()
+        pages = stored.get("pages", type=pycrdt.Map)
+        _add_line_to_doc(stored, "2", str(uuid.uuid4()), scene_id=self.scene_id)
+        pages["1"][0]["scene_id"] = pycrdt.Map({"not": "a scene"})
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(stored.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+
+        # Not discarded as corrupt, so the unsaved line is still there
+        later = doc.get("pages", type=pycrdt.Map)["2"]
+        self.assertEqual(self.new_act_id, later[0]["act_id"])

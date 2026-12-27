@@ -1,7 +1,9 @@
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 import tornado.escape
 from sqlalchemy import select
+from tornado.testing import gen_test
 
 from models.script import ScriptLine
 from models.script_draft import ScriptDraft
@@ -397,3 +399,19 @@ class TestActScriptLines(ScriptedShow, DigiScriptTestCase):
         self.assertEqual(200, self._delete_act("2").code)
 
         self.assertEqual(before, self.stored_script())
+
+    @gen_test
+    async def test_delete_waits_for_the_script_lock(self):
+        async with self._app.room_manager.script_lock:
+            pending = asyncio.ensure_future(
+                self.http_client.fetch(
+                    self.get_url(f"/api/v1/show/act?id={self.acts['2']}"),
+                    method="DELETE",
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    raise_error=False,
+                )
+            )
+            done, _ = await asyncio.wait({pending}, timeout=0.5)
+            self.assertFalse(done, "The request did not wait for the script lock")
+
+        self.assertEqual(200, (await pending).code)

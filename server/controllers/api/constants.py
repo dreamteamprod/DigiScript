@@ -125,6 +125,9 @@ ERROR_CANNOT_MERGE_SAME_CHARACTER = (
 ERROR_SCRIPT_DRAFT_ACTIVE = (
     "409 cannot modify script while collaborative edit in progress"
 )
+ERROR_SCRIPT_BEING_CUT = (
+    "Someone is cutting the script. Ask them to stop cutting, then try again"
+)
 ERROR_SCRIPT_IN_USE = (
     "The script is being edited or has an unsaved draft. Save or discard the "
     "changes and stop editing, then try again"
