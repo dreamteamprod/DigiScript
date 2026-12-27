@@ -2485,3 +2485,16 @@ class TestRoomManagerDraftWhichOutlivedItsSave(_ScriptTestSetup):
         room.remove_client(ws)
         with self._app.get_db().sessionmaker() as session:
             return _revision_is_locked(session, self._app, self.revision_id)
+
+    @gen_test
+    async def test_edits_without_a_draft_record_are_unsaved_changes(self):
+        self._seed_chain([1])
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        self.assertFalse(await manager.has_unsaved_changes())
+
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.scalar(select(ScriptDraft)))
+        self.assertTrue(await manager.has_unsaved_changes())
