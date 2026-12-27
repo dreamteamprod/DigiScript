@@ -118,7 +118,7 @@ describe('usePagination', () => {
     });
 
     it('forgets earlier picks once a reply matches, even if the stored size never changed', async () => {
-      stubSave().mockRejectedValueOnce(new TypeError('offline'));
+      stubSave();
       await receiveSettings({ config_acts: 15 });
       const { perPage } = usePagination(15, 'config_acts');
       perPage.value = 10;
@@ -128,6 +128,19 @@ describe('usePagination', () => {
       await receiveSettings({ config_acts: 10 });
 
       expect(perPage.value).toBe(10);
+    });
+
+    it('takes a size chosen elsewhere which could not be saved here', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+      await receiveSettings({ config_acts: 15 });
+      const { perPage } = usePagination(15, 'config_acts');
+      perPage.value = 25;
+      perPage.value = 50;
+      await flushPromises();
+
+      await receiveSettings({ config_acts: 25 });
+
+      expect(perPage.value).toBe(25);
     });
 
     it('goes back to the default, without saving, when the stored size goes', async () => {

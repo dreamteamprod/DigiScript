@@ -50,7 +50,10 @@ export function usePagination(defaultPerPage = 15, tableKey?: string) {
       size.value = value;
       if (tableKey) {
         ownPicks.add(value);
-        userStore.updateTablePageSize(tableKey, value);
+        void userStore.updateTablePageSize(tableKey, value).then((saved) => {
+          // No reply will carry a choice which was not saved
+          if (!saved) ownPicks.delete(value);
+        });
       }
     },
   });
