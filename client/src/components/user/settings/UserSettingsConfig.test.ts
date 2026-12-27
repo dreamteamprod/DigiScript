@@ -165,7 +165,7 @@ describe('UserSettingsConfig', () => {
   });
 
   it('resets to the last saved values, even if they could not be reloaded', async () => {
-    const { wrapper, state, submit } = await mountWithSettings(true, false);
+    const { wrapper, state, submit, sentBodies } = await mountWithSettings(true, false);
     const vm = wrapper.vm as unknown as Vm;
     state.script_auto_save_interval = 20;
     await submit();
@@ -176,6 +176,11 @@ describe('UserSettingsConfig', () => {
 
     expect(vm.state.script_auto_save_interval).toBe(20);
     expect(vm.state.cue_position_right).toBe(true);
+
+    // An edit made after a reset still counts as a change
+    vm.state.character_mru_sort = true;
+    await submit();
+    expect(sentBodies()[1]).toEqual({ character_mru_sort: true });
   });
 
   it.each([
