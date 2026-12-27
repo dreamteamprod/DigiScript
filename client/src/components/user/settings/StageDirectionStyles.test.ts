@@ -111,4 +111,65 @@ describe('StageDirectionStyles (user settings)', () => {
 
     expect(addOverride).toHaveBeenCalledWith({ styleId: style.id, ...expected });
   });
+
+  async function mountDefaultModal(userSettings: Record<string, unknown>) {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal('fetch', fetchMock);
+    useUserStore().userSettings = userSettings;
+    const wrapper = mount(StageDirectionStyles, { global: { stubs: { BModal: BModalStub } } });
+    await flushPromises();
+    const modal = wrapper
+      .findAllComponents(BModalStub)
+      .find((m) => m.props('title') === 'Customise Default Stage Direction Style')!;
+    const open = () => modal.vm.$emit('show');
+    const ok = async () => {
+      modal.vm.$emit('ok', { preventDefault() {} });
+      await flushPromises();
+    };
+    const sentBodies = () =>
+      fetchMock.mock.calls
+        .filter(([, init]) => init?.method === 'PATCH')
+        .map(([, init]) => JSON.parse(init.body as string));
+    return { wrapper, modal, open, ok, sentBodies };
+  }
+
+  type Vm = { defaultFormState: { backgroundColour: string } };
+
+  const colours = {
+    default_sd_background_colour: '#111111',
+    default_sd_text_colour: '#222222',
+  };
+
+  it('does not overwrite stored colours when the settings have not loaded', async () => {
+    const { wrapper, open, ok, sentBodies } = await mountDefaultModal({});
+
+    open();
+    await ok();
+
+    expect(sentBodies()).toEqual([]);
+    expect(wrapper.text()).toContain('Your settings could not be loaded');
+  });
+
+  it('sends nothing when the default style is not changed', async () => {
+    const { open, ok, sentBodies } = await mountDefaultModal({
+      default_sd_background_colour: null,
+      default_sd_text_colour: null,
+    });
+
+    open();
+    await ok();
+
+    expect(sentBodies()).toEqual([]);
+  });
+
+  it('sends only the colour which was changed', async () => {
+    const { wrapper, open, ok, sentBodies } = await mountDefaultModal(colours);
+
+    open();
+    await flushPromises();
+    (wrapper.vm as unknown as Vm).defaultFormState.backgroundColour = '#333333';
+    await ok();
+
+    expect(sentBodies()).toEqual([{ default_sd_background_colour: '#333333' }]);
+  });
 });

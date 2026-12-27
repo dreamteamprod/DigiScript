@@ -401,6 +401,23 @@ test('can add a cue group from the live view', async () => {
   await expect(leaderPage.locator('.cue-group-btn').first()).toContainText('LX 200 - LX 202');
 });
 
+test('current cue footer is shown while the user settings cannot be loaded', async ({
+  browser,
+}) => {
+  const context = await newContext(browser);
+  try {
+    const page = await context.newPage();
+    await loginAs(page, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
+    await page.route('**/api/v1/user/settings', (route) => route.fulfill({ status: 500 }));
+    await page.reload();
+    await waitForAppReady(page);
+    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+    await expect(page.locator('.current-cue-footer')).toBeInViewport({ timeout: 15_000 });
+  } finally {
+    await context.close();
+  }
+});
+
 test('current cue footer still shows exactly one badge for the cue type after grouped cues are added', async () => {
   // Grouped cues are tracked individually — the footer collapses to the single most
   // recently passed cue of that type, whichever one that ends up being.

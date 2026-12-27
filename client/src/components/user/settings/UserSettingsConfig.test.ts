@@ -231,4 +231,48 @@ describe('UserSettingsConfig', () => {
 
     expect(toast.error).toHaveBeenCalledWith('Unable to save settings');
   });
+
+  async function refetch(changes: Record<string, unknown>) {
+    const userStore = useUserStore();
+    userStore.userSettings = { ...userStore.userSettings, ...changes };
+    await flushPromises();
+  }
+
+  it('keeps unsubmitted edits, and updates the other fields, on a refetch', async () => {
+    const { wrapper, submit, sentBodies } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    vm.state.script_auto_save_interval = 20;
+
+    await refetch({ table_page_sizes: { config_cast: 10 }, console_log_level: 'DEBUG' });
+
+    expect(vm.state.script_auto_save_interval).toBe(20);
+    expect(vm.state.console_log_level).toBe('DEBUG');
+    await submit();
+    expect(sentBodies()).toEqual([{ script_auto_save_interval: 20 }]);
+  });
+
+  it('keeps an edit to a field changed elsewhere, and resets to the newer value', async () => {
+    const { wrapper } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    vm.state.script_auto_save_interval = 20;
+
+    await refetch({ script_auto_save_interval: 30 });
+    expect(vm.state.script_auto_save_interval).toBe(20);
+
+    await wrapper.find('bform').trigger('reset');
+    expect(vm.state.script_auto_save_interval).toBe(30);
+  });
+
+  it('discards unsubmitted edits when the settings are cleared', async () => {
+    const { userStore, wrapper } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    vm.state.script_auto_save_interval = 20;
+
+    userStore.userSettings = {};
+    await flushPromises();
+    userStore.userSettings = { ...stored };
+    await flushPromises();
+
+    expect(vm.state.script_auto_save_interval).toBe(15);
+  });
 });

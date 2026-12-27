@@ -18,7 +18,9 @@ The Settings tab allows you to configure personal preferences for your DigiScrip
 
 Press **Submit** to save. Only the settings you have changed are saved.
 
-If your settings could not be loaded, the tab shows an error in place of the form, so that the stored values cannot be overwritten. Press **Retry** to load them again.
+If your settings are saved somewhere else while you are editing, for example in another tab or on another device, the form updates to match. Fields you have changed but not yet submitted keep your value, even if that field was also changed elsewhere: **Submit** saves your value, and **Reset** shows the newer saved one.
+
+If your settings could not be loaded, the tab shows an error in place of the form, so that the stored values cannot be overwritten. DigiScript keeps trying to load them in the background, or you can press **Retry**. Until they load, DigiScript uses the default settings, so script autosave is on and the current cue footer is shown, even if you have turned them off.
 
 #### Script Autosave
 
@@ -56,9 +58,11 @@ To customize the default style:
 2. Use the **Background Colour** picker to choose your preferred background colour
 3. Optionally enable **Override text colour** and pick a custom text colour
 4. A live preview updates as you make changes
-5. Click **OK** to save
+5. Click **OK** to save. Only the colours you have changed are saved.
 
 To revert to the original dark blue default, click **Reset to Default**.
+
+As on the **Settings** tab, if your settings could not be loaded, this section shows an error and a **Retry** button in place of **Customise** and **Reset to Default**.
 
 #### Per-Style Overrides
 

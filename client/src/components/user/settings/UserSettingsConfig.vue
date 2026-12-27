@@ -133,15 +133,7 @@
             </BButtonGroup>
           </BForm>
         </template>
-        <div v-else class="text-center">
-          <BAlert variant="danger" :model-value="true">
-            Your settings could not be loaded, so they cannot be edited.
-          </BAlert>
-          <BButton variant="primary" :disabled="retrying" @click="retryLoad">
-            <BSpinner v-if="retrying" small class="me-1" />
-            Retry
-          </BButton>
-        </div>
+        <SettingsNotLoaded v-else />
       </BCol>
     </BRow>
   </BContainer>
@@ -159,6 +151,8 @@ import { useUserStore } from '@/stores/user';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { notNull, notNullAndGreaterThanZero } from '@/js/customValidators';
 import { TEXT_ALIGNMENT } from '@/constants/textAlignment';
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
+import SettingsNotLoaded from '@/components/user/settings/SettingsNotLoaded.vue';
 import type { UserSettings } from '@/types/api/user';
 import { toast } from '@/js/toast';
 
@@ -167,8 +161,7 @@ const { validationState } = useFormValidation();
 
 // The form is only offered once the settings have arrived, as otherwise it would show, and
 // could save, its own defaults
-const loaded = computed(() => !isEmpty(userStore.userSettings));
-const retrying = ref(false);
+const loaded = computed(() => userStore.userSettingsLoaded);
 
 // The settings this form edits; the rest of UserSettings is managed elsewhere
 type FormSettings = Omit<
@@ -176,16 +169,7 @@ type FormSettings = Omit<
   'table_page_sizes' | 'default_sd_text_colour' | 'default_sd_background_colour'
 >;
 
-const defaultState = (): FormSettings => ({
-  enable_script_auto_save: true,
-  script_auto_save_interval: 10,
-  cue_position_right: false,
-  script_text_alignment: TEXT_ALIGNMENT.CENTER,
-  console_log_level: 'WARN',
-  character_mru_sort: false,
-  character_combined_dropdown: false,
-  show_current_cue_footer: true,
-});
+const defaultState = (): FormSettings => ({ ...DEFAULT_USER_SETTINGS });
 
 /** The fields this form edits, taken from the stored settings. */
 function formSettings(): FormSettings {
@@ -246,21 +230,24 @@ function discardChanges(): void {
   v$.value.$reset();
 }
 
-watch(() => userStore.userSettings, resetForm, { deep: true });
+/**
+ * Settings are refetched after any save, including one made elsewhere, so fields with
+ * unsubmitted edits keep them while the others update.
+ */
+function mergeSettings(): void {
+  // Cleared at logout, when edits must not carry over to whoever signs in next
+  const edits = loaded.value ? changedSettings() : {};
+  if (isEmpty(edits)) {
+    resetForm();
+    return;
+  }
+  savedSettings.value = formSettings();
+  state.value = { ...formSettings(), ...edits };
+}
+
+watch(() => userStore.userSettings, mergeSettings, { deep: true });
 
 onMounted(resetForm);
-
-async function retryLoad(): Promise<void> {
-  retrying.value = true;
-  try {
-    if (!(await userStore.getUserSettings())) toast.error('Unable to load your settings');
-  } catch (error) {
-    log.error('Unable to load user settings:', error);
-    toast.error('Unable to load your settings');
-  } finally {
-    retrying.value = false;
-  }
-}
 
 /** Sending only these means that out of date values in the form cannot overwrite newer ones. */
 function changedSettings(): Partial<FormSettings> {
@@ -292,11 +279,7 @@ async function handleSubmit(): Promise<void> {
     toast.success('Saved settings');
     // Should the reload below fail, a later change back to the old value must still be sent
     savedSettings.value = { ...savedSettings.value, ...changes };
-    try {
-      await userStore.getUserSettings();
-    } catch (error) {
-      log.error('Unable to reload user settings:', error);
-    }
+    await userStore.getUserSettings();
     v$.value.$reset();
   } else {
     log.error('Unable to save settings');

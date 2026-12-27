@@ -91,7 +91,7 @@ describe('user store: failed override saves', () => {
     ],
     [
       'updateDefaultStageDirectionStyle',
-      (store) => store.updateDefaultStageDirectionStyle(null, null),
+      (store) => store.updateDefaultStageDirectionStyle({ default_sd_text_colour: null }),
       'Unable to update default stage direction style',
     ],
     [
@@ -720,5 +720,93 @@ describe('user store: updateTablePageSize', () => {
     await expect(useUserStore().updateTablePageSize('config_acts', 25)).resolves.toBeUndefined();
 
     expect(toast.warning).toHaveBeenCalledWith(warning);
+  });
+});
+
+describe('user store: settings which fail to load', () => {
+  const fetchMock = vi.fn();
+  const stored = { show_current_cue_footer: false };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', fetchMock);
+    useUserStore().authToken = 'token';
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.resetAllMocks();
+  });
+
+  it.each([
+    ['refuses', () => Promise.resolve(response(500, {}))],
+    ['cannot be reached', () => Promise.reject(new TypeError('offline'))],
+  ])('fetches them again while the server %s', async (_, failure) => {
+    fetchMock.mockImplementation(failure);
+    const store = useUserStore();
+    await expect(store.getUserSettings()).resolves.toBe(false);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Each wait is twice the last
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockResolvedValue(response(200, stored));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.userSettings).toEqual(stored);
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('never waits longer than a minute', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    await useUserStore().getUserSettings();
+    await vi.advanceTimersByTimeAsync(600_000);
+    fetchMock.mockClear();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one retry pending however often the fetch fails', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    await store.getUserSettings();
+    await store.getUserSettings();
+    fetchMock.mockClear();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops trying once the user logs out', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    await store.getUserSettings();
+    store._clearToken();
+    fetchMock.mockClear();
+
+    await vi.advanceTimersByTimeAsync(600_000);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores an answer which arrives after the session has ended', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const store = useUserStore();
+    const fetched = store.getUserSettings();
+
+    store._clearToken();
+    answer(response(200, stored));
+
+    await expect(fetched).resolves.toBe(false);
+    expect(store.userSettings).toEqual({});
   });
 });
