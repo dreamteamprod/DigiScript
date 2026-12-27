@@ -15,6 +15,7 @@ from controllers.api.constants import (
     ERROR_SCENE_NOT_FOUND,
     ERROR_SHOW_NOT_FOUND,
 )
+from digi_server.logger import get_logger
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import ActSchema
@@ -23,6 +24,7 @@ from utils.show.chain import (
     get_in_show,
     has_successor,
     parse_optional_id,
+    walk_chain,
 )
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
@@ -48,6 +50,51 @@ class ActController(BaseAPIController):
         if has_successor(session, Act.previous_act_id, previous_act_id):
             return ERROR_PREVIOUS_ACT_FOLLOWED
         return None
+
+    @staticmethod
+    def _make_first_if_unset(show: Show, act: Act):
+        """
+        Make a new act the show's first act, if the show has none.
+
+        :param show: The show
+        :param act: The new act
+        """
+        # An act placed after another is not the start of the order
+        if not show.first_act and act.previous_act_id is None:
+            show.first_act = act
+
+    @staticmethod
+    def _relink_successors(
+        session: Session, act: Act, previous: Act | None
+    ) -> List[Act]:
+        """
+        Close the gap a deleted act leaves in the act order. Every act which followed
+        it is relinked, as more than one can if the chain has forked.
+
+        :param session: Database session
+        :param act: The act being deleted
+        :param previous: The act of the same show which it follows, if any
+        :returns: The acts of the same show which followed it
+        """
+        # Queries the column, as next_act holds only one of the followers
+        successors = session.scalars(
+            select(Act).where(Act.previous_act_id == act.id, Act.id != act.id)
+        ).all()
+        if len(successors) > 1:
+            get_logger().warning(
+                f"Deleting act {act.id}, which acts {[s.id for s in successors]} all "
+                "followed; check the act order"
+            )
+        for successor in successors:
+            # In a stored loop the successor can also be the previous act, and must
+            # not be linked to itself
+            keeps_link = (
+                previous is not None
+                and previous.id != successor.id
+                and successor.show_id == act.show_id
+            )
+            successor.previous_act_id = previous.id if keeps_link else None
+        return [s for s in successors if s.show_id == act.show_id]
 
     @requires_show
     def get(self):
@@ -114,8 +161,7 @@ class ActController(BaseAPIController):
                 session.add(new_act)
                 session.flush()
 
-                if not show.first_act:
-                    show.first_act = new_act
+                self._make_first_if_unset(show, new_act)
 
                 session.commit()
 
@@ -246,16 +292,35 @@ class ActController(BaseAPIController):
 
                 entry: Act = get_in_show(session, Act, act_id, show.id)
                 if entry:
-                    if entry.previous_act and entry.next_act:
-                        entry.next_act.previous_act = entry.previous_act
-                    elif entry.previous_act:
-                        entry.previous_act.next_act = None
-                    elif entry.next_act:
-                        entry.next_act.previous_act = None
+                    # A stored self-link is not a previous act
+                    if entry.previous_act_id == entry.id:
+                        entry.previous_act_id = None
+                        session.flush()
+                    previous = (
+                        get_in_show(session, Act, entry.previous_act_id, show.id)
+                        if entry.previous_act_id
+                        else None
+                    )
+                    successors = self._relink_successors(session, entry, previous)
 
-                    if show.first_act_id == entry.id:
-                        show.first_act = None
+                    was_first = show.first_act_id == entry.id
+                    if was_first:
+                        if previous:
+                            # The deleted first act was part way through a chain,
+                            # so the start of that chain takes over
+                            session.flush()
+                            show.first_act = list(walk_chain(previous, "previous_act"))[
+                                -1
+                            ]
+                        else:
+                            show.first_act = (
+                                successors[0] if len(successors) == 1 else None
+                            )
 
+                    # Had next_act been loaded before the re-link, deleting would
+                    # null that act's previous_act_id
+                    session.flush()
+                    session.expire(entry, ["next_act"])
                     session.delete(entry)
                     session.commit()
 
@@ -263,6 +328,10 @@ class ActController(BaseAPIController):
                     await self.finish({"message": "Successfully deleted act"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                    if was_first:
+                        await self.application.ws_send_to_all(
+                            "NOOP", "GET_SHOW_DETAILS", {}
+                        )
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_ACT_NOT_FOUND})

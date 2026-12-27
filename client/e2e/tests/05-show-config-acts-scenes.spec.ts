@@ -50,7 +50,9 @@ async function createTempAct() {
 /** Delete 'Temp Act', so later specs see only Act 1. */
 async function deleteTempAct() {
   await page.getByRole('tab', { name: 'Acts' }).click();
-  const actRow = page.locator('tr', { has: page.locator('td:text-is("Temp Act")') });
+  const actRow = page.locator('#acts-table tbody tr', {
+    has: page.locator('td:first-child:text-is("Temp Act")'),
+  });
   await actRow.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(actRow).toHaveCount(0);
@@ -307,4 +309,39 @@ test("deleting an act's first scene promotes the next one", async () => {
   await expect(sceneRow('Temp Scene 2')).toHaveCount(0);
 
   await deleteTempAct();
+});
+
+test("deleting the show's first act promotes the next one", async () => {
+  const actsTab = page.getByRole('tab', { name: 'Acts' });
+  const actRow = page.locator('#acts-table tbody tr', {
+    has: page.locator('td:first-child:text-is("Act 1")'),
+  });
+  const firstAct = page.locator('tr', { has: page.locator('th:text-is("First Act Id")') });
+
+  // Put a temporary act in front of Act 1 and make it the show's first act
+  await createTempAct();
+  await actRow.locator('button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit Act');
+  await page.selectOption('#edit-previous-act-input', { label: 'Temp Act' });
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await page.goto(`${UI_BASE}/show-config`);
+  await waitForAppReady(page);
+  const originalFirstAct = await firstAct.locator('td').innerText();
+  await page.click('button:has-text("Edit Show")');
+  await waitForModal(page, 'Edit Show');
+  await page.selectOption('#act-input', { label: 'Temp Act' });
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await expect(firstAct.locator('td')).not.toHaveText(originalFirstAct);
+
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  await deleteTempAct();
+  await expect(actRow.locator('td').nth(2)).toHaveText('N/A');
+
+  await page.goto(`${UI_BASE}/show-config`);
+  await waitForAppReady(page);
+  await expect(firstAct.locator('td')).toHaveText(originalFirstAct);
 });

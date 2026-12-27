@@ -563,3 +563,116 @@ class TestShowDeletionController(DigiScriptTestCase):
 
         response = self._delete(show_b_id)
         self.assertEqual(409, response.code)
+
+
+class TestShowPatchFirstAct(DigiScriptTestCase):
+    """Which first act PATCH /api/v1/show accepts."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="admin", is_admin=True, password="test")
+            show = Show(name="Show", script_mode=ShowScriptType.FULL)
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add_all([admin, show, other])
+            session.flush()
+
+            first = Act(show_id=show.id, name="A", interval_after=False)
+            loose = Act(show_id=show.id, name="C", interval_after=False)
+            foreign = Act(show_id=other.id, name="Other", interval_after=False)
+            session.add_all([first, loose, foreign])
+            session.flush()
+            second = Act(
+                show_id=show.id,
+                name="B",
+                interval_after=False,
+                previous_act_id=first.id,
+            )
+            session.add(second)
+            session.flush()
+            show.first_act_id = first.id
+
+            self.show_id = show.id
+            self.first_id, self.second_id = first.id, second.id
+            self.loose_id, self.foreign_id = loose.id, foreign.id
+            admin_id = admin.id
+            session.commit()
+
+        self.token = self._app.jwt_service.create_access_token({"user_id": admin_id})
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+
+    def _patch(self, first_act_id, name="Renamed"):
+        return self.fetch(
+            "/api/v1/show",
+            method="PATCH",
+            body=tornado.escape.json_encode(
+                {
+                    "name": name,
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-01-02",
+                    "first_act_id": first_act_id,
+                }
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _stored(self):
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            return show.name, show.first_act_id
+
+    def _assert_rejected(self, first_act_id, message):
+        response = self._patch(first_act_id)
+        self.assertEqual(400, response.code)
+        self.assertEqual(message, tornado.escape.json_decode(response.body)["message"])
+        self.assertEqual(("Show", self.first_id), self._stored())
+
+    def test_act_of_another_show_rejected(self):
+        self._assert_rejected(self.foreign_id, "First act not found")
+
+    def test_nonexistent_act_rejected(self):
+        self._assert_rejected(9999, "First act not found")
+
+    def test_malformed_id_rejected(self):
+        self._assert_rejected("abc", "Invalid ID")
+
+    def test_act_with_previous_act_rejected(self):
+        self._assert_rejected(
+            self.second_id, "First act cannot already have a previous act"
+        )
+
+    def test_act_without_previous_act_accepted(self):
+        self.assertEqual(200, self._patch(self.loose_id).code)
+        self.assertEqual(("Renamed", self.loose_id), self._stored())
+
+    def test_first_act_can_be_cleared(self):
+        self.assertEqual(200, self._patch(None).code)
+        self.assertEqual(("Renamed", None), self._stored())
+
+    def test_show_with_a_bad_stored_first_act_can_still_be_edited(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = self.second_id
+            session.commit()
+
+        self.assertEqual(200, self._patch(self.second_id).code)
+        self.assertEqual(("Renamed", self.second_id), self._stored())
+
+    def test_rejected_during_live_session(self):
+        with self._app.get_db().sessionmaker() as session:
+            script = Script(show_id=self.show_id)
+            session.add(script)
+            session.flush()
+            revision = ScriptRevision(script_id=script.id, revision=1)
+            session.add(revision)
+            session.flush()
+            show_session = ShowSession(
+                show_id=self.show_id, script_revision_id=revision.id
+            )
+            session.add(show_session)
+            session.flush()
+            session.get(Show, self.show_id).current_session_id = show_session.id
+            session.commit()
+
+        response = self._patch(self.first_id)
+        self.assertEqual(409, response.code)
+        self.assertEqual(("Show", self.first_id), self._stored())

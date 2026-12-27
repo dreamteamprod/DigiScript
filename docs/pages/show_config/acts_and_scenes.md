@@ -16,6 +16,10 @@ After adding acts, you'll see them listed in the acts overview:
 
 You can use the **Edit** and **Delete** buttons to manage existing acts.
 
+When you delete an act, the acts on either side of it are joined up. If it was the [first act](./first_act.md), the next one takes its place. If the order was broken and two acts followed the deleted one, check the order of the acts, and set the first act if it is now empty.
+
+When upgrading, DigiScript repairs act and scene orders where two entries followed the same one. Each branch is kept together and they are joined one after another, oldest first. It also moves a first act or scene back to the start of its order, and removes one which belongs to another show or act, or is part of an order which loops. If you have edited acts or scenes in an earlier version, check the order on the Acts & Scenes page and the first act on the show config page.
+
 #### Configuring Scenes
 
 With the acts configured, the next step is to set up the scenes. Going to the **Configure Scenes** tab will bring up the overview page of all scenes in the show. Initially, the scene list will be empty:

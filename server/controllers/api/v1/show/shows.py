@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 from dateutil import parser
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from tornado import escape
 
 from controllers.api.constants import (
@@ -12,9 +13,10 @@ from controllers.api.constants import (
 from digi_server.logger import get_logger
 from models.script import Script, ScriptRevision
 from models.script_draft import ScriptDraft
-from models.show import Show, ShowScriptType
+from models.show import Act, Show, ShowScriptType
 from rbac.role import Role
 from schemas.schemas import ShowSchema
+from utils.show.chain import get_in_show, parse_optional_id
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import (
@@ -73,6 +75,23 @@ def _parse_new_show(data: dict):
 
 @ApiRoute("show", ApiVersion.V1)
 class ShowController(BaseAPIController):
+    @staticmethod
+    def _new_first_act_error(session: Session, act_id: int, show_id: int) -> str | None:
+        """
+        Check that an act can become the show's first act.
+
+        :param session: Database session
+        :param act_id: ID of the act
+        :param show_id: ID of the show
+        :returns: Why it can't, or None if it can
+        """
+        act = get_in_show(session, Act, act_id, show_id)
+        if not act:
+            return "First act not found"
+        if act.previous_act_id:
+            return "First act cannot already have a previous act"
+        return None
+
     @api_authenticated
     @require_admin
     async def post(self):
@@ -166,6 +185,7 @@ class ShowController(BaseAPIController):
             self.write({"message": ERROR_SHOW_NOT_FOUND})
 
     @requires_show
+    @no_live_session
     async def patch(self):
         current_show = self.get_current_show()
         show_id = current_show["id"]
@@ -175,6 +195,23 @@ class ShowController(BaseAPIController):
             if show:
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
+
+                # Checked before anything is assigned, as leaving the session saves
+                # whatever has already changed
+                try:
+                    first_act_id = parse_optional_id(data.get("first_act_id"))
+                except ValueError:
+                    self.set_status(400)
+                    self.write({"message": ERROR_INVALID_ID})
+                    return
+                # Only a new choice is checked, as the client always sends the
+                # stored one, which must not block editing the other fields
+                if first_act_id and first_act_id != show.first_act_id:
+                    error = self._new_first_act_error(session, first_act_id, show.id)
+                    if error:
+                        self.set_status(400)
+                        self.write({"message": error})
+                        return
 
                 # Name
                 show_name = data.get("name", None)
@@ -226,7 +263,7 @@ class ShowController(BaseAPIController):
                 show.end_date = end_date
 
                 # First act
-                show.first_act_id = data.get("first_act_id", None)
+                show.first_act_id = first_act_id
 
                 show.edited_at = datetime.now(UTC)
                 session.commit()

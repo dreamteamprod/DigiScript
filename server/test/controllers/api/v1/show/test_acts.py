@@ -1,9 +1,12 @@
+from unittest.mock import AsyncMock, patch
+
 import tornado.escape
 from sqlalchemy import select
 
 from models.show import Act, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
+from utils.show.chain import walk_chain
 
 
 class TestActController(DigiScriptTestCase):
@@ -75,6 +78,8 @@ class TestActChains(DigiScriptTestCase):
                 session.flush()
                 acts.append(act)
             self.acts = {act.name: act.id for act in acts}
+            self.show_id = show.id
+            show.first_act_id = acts[0].id
             admin = User(username="admin", password="x", is_admin=True)
             session.add(admin)
             session.commit()
@@ -185,3 +190,146 @@ class TestActChains(DigiScriptTestCase):
             "PATCH", {"id": self.acts["C"], "previous_act_id": self.acts["A"]}
         )
         self.assertEqual(200, response.code)
+
+    def _delete(self, name):
+        return self.fetch(
+            f"/api/v1/show/act?id={self.acts[name]}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _set_previous(self, name, previous):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, self.acts[name]).previous_act_id = self.acts.get(previous)
+            session.commit()
+
+    def _links(self):
+        """
+        :returns: ``(first act name, {act name: previous act name})``
+        """
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            acts = session.scalars(select(Act)).all()
+            names = {act.id: act.name for act in acts}
+            return (
+                names.get(show.first_act_id),
+                {act.name: names.get(act.previous_act_id) for act in acts},
+            )
+
+    def _order(self):
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            return [act.name for act in walk_chain(show.first_act, "next_act")]
+
+    def test_delete_first_act_promotes_next(self):
+        self.assertEqual(200, self._delete("A").code)
+        self.assertEqual(("B", {"B": None, "C": "B"}), self._links())
+        self.assertEqual(["B", "C"], self._order())
+
+    def test_delete_middle_act_closes_gap(self):
+        self.assertEqual(200, self._delete("B").code)
+        self.assertEqual(("A", {"A": None, "C": "A"}), self._links())
+        self.assertEqual(["A", "C"], self._order())
+
+    def test_delete_last_act(self):
+        self.assertEqual(200, self._delete("C").code)
+        self.assertEqual(("A", {"A": None, "B": "A"}), self._links())
+
+    def test_delete_every_act_clears_first_act(self):
+        for name in ("A", "B", "C"):
+            self.assertEqual(200, self._delete(name).code)
+        self.assertEqual((None, {}), self._links())
+
+    def test_delete_act_followed_by_two_relinks_both(self):
+        self._set_previous("C", "A")
+
+        self.assertEqual(200, self._delete("A").code)
+        # Neither follower is picked as the first act automatically
+        self.assertEqual((None, {"B": None, "C": None}), self._links())
+
+    def test_delete_forked_middle_act_relinks_all_followers(self):
+        with self._app.get_db().sessionmaker() as session:
+            extra = Act(
+                show_id=self.show_id,
+                name="D",
+                interval_after=False,
+                previous_act_id=self.acts["B"],
+            )
+            session.add(extra)
+            session.commit()
+
+        self.assertEqual(200, self._delete("B").code)
+        self.assertEqual(("A", {"A": None, "C": "A", "D": "A"}), self._links())
+
+    def test_delete_does_not_link_an_act_of_another_show_into_the_order(self):
+        with self._app.get_db().sessionmaker() as session:
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add(other)
+            session.flush()
+            session.add(
+                Act(
+                    show_id=other.id,
+                    name="Foreign",
+                    interval_after=False,
+                    previous_act_id=self.acts["B"],
+                )
+            )
+            session.commit()
+
+        self.assertEqual(200, self._delete("B").code)
+        self.assertEqual(("A", {"A": None, "C": "A", "Foreign": None}), self._links())
+
+    def test_delete_from_stored_loop_does_not_link_an_act_to_itself(self):
+        self._set_previous("A", "B")
+
+        self.assertEqual(200, self._delete("A").code)
+        self.assertEqual(("B", {"B": None, "C": "B"}), self._links())
+
+    def test_delete_self_linked_first_act(self):
+        self._set_previous("A", "A")
+
+        self.assertEqual(200, self._delete("A").code)
+        self.assertEqual(("B", {"B": None, "C": "B"}), self._links())
+
+    def test_delete_first_act_which_has_a_previous_act(self):
+        # Stored by an edit which made the first act follow another
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = self.acts["B"]
+            session.commit()
+
+        self.assertEqual(200, self._delete("B").code)
+        self.assertEqual(("A", {"A": None, "C": "A"}), self._links())
+        self.assertEqual(["A", "C"], self._order())
+
+    def test_delete_first_act_two_along_its_chain_returns_to_the_start(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = self.acts["C"]
+            session.commit()
+
+        self.assertEqual(200, self._delete("C").code)
+        self.assertEqual(("A", {"A": None, "B": "A"}), self._links())
+
+    def test_new_act_following_another_is_not_made_the_first_act(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = None
+            session.commit()
+
+        response = self._request("POST", {"previous_act_id": self.acts["C"]})
+        self.assertEqual(200, response.code)
+        self.assertIsNone(self._links()[0])
+
+        self.assertEqual(200, self._request("POST", {}).code)
+        self.assertEqual("X", self._links()[0])
+
+    def test_delete_sends_show_only_when_first_act_changes(self):
+        for name, expected in (
+            ("C", ["GET_ACT_LIST"]),
+            ("A", ["GET_ACT_LIST", "GET_SHOW_DETAILS"]),
+        ):
+            with patch.object(
+                self._app, "ws_send_to_all", new_callable=AsyncMock
+            ) as send:
+                self.assertEqual(200, self._delete(name).code)
+            sent = [call.args[1] for call in send.await_args_list]
+            # Ignore the notice that setUp changed the current show
+            self.assertEqual(expected, [a for a in sent if a != "SHOW_CHANGED"])
