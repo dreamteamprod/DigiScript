@@ -8,10 +8,12 @@ Create Date: 2026-12-27 11:57:25.118085
 Until now the API let two scenes, or two acts, have the same previous entry. A
 walk of the order follows only one of them, so the others were silently missed.
 
-Links which leave the act (for scenes) or the show (for acts) are removed, as is
-a first scene belonging to another act. Each forked chain is then joined into a
-single line: every branch is kept whole, and the branch starting with the lowest
-ID comes first. Loops are left alone. Every change is logged.
+Self-links, links to entries which don't exist and links which leave the act (for
+scenes) or the show (for acts) are removed, as are a first scene belonging to
+another act and a first act belonging to another show. Each forked chain is then
+joined into a single line: every branch is kept whole, and the branch starting
+with the lowest ID comes first. A first scene or act part way through a chain is
+moved to its start. Loops are left alone. Every change and loop is logged.
 """
 
 import logging
@@ -32,7 +34,7 @@ depends_on: str | Sequence[str] | None = None
 logger = logging.getLogger("alembic.runtime.migration")
 
 
-shows = sa.table("shows", sa.column("id"), sa.column("name"))
+shows = sa.table("shows", sa.column("id"), sa.column("name"), sa.column("first_act_id"))
 acts = sa.table(
     "act",
     sa.column("id"),
@@ -61,6 +63,35 @@ def _followers(previous: dict) -> dict:
     return followers
 
 
+def _walk(followers: dict, start: int) -> list:
+    """
+    :param followers: As returned by :func:`_followers`
+    :param start: An entry with no previous one
+    :returns: Every entry which follows it, depth first and lowest ID first
+    """
+    order, pending = [], [start]
+    while pending:
+        current = pending.pop()
+        order.append(current)
+        pending.extend(reversed(followers.get(current, [])))
+    return order
+
+
+def _chain_start(previous: dict, entry_id: int) -> int | None:
+    """
+    :param previous: ``{entry_id: previous_entry_id}``
+    :param entry_id: Entry to walk back from
+    :returns: The start of its chain, or None if the chain loops
+    """
+    visited = set()
+    while entry_id not in visited:
+        visited.add(entry_id)
+        if previous[entry_id] is None:
+            return entry_id
+        entry_id = previous[entry_id]
+    return None
+
+
 def _join_forks(previous: dict) -> list:
     """
     Put every forked chain into a single order, one whole branch after another.
@@ -72,11 +103,7 @@ def _join_forks(previous: dict) -> list:
     followers = _followers(previous)
     orders = []
     for start in followers.get(None, []):
-        order, pending = [], [start]
-        while pending:
-            current = pending.pop()
-            order.append(current)
-            pending.extend(reversed(followers.get(current, [])))
+        order = _walk(followers, start)
         if any(len(followers.get(entry_id, [])) > 1 for entry_id in order):
             orders.append(order)
     return orders
@@ -88,7 +115,7 @@ def _set_previous(conn, table, column: str, entry_id: int, previous_id: int | No
     )
 
 
-def _repair_group(conn, table, column: str, rows: list, label: str):
+def _repair_group(conn, table, column: str, rows: list, label: str) -> dict:
     """
     Repair the chain of one show's acts, or of one act's scenes.
 
@@ -97,6 +124,7 @@ def _repair_group(conn, table, column: str, rows: list, label: str):
     :param column: Name of its previous-entry column
     :param rows: The entries of the group
     :param label: What the group is, for logging
+    :returns: ``{entry_id: previous_entry_id}`` as repaired
     """
     names = {row.id: f"'{row.name}' (ID {row.id})" for row in rows}
     previous = {row.id: getattr(row, column) for row in rows}
@@ -126,33 +154,72 @@ def _repair_group(conn, table, column: str, rows: list, label: str):
             ", ".join(names[entry_id] for entry_id in order),
         )
 
-    # Only a loop can still have two followers, and it has no start to order from
-    looped = [
-        names[entry_id]
-        for entry_id, following in _followers(previous).items()
-        if entry_id is not None and len(following) > 1
-    ]
+    # Anything which can't be reached from a start is in, or leads off, a loop
+    followers = _followers(previous)
+    reached = {
+        entry_id
+        for first in followers.get(None, [])
+        for entry_id in _walk(followers, first)
+    }
+    looped = [names[entry_id] for entry_id in previous if entry_id not in reached]
     if looped:
         logger.warning(
-            "%s: the order loops back on itself at %s. Fix it on the Acts & Scenes "
-            "page.",
+            "%s: the order loops back on itself, leaving out %s. Fix it on the Acts "
+            "& Scenes page.",
             label,
             ", ".join(looped),
         )
+    return previous
+
+
+def _repair_first(conn, table, column: str, row, links: dict, label: str, kind: str):
+    """
+    Repair a show's first act, or an act's first scene.
+
+    :param conn: Database connection
+    :param table: Table holding the pointer
+    :param column: Name of the pointer column
+    :param row: The show or act
+    :param links: ``{entry_id: previous_entry_id}`` of the entries it may point to
+    :param label: What the show or act is, for logging
+    :param kind: ``"act"`` or ``"scene"``
+    """
+    current = getattr(row, column)
+    if current is None:
+        return
+    if current not in links:
+        start = None
+        message = f"removed its first {kind}, which does not belong to it. Set one"
+    else:
+        start = _chain_start(links, current)
+        # A looped order has no start, and has already been logged
+        if start is None or start == current:
+            return
+        message = f"moved its first {kind} to the start of the {kind} order. Check it"
+    conn.execute(table.update().where(table.c.id == row.id).values({column: start}))
+    page = "show config" if kind == "act" else "Acts & Scenes"
+    logger.warning("%s: %s on the %s page.", label, message, page)
 
 
 def upgrade() -> None:
     conn = op.get_bind()
-    show_names = {row.id: row.name for row in conn.execute(sa.select(shows))}
+    show_rows = conn.execute(sa.select(shows).order_by(shows.c.id)).all()
+    show_names = {row.id: row.name for row in show_rows}
     act_rows = conn.execute(sa.select(acts).order_by(acts.c.id)).all()
     scene_rows = conn.execute(sa.select(scenes).order_by(scenes.c.id)).all()
 
     acts_by_show = defaultdict(list)
     for act in act_rows:
         acts_by_show[act.show_id].append(act)
+    act_links = {}
     for show_id, rows in acts_by_show.items():
         label = f"Show '{show_names.get(show_id)}', acts"
-        _repair_group(conn, acts, "previous_act_id", rows, label)
+        act_links[show_id] = _repair_group(conn, acts, "previous_act_id", rows, label)
+
+    for show in show_rows:
+        links = act_links.get(show.id, {})
+        label = f"Show '{show.name}'"
+        _repair_first(conn, shows, "first_act_id", show, links, label, "act")
 
     scenes_by_act = defaultdict(list)
     for scene in scene_rows:
@@ -161,18 +228,8 @@ def upgrade() -> None:
     for act in act_rows:
         rows = scenes_by_act.pop(act.id, [])
         label = f"Show '{show_names.get(act.show_id)}', act '{act.name}' (ID {act.id})"
-        if act.first_scene_id is not None and act.first_scene_id not in {
-            row.id for row in rows
-        }:
-            conn.execute(
-                acts.update().where(acts.c.id == act.id).values(first_scene_id=None)
-            )
-            logger.warning(
-                "%s: removed its first scene, which is not in the act. Set one on "
-                "the Acts & Scenes page.",
-                label,
-            )
-        _repair_group(conn, scenes, "previous_scene_id", rows, label)
+        links = _repair_group(conn, scenes, "previous_scene_id", rows, label)
+        _repair_first(conn, acts, "first_scene_id", act, links, label, "scene")
 
 
 def downgrade() -> None:

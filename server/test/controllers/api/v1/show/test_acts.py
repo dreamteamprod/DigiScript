@@ -244,7 +244,7 @@ class TestActChains(DigiScriptTestCase):
         self._set_previous("C", "A")
 
         self.assertEqual(200, self._delete("A").code)
-        # Neither follower can be chosen as the first act
+        # Neither follower is picked as the first act automatically
         self.assertEqual((None, {"B": None, "C": None}), self._links())
 
     def test_delete_forked_middle_act_relinks_all_followers(self):
@@ -300,6 +300,26 @@ class TestActChains(DigiScriptTestCase):
         self.assertEqual(200, self._delete("B").code)
         self.assertEqual(("A", {"A": None, "C": "A"}), self._links())
         self.assertEqual(["A", "C"], self._order())
+
+    def test_delete_first_act_two_along_its_chain_returns_to_the_start(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = self.acts["C"]
+            session.commit()
+
+        self.assertEqual(200, self._delete("C").code)
+        self.assertEqual(("A", {"A": None, "B": "A"}), self._links())
+
+    def test_new_act_following_another_is_not_made_the_first_act(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = None
+            session.commit()
+
+        response = self._request("POST", {"previous_act_id": self.acts["C"]})
+        self.assertEqual(200, response.code)
+        self.assertIsNone(self._links()[0])
+
+        self.assertEqual(200, self._request("POST", {}).code)
+        self.assertEqual("X", self._links()[0])
 
     def test_delete_sends_show_only_when_first_act_changes(self):
         for name, expected in (

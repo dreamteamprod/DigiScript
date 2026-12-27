@@ -181,7 +181,10 @@ class SceneController(BaseAPIController):
                 session.add(new_scene)
                 session.flush()
 
-                sets_first_scene = not new_scene.act.first_scene
+                # A scene placed after another is not the start of the order
+                sets_first_scene = (
+                    not new_scene.act.first_scene and previous_scene_id is None
+                )
                 if sets_first_scene:
                     new_scene.act.first_scene = new_scene
 

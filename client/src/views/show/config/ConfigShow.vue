@@ -2,10 +2,13 @@
   <BContainer id="show-config" class="mx-0" fluid>
     <BRow>
       <BCol cols="12" class="text-end">
+        <span v-if="systemStore.isShowEditor && liveSession" class="me-2 text-muted">
+          Show details cannot be edited during a live session.
+        </span>
         <BButton
           v-if="systemStore.isShowEditor"
           variant="warning"
-          :disabled="submittingEditShow"
+          :disabled="submittingEditShow || liveSession"
           @click="openEditForm"
         >
           Edit Show
@@ -87,6 +90,9 @@ import { useShowStore } from '@/stores/show';
 
 const systemStore = useSystemStore();
 const showStore = useShowStore();
+
+// Refreshed on every client when a session starts or stops
+const liveSession = computed(() => showStore.currentSession != null);
 
 const {
   saving: submittingEditShow,

@@ -24,20 +24,28 @@ def _load_migration():
 
 
 class TestRepairForkedChainsMigration(TestCase):
-    def _upgrade(self, acts, scenes=None):
+    def _upgrade(self, acts, scenes=None, first_act=None):
         """
         :param acts: ``{act_id: (show_id, previous_act_id, first_scene_id)}``
         :param scenes: ``{scene_id: (act_id, previous_scene_id)}``
-        :returns: The same two mappings after the migration
+        :param first_act: First act of show 1
+        :returns: The same two mappings after the migration, with the show's first
+            act left in ``self.first_act``
         """
         module = _load_migration()
         with tempfile.TemporaryDirectory() as tmp:
             engine = sa.create_engine(f"sqlite:///{os.path.join(tmp, 'db.sqlite')}")
             with engine.begin() as conn:
                 conn.execute(
-                    sa.text("CREATE TABLE shows (id INTEGER PRIMARY KEY, name TEXT)")
+                    sa.text(
+                        "CREATE TABLE shows (id INTEGER PRIMARY KEY, name TEXT, "
+                        "first_act_id INTEGER)"
+                    )
                 )
-                conn.execute(sa.text("INSERT INTO shows VALUES (1, 'Show')"))
+                conn.execute(
+                    sa.text("INSERT INTO shows VALUES (1, 'Show', :a)"),
+                    {"a": first_act},
+                )
                 conn.execute(
                     sa.text(
                         "CREATE TABLE act (id INTEGER PRIMARY KEY, show_id INTEGER, "
@@ -68,6 +76,9 @@ class TestRepairForkedChainsMigration(TestCase):
                     module.upgrade()
                 act_rows = conn.execute(sa.text("SELECT * FROM act")).all()
                 scene_rows = conn.execute(sa.text("SELECT * FROM scene")).all()
+                self.first_act = conn.scalar(
+                    sa.text("SELECT first_act_id FROM shows WHERE id = 1")
+                )
             engine.dispose()
         return (
             {
@@ -110,7 +121,10 @@ class TestRepairForkedChainsMigration(TestCase):
         scenes = {1: 2, 2: 1, 3: 1}
         with self.assertLogs("alembic.runtime.migration", "WARNING") as logs:
             self.assertEqual(scenes, self._scene_links(scenes))
-        self.assertIn("loops back on itself at 'Scene 1' (ID 1)", logs.output[0])
+        self.assertIn(
+            "leaving out 'Scene 1' (ID 1), 'Scene 2' (ID 2), 'Scene 3' (ID 3)",
+            logs.output[0],
+        )
 
     def test_links_between_acts_are_removed(self):
         acts = {1: (1, None, 1), 2: (1, 1, 2)}
@@ -145,3 +159,25 @@ class TestRepairForkedChainsMigration(TestCase):
             "'Scene 1' (ID 1), 'Scene 2' (ID 2), 'Scene 3' (ID 3)",
             logs.output[0],
         )
+
+    def test_first_scene_is_moved_to_the_start_of_its_chain(self):
+        # Forked at 1, with the first scene part way along one branch
+        acts, _ = self._upgrade({1: (1, None, 2)}, {1: (1, None), 2: (1, 1), 3: (1, 1)})
+        self.assertEqual(1, acts[1][2])
+
+    def test_first_act_is_moved_to_the_start_of_its_chain(self):
+        self._upgrade({1: (1, None, None), 2: (1, 1, None)}, first_act=2)
+        self.assertEqual(1, self.first_act)
+
+    def test_first_act_which_is_not_in_the_show_is_cleared(self):
+        for first_act in (2, 9):
+            with self.subTest(first_act=first_act):
+                self._upgrade(
+                    {1: (1, None, None), 2: (2, None, None)}, first_act=first_act
+                )
+                self.assertIsNone(self.first_act)
+
+    def test_plain_loop_is_logged(self):
+        with self.assertLogs("alembic.runtime.migration", "WARNING") as logs:
+            self.assertEqual({1: 2, 2: 1}, self._scene_links({1: 2, 2: 1}, None))
+        self.assertIn("'Scene 1' (ID 1), 'Scene 2' (ID 2)", logs.output[0])

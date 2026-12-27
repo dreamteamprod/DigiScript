@@ -149,7 +149,8 @@ class ActController(BaseAPIController):
                 session.add(new_act)
                 session.flush()
 
-                if not show.first_act:
+                # An act placed after another is not the start of the order
+                if not show.first_act and previous_act_id is None:
                     show.first_act = new_act
 
                 session.commit()
