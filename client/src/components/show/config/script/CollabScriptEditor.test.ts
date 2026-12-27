@@ -758,6 +758,19 @@ describe('CollabScriptEditor', () => {
     expect(useScriptConfigStore().cutMode).toBe(false);
   });
 
+  it('forgets an unconfirmed release once editing is requested', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    useScriptConfigStore().releaseUnconfirmed = true;
+
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Edit')!
+      .trigger('click');
+
+    expect(useScriptConfigStore().releaseUnconfirmed).toBe(false);
+  });
+
   it('is chosen by the server setting', () => {
     const system = useSystemStore();
     expect(system.isCollabScriptEditing).toBe(true);

@@ -357,7 +357,7 @@ const {
   saveCuts,
   unsavedCutsWarning,
   loadForDisplay,
-} = useCutEditing(() => scriptConfigStore.cutMode && isEditor.value, stopEditing);
+} = useCutEditing(() => isEditor.value, stopEditing);
 useLeaveWarning(unsavedCutsWarning);
 /** True while a save started by an editor which has since been closed is running. */
 const earlierSaveRunning = computed(
@@ -476,6 +476,8 @@ function getNextLine(lineIndex: number): ScriptLine | null {
 }
 
 function requestEdit(): void {
+  // A lock requested again must not be released as one given up earlier
+  scriptConfigStore.releaseUnconfirmed = false;
   scriptConfigStore.setCutMode(false);
   sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} });
 }

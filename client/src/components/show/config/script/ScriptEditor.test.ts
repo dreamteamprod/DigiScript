@@ -611,6 +611,30 @@ describe('ScriptEditor', () => {
       expect(useScriptConfigStore().cutMode).toBe(false);
     });
 
+    it.each([
+      ['releases a lock still held after giving up', false, true],
+      ['leaves a lock requested again alone', true, false],
+    ])('%s', async (_, requestedAgain, stopSent) => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      useScriptConfigStore().releaseUnconfirmed = true;
+      if (requestedAgain) {
+        await w
+          .findAll('button')
+          .find((b) => b.text() === 'Edit')!
+          .trigger('click');
+      }
+      sendObj.mockClear();
+
+      useScriptConfigStore().editStatus = { canRequestEdit: false, currentEditor: 'me' };
+      useScriptConfigStore().statusResult = { ok: true };
+      await flushPromises();
+
+      expect(sendObj.mock.calls.some(([m]) => (m as { OP: string }).OP === STOP.OP)).toBe(stopSent);
+    });
+
     it('keeps the lock while an earlier editor is still saving cuts', async () => {
       vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
       const w = await mountInCutMode('me');

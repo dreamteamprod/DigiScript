@@ -423,6 +423,15 @@ class TestScriptCutsController(DigiScriptTestCase):
         self._add_client("their-tab", user_id=other_id, is_cutting=True)
         self._assert_refused("their-tab")
 
+    def test_put_cuts_removes_cuts_which_are_no_longer_listed(self):
+        self._add_client("my-tab", user_id=self.user_id, is_cutting=True)
+        self._put_cuts([self.line_part_id], client_id="my-tab")
+
+        response = self._put_cuts([], client_id="my-tab")
+
+        self.assertEqual(200, response.code)
+        self.assertEqual([], self._stored_cuts())
+
     def test_put_cuts_accepts_the_edit_lock_of_the_classic_editor(self):
         self._add_client("my-tab", user_id=self.user_id, is_editor=True)
 
