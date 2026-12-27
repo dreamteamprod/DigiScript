@@ -687,6 +687,36 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
         with self._app.get_db().sessionmaker() as session:
             self.assertEqual([], session.scalars(select(CompiledScript)).all())
 
+    def test_move_announces_only_pages_of_the_current_revision(self):
+        self.write_page(("1", "Y"))
+        self.write_page(("1", "Y"), page=2)
+        self.new_revision()
+        # Only the earlier revision keeps a line on page 2
+        response = self.request(
+            "PATCH",
+            "/api/v1/show/script?page=2",
+            {
+                "page": [self.line("1", "Y", 2, line_id=self.current_line_ids()[1])],
+                "status": {
+                    "added": [],
+                    "updated": [],
+                    "deleted": [0],
+                    "inserted": [],
+                },
+            },
+        )
+        self.assertEqual(200, response.code, response.body)
+
+        with patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send:
+            self.assertEqual(200, self._move("Y", "2").code)
+
+        pages = [
+            call.args[2]
+            for call in send.await_args_list
+            if call.args[1] == "SCRIPT_PAGE_CHANGED"
+        ]
+        self.assertEqual([{"page": 1}], pages)
+
     def test_stale_classic_save_after_a_move_keeps_the_new_act(self):
         self.write_page(("1", "Y"))
         line_id = self.current_line_ids()[0]
@@ -705,7 +735,11 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
     def test_move_closes_a_room_nobody_is_editing(self):
         self.write_page(("1", "Y"))
         manager = self._app.room_manager
-        self.io_loop.run_sync(lambda: manager.get_or_create_room(self.revision_id))
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        viewer = MagicMock(internal_id="viewer", write_message=AsyncMock())
+        room.add_client(viewer, "viewer")
 
         self.assertEqual(200, self._move("Y", "2").code)
 

@@ -2524,6 +2524,20 @@ class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
             session.commit()
         return doc
 
+    async def _store_and_load(self, doc):
+        """Store a document as the revision's draft, and load it."""
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(doc.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+        return await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+
     def _assert_line_kept_on_new_act(self):
         with self._app.get_db().sessionmaker() as session:
             self.assertEqual(
@@ -2545,18 +2559,7 @@ class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
     @gen_test
     async def test_loading_the_draft_gives_its_lines_the_new_act(self):
         stored = self._stale_doc()
-        draft_dir = self._app.digi_settings.settings.get(
-            "draft_script_path"
-        ).get_value()
-        os.makedirs(draft_dir, exist_ok=True)
-        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
-        with open(path, "wb") as f:
-            f.write(stored.get_update())
-        with self._app.get_db().sessionmaker() as session:
-            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
-            session.commit()
-
-        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+        doc = await self._store_and_load(stored)
 
         line = doc.get("pages", type=pycrdt.Map)["1"][0]
         self.assertEqual(self.new_act_id, line["act_id"])
@@ -2567,19 +2570,11 @@ class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
         pages = stored.get("pages", type=pycrdt.Map)
         _add_line_to_doc(stored, "2", str(uuid.uuid4()), scene_id=self.scene_id)
         pages["1"][0]["scene_id"] = {"not": "a scene"}
-        draft_dir = self._app.digi_settings.settings.get(
-            "draft_script_path"
-        ).get_value()
-        os.makedirs(draft_dir, exist_ok=True)
-        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
-        with open(path, "wb") as f:
-            f.write(stored.get_update())
-        with self._app.get_db().sessionmaker() as session:
-            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
-            session.commit()
-
-        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+        # A stale line after the malformed one on the same page
+        _add_line_to_doc(stored, "1", str(uuid.uuid4()), scene_id=self.scene_id)
+        doc = await self._store_and_load(stored)
 
         # Not discarded as corrupt, so the unsaved line is still there
-        later = doc.get("pages", type=pycrdt.Map)["2"]
-        self.assertEqual(self.new_act_id, later[0]["act_id"])
+        loaded = doc.get("pages", type=pycrdt.Map)
+        self.assertEqual(self.new_act_id, loaded["1"][1]["act_id"])
+        self.assertEqual(self.new_act_id, loaded["2"][0]["act_id"])
