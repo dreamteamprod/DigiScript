@@ -282,6 +282,7 @@
 </template>
 
 <script setup lang="ts">
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
 import log from 'loglevel';
 import type { ScriptLineViewerProps, ScriptLineViewerEmits } from './scriptLineViewerTypes';
 import IntervalBanner from './IntervalBanner.vue';
@@ -317,7 +318,9 @@ const mergedCueSlots = computed(() => scriptStore.groupedCuesForLine(props.line.
 const lineContainer = ref<HTMLElement | null>(null);
 let observer: MutationObserver | null = null;
 
-const cuePositionRight = computed(() => userStore.userSettings?.cue_position_right ?? false);
+const cuePositionRight = computed(
+  () => userStore.userSettings?.cue_position_right ?? DEFAULT_USER_SETTINGS.cue_position_right
+);
 
 const needsHeadings = computed(() =>
   computeNeedsHeadings(props.line, props.previousLine, props.cuts, scriptStore.getScriptPage)

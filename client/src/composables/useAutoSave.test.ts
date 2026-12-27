@@ -4,8 +4,13 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { useAutoSave, autoSaveSettings } from './useAutoSave';
 
 describe('autoSaveSettings', () => {
-  it('is disabled with a 5-minute default interval when unset', () => {
-    expect(autoSaveSettings({})).toEqual({ enabled: false, intervalMinutes: 5 });
+  // server/models/user.py: enable_script_auto_save=True, script_auto_save_interval=10
+  it("falls back to the server's defaults when unset", () => {
+    expect(autoSaveSettings({})).toEqual({ enabled: true, intervalMinutes: 10 });
+  });
+
+  it('stays off when the user has turned it off', () => {
+    expect(autoSaveSettings({ enable_script_auto_save: false }).enabled).toBe(false);
   });
 
   it('reads the enabled flag and interval from the given settings', () => {

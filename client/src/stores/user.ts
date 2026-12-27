@@ -21,6 +21,8 @@ import type {
 const TOKEN_KEY = 'digiscript_auth_token';
 const REFRESH_INTERVAL_MS = 1000 * 60 * 30;
 const REFRESH_RETRY_MS = 1000 * 60;
+const SETTINGS_RETRY_MS = 1000 * 5;
+const SETTINGS_RETRY_MAX_MS = 1000 * 60;
 
 /**
  * Only `unauthorised` means the session is over. A `failed` refresh says nothing about the
@@ -49,11 +51,18 @@ export const useUserStore = defineStore('user', {
     /** Changes at each login and logout, unlike the token, which each refresh replaces. */
     sessionNumber: 0,
     userSettings: {} as Partial<UserSettings>,
+    settingsRetryTimer: null as number | null,
+    settingsRetryDelay: SETTINGS_RETRY_MS,
+    /** Numbers the settings fetches, as they need not be answered in order. */
+    settingsRequest: 0,
+    settingsFailedRequest: 0,
+    settingsAppliedRequest: 0,
     stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
   }),
   getters: {
     isAuthenticated: (state): boolean => state.authToken !== null,
+    userSettingsLoaded: (state): boolean => !isEmpty(state.userSettings),
     /**
      * The cue colour override which applies to each cue type. Older data can hold several
      * for one type, in which case the newest wins and the others are not shown.
@@ -77,6 +86,7 @@ export const useUserStore = defineStore('user', {
       localStorage.removeItem(TOKEN_KEY);
       this.authToken = null;
       this.sessionNumber += 1;
+      this._stopSettingsRetry();
     },
     async login(username: string, password: string): Promise<boolean> {
       const wsStore = useWebSocketStore();
@@ -344,27 +354,62 @@ export const useUserStore = defineStore('user', {
       return true;
     },
 
+    /**
+     * Never rejects. While the user stays signed in, a failed fetch is retried in the
+     * background until one succeeds.
+     */
     async getUserSettings(): Promise<boolean> {
-      const response = await fetch(makeURL('/api/v1/user/settings'));
-      if (response.ok) {
-        this.userSettings = await response.json();
-        return true;
+      const session = this.sessionNumber;
+      const request = ++this.settingsRequest;
+      try {
+        const response = await fetch(makeURL('/api/v1/user/settings'));
+        if (response.ok) {
+          const settings = await response.json();
+          // These belong to whoever was signed in when they were asked for
+          if (this.sessionNumber !== session) return false;
+          // What is held came from a later fetch
+          if (request < this.settingsAppliedRequest) return true;
+          this.settingsAppliedRequest = request;
+          this.userSettings = settings;
+          // A later fetch which failed still needs retrying, as these may be older
+          if (request > this.settingsFailedRequest) this._stopSettingsRetry();
+          return true;
+        }
+        log.error(`Unable to fetch user settings (${response.status})`);
+      } catch (error) {
+        log.error('Unable to fetch user settings:', error);
       }
-      log.error('Unable to fetch user settings');
+      if (this.sessionNumber === session) {
+        this.settingsFailedRequest = Math.max(this.settingsFailedRequest, request);
+        this._scheduleSettingsRetry();
+      }
       return false;
     },
 
+    _scheduleSettingsRetry(): void {
+      if (!this.authToken || this.settingsRetryTimer !== null) return;
+      this.settingsRetryTimer = window.setTimeout(() => {
+        this.settingsRetryTimer = null;
+        void this.getUserSettings();
+      }, this.settingsRetryDelay);
+      this.settingsRetryDelay = Math.min(this.settingsRetryDelay * 2, SETTINGS_RETRY_MAX_MS);
+    },
+
+    _stopSettingsRetry(): void {
+      if (this.settingsRetryTimer !== null) window.clearTimeout(this.settingsRetryTimer);
+      this.settingsRetryTimer = null;
+      this.settingsRetryDelay = SETTINGS_RETRY_MS;
+    },
+
     async updateDefaultStageDirectionStyle(
-      backgroundColour: string | null,
-      textColour: string | null
+      colours: Partial<
+        Pick<UserSettings, 'default_sd_background_colour' | 'default_sd_text_colour'>
+      >
     ): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings'), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          default_sd_background_colour: backgroundColour,
-          default_sd_text_colour: textColour,
-        }),
+        body: JSON.stringify(colours),
       });
       if (response.ok) return true;
       toast.error(await errorMessage(response, 'Unable to update default stage direction style'));

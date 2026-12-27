@@ -1,4 +1,5 @@
 import { onUnmounted } from 'vue';
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
 
 /** Reads the auto-save user setting fields, shared by both editors' own
  * setupAutoSave (otherwise identical apart from which "is this an editor at
@@ -10,13 +11,17 @@ export function autoSaveSettings(userSettings: unknown): {
   enabled: boolean;
   intervalMinutes: number;
 } {
-  const settings = userSettings as {
-    enable_script_auto_save?: boolean;
-    script_auto_save_interval?: number;
+  const settings = {
+    ...DEFAULT_USER_SETTINGS,
+    ...(userSettings as {
+      enable_script_auto_save?: boolean;
+      script_auto_save_interval?: number;
+    }),
   };
   return {
     enabled: !!settings.enable_script_auto_save,
-    intervalMinutes: settings.script_auto_save_interval ?? 5,
+    intervalMinutes:
+      settings.script_auto_save_interval ?? DEFAULT_USER_SETTINGS.script_auto_save_interval,
   };
 }
 
