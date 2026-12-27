@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 import { useLeaveWarning } from './useLeaveWarning';
+import { forceLeave } from '@/js/forcedLeave';
 import { useUserStore } from '@/stores/user';
 
 const confirm = vi.hoisted(() => vi.fn(async (_message: string) => false));
@@ -79,6 +80,18 @@ describe('useLeaveWarning', () => {
     await router.push('/away');
 
     expect(router.currentRoute.value.path).toBe('/away');
+  });
+
+  it('lets the app navigate without asking, then asks the user again', async () => {
+    const router = await setup();
+
+    await forceLeave(() => router.push('/away'));
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(router.currentRoute.value.path).toBe('/away');
+    await router.push('/');
+    await router.push('/away');
+    expect(confirm).toHaveBeenCalledTimes(1);
   });
 
   it('challenges a closed tab only while mounted', async () => {

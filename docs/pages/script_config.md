@@ -260,7 +260,7 @@ Instead of editing, you can click **Cuts** to mark line parts as cut for the liv
 
 Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded.
 
-In both editors, DigiScript asks before you leave the page, reload it or close the tab while there are unsaved cuts or a cut save is still running.
+In both editors, DigiScript asks before you leave the page, reload it or close the tab while there are unsaved cuts or a cut save is still running. It does not ask when it has to move you itself, such as when a live show starts or the current show is changed.
 
 #### Saving Your Work
 

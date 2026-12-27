@@ -2211,6 +2211,22 @@ describe('CollabScriptEditor', () => {
       expect(confirmMock).not.toHaveBeenCalled();
     });
 
+    it('warns before the tab is closed with unsaved cuts', async () => {
+      const w = await mountEditor();
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+      const leavingIsChallenged = () => {
+        const event = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      expect(leavingIsChallenged()).toBe(false);
+
+      vm(w).cutLinePart(42);
+
+      expect(leavingIsChallenged()).toBe(true);
+    });
+
     async function mountInCutMode(holdsLock: boolean, statusLoads = true) {
       useScriptConfigStore().setCutMode(true);
       if (holdsLock) grantCutLock({ OP: 'REQUEST_SCRIPT_CUTS' });
