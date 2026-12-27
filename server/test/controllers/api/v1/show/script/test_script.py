@@ -2845,12 +2845,16 @@ class TestPatchKeepsOneLineOrder(_LineOrderTestSetup):
 
         self._assert_rejected(self._patch(1, [a, b, b]))
 
-    def test_unmarked_new_line_is_rejected(self):
+    def test_new_line_reported_as_updated_or_not_at_all(self):
+        """The classic editor's diff can report a new line as "updated", or miss
+        it, when lines were both appended and inserted before saving."""
         a, b = self._page(1)
+        new = [self._make_line(1, None, text=text) for text in ("N1", "X", "N2")]
 
-        self._assert_rejected(
-            self._patch(1, [a, b, self._make_line(1, None, text="New")])
-        )
+        response = self._patch(1, [a, b, *new], updated=[3], inserted=[4])
+
+        self.assertEqual(200, response.code)
+        self._assert_script(p1=["A", "B", "N1", "X", "N2"], p2=["C"])
 
     def test_deleting_every_line_and_adding_one(self):
         """The classic editor sends this when a page is cleared and rewritten."""
@@ -2902,3 +2906,62 @@ class TestPatchKeepsOneLineOrder(_LineOrderTestSetup):
 
         self.assertEqual(200, response.code)
         self._assert_script(p1=["Edited A", "New"], p2=["C"])
+
+
+class TestPagesAroundLinesWithoutAPage(_LineOrderTestSetup):
+    """Older data can hold lines with no page number. The pages around them must
+    load as they did before."""
+
+    def _seed(self, *pages):
+        with self._app.get_db().sessionmaker() as session:
+            associations = []
+            for index, page in enumerate(pages):
+                line = ScriptLine(page=page, line_type=ScriptLineType.DIALOGUE)
+                session.add(line)
+                session.flush()
+                session.add(
+                    ScriptLinePart(line_id=line.id, part_index=0, line_text=f"{index}")
+                )
+                association = ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=line.id
+                )
+                session.add(association)
+                associations.append(association)
+            session.flush()
+            for before, after in zip(associations, associations[1:]):
+                before.next_line_id = after.line_id
+                after.previous_line_id = before.line_id
+            session.commit()
+
+    def _texts(self, page):
+        return [line["line_parts"][0]["line_text"] for line in self._page(page)]
+
+    def test_pages_load_and_compile(self):
+        for pages, expected in (
+            ((1, None, 1), {1: ["0"]}),
+            ((1, None, 2), {1: ["0"], 2: ["2"]}),
+            ((None, 1), {1: ["1"]}),
+        ):
+            with self.subTest(pages=pages):
+                with self._app.get_db().sessionmaker() as session:
+                    for association in session.scalars(
+                        select(ScriptLineRevisionAssociation)
+                    ):
+                        session.delete(association)
+                self._seed(*pages)
+
+                for page, texts in expected.items():
+                    self.assertEqual(texts, self._texts(page))
+                self.io_loop.run_sync(
+                    lambda: CompiledScript.compile_script(self._app, self.revision_id)
+                )
+                compiled = CompiledScript.load_compiled_script(
+                    self._app, self.revision_id
+                )
+                self.assertEqual(
+                    {str(page): texts for page, texts in expected.items()},
+                    {
+                        page: [line["line_parts"][0]["line_text"] for line in lines]
+                        for page, lines in compiled.items()
+                    },
+                )

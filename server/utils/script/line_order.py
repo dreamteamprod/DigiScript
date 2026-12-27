@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Iterable
 from sqlalchemy import func, select
 
 from models.script import ScriptLine, ScriptLineRevisionAssociation
+from utils.script.line_to_ydoc import is_usable_page
 
 
 if TYPE_CHECKING:
@@ -33,13 +34,28 @@ def _association(
     return session.get(ScriptLineRevisionAssociation, (revision_id, line_id))
 
 
+def _page_before(
+    session: Session, revision_id: int, association: ScriptLineRevisionAssociation
+) -> int | None:
+    """The page of the nearest line before this one which has a usable page."""
+    seen = {association.line_id}
+    while association and (line := association.previous_line):
+        if is_usable_page(line.page):
+            return line.page
+        if line.id in seen:
+            break
+        seen.add(line.id)
+        association = _association(session, revision_id, line.id)
+    return None
+
+
 def load_page(
     session: Session, revision_id: int, page: int
 ) -> list[ScriptLineRevisionAssociation]:
     """The lines of one page, in order.
 
     A page's first line is one with no line before it, or whose line before is on
-    another page.
+    another page. Lines without a usable page number are looked past.
 
     :raises LineOrderError: If the page has more than one first line.
     """
@@ -49,11 +65,7 @@ def load_page(
             ScriptLineRevisionAssociation.line.has(page=page),
         )
     ).all()
-    firsts = [
-        a
-        for a in associations
-        if a.previous_line is None or a.previous_line.page != page
-    ]
+    firsts = [a for a in associations if _page_before(session, revision_id, a) != page]
     if len(firsts) > 1:
         raise LineOrderError("Failed to establish page line order")
 

@@ -101,12 +101,24 @@ class TestRepairScriptLineOrderMigration(TestCase):
         self.assertIn(f"Show 'Show', script revision 3 (pages {pages})", logs.output[0])
 
     def test_sound_revision_is_untouched(self):
-        lines = {1: (1, None, 2), 2: (3, 1, None)}
+        lines = {1: (1, None, 2), 2: (2, 1, None)}
 
         repaired, compiled = self._upgrade(lines)
 
         self.assertEqual(lines, repaired)
         self.assertTrue(compiled)
+
+    def test_compiled_script_is_dropped_when_a_page_is_missing(self):
+        """Compiling stored the pages after an emptied one as empty, or failed
+        and left an older copy (#1677)."""
+        for name, pages in {"first": (2, 3), "middle": (1, 3)}.items():
+            with self.subTest(name):
+                lines = {1: (pages[0], None, 2), 2: (pages[1], 1, None)}
+
+                repaired, compiled = self._upgrade(lines)
+
+                self.assertEqual(lines, repaired)
+                self.assertFalse(compiled)
 
     def test_first_line_replaced_by_a_draft_save(self):
         """The #1707 shape: the new first line still points at its successor."""

@@ -358,15 +358,14 @@ class ScriptController(BaseAPIController):
                         raise LineOrderError("Failed to establish page line order")
 
                     # The page is relinked from the request, so it must hold each of
-                    # the page's lines once, in order, and mark every new one
+                    # the page's lines once, in order. Any line without an id is new,
+                    # whatever the status says: the classic editor's diff can report
+                    # one as "updated", or not at all
                     existing_ids = [
                         line["id"] for line in lines if line.get("id") is not None
                     ]
-                    new_marked = changes["added"] | changes["inserted"]
                     if existing_ids != [a.line_id for a in stored] or any(
-                        index not in new_marked
-                        if line.get("id") is None
-                        else index in changes["inserted"]
+                        line.get("id") is not None and index in changes["inserted"]
                         for index, line in enumerate(lines)
                     ):
                         self.set_status(400)

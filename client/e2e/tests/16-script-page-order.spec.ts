@@ -39,6 +39,7 @@ const row = (text: string) => rows().filter({ hasText: text });
 
 async function addDialogue(text: string): Promise<void> {
   await page.click('button:has-text("Add Dialogue")');
+  await expect(page.locator('button:has-text("Done")').first()).toBeVisible({ timeout: 5_000 });
   const editor = page
     .locator('div.row')
     .filter({ has: page.locator('button:has-text("Done")') })

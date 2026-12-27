@@ -76,6 +76,15 @@ def _line_order(lines: dict) -> list[int] | None:
     return [line_id for _, _, run in ranges for line_id in run]
 
 
+def _drop_compiled_script(conn, revision_id: int):
+    """Drop a stale compiled copy. The script is then loaded page by page, and
+    compiled again on its next change."""
+    conn.execute(
+        sa.text("DELETE FROM compiled_scripts WHERE revision_id = :rev"),
+        {"rev": revision_id},
+    )
+
+
 def _repair_revision(conn, row, lines: dict):
     """
     Repair the line order of one script revision.
@@ -106,6 +115,11 @@ def _repair_revision(conn, row, lines: dict):
                 {"rev": row.id, "line": line_id, "prev": previous_id, "next": next_id}
             )
     if not updates:
+        # Compiling stored the pages after an emptied page as empty, or failed
+        # and left an older copy
+        pages = {page for page, _, _ in lines.values() if page and page >= 1}
+        if pages and len(pages) != max(pages):
+            _drop_compiled_script(conn, row.id)
         return
 
     conn.execute(
@@ -116,11 +130,7 @@ def _repair_revision(conn, row, lines: dict):
         ),
         updates,
     )
-    # The compiled copy holds the old order, and is rebuilt on the next change
-    conn.execute(
-        sa.text("DELETE FROM compiled_scripts WHERE revision_id = :rev"),
-        {"rev": row.id},
-    )
+    _drop_compiled_script(conn, row.id)
     logger.warning(
         "Show '%s', script revision %s: repaired the order of %d line(s).",
         row.show_name,
