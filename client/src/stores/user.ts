@@ -344,13 +344,14 @@ export const useUserStore = defineStore('user', {
       return true;
     },
 
-    async getUserSettings(): Promise<void> {
+    async getUserSettings(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/user/settings'));
       if (response.ok) {
         this.userSettings = await response.json();
-      } else {
-        log.error('Unable to fetch user settings');
+        return true;
       }
+      log.error('Unable to fetch user settings');
+      return false;
     },
 
     async updateDefaultStageDirectionStyle(
