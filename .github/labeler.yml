@@ -1,35 +1,19 @@
-version: 1
-labels:
-- label: "ready"
-  mergeable: true
-- label: "xsmall-diff"
-  size-below: 10
-- label: "small-diff"
-  size-above: 9
-  size-below: 100
-- label: "medium-diff"
-  size-above: 99
-  size-below: 500
-- label: "large-diff"
-  size-above: 499
-  size-below: 1000
-- label: "xlarge-diff"
-  size-above: 999
-- label: "github"
-  files:
-    - ".github/.*"
-- label: "idea"
-  files:
-    - ".idea/.*"
-- label: "documentation"
-  files:
-    - "docs/.*"
-- label: "git"
-  files:
-    - ".gitignore"
-- label: "client"
-  files:
-    - "client/.*"
-- label: "server"
-  files:
-    - "server/.*"
+# File path labels, applied by actions/labeler. Size labels are set in workflows/label.yml.
+github:
+- changed-files:
+  - any-glob-to-any-file: '.github/**'
+idea:
+- changed-files:
+  - any-glob-to-any-file: '.idea/**'
+documentation:
+- changed-files:
+  - any-glob-to-any-file: 'docs/**'
+git:
+- changed-files:
+  - any-glob-to-any-file: '**/.gitignore'
+client:
+- changed-files:
+  - any-glob-to-any-file: 'client/**'
+server:
+- changed-files:
+  - any-glob-to-any-file: 'server/**'
