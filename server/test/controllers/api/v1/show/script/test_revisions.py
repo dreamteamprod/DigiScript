@@ -9,6 +9,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
+from models.session import Session
 from models.show import Act, Character, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
@@ -1529,3 +1530,100 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             self.assertEqual(409, response.code)
             body = tornado.escape.json_decode(response.body)
             self.assertIn("active room or unsaved draft", body["message"])
+
+    def _hold_lock(self, *, is_editor=False, is_cutting=False):
+        """Give a client the edit or cut lock."""
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                Session(
+                    internal_id="lock-holder",
+                    user_id=self.user_id,
+                    is_editor=is_editor,
+                    is_cutting=is_cutting,
+                )
+            )
+            session.commit()
+
+    def _current_revision(self):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(Script, self.script_id).current_revision
+
+    def _load_revision(self, revision_id):
+        return self.fetch(
+            "/api/v1/show/script/revisions/current",
+            method="POST",
+            body=tornado.escape.json_encode({"new_rev_id": revision_id}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _create_revision(self, **data):
+        return self.fetch(
+            "/api/v1/show/script/revisions",
+            method="POST",
+            body=tornado.escape.json_encode({"description": "New", **data}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _delete_revision(self, revision_id):
+        return self.fetch(
+            f"/api/v1/show/script/revisions?rev_id={revision_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _make_current(self, revision_id):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Script, self.script_id).current_revision = revision_id
+            session.commit()
+
+    def _assert_refused_for_lock(self, response):
+        self.assertEqual(409, response.code)
+        body = tornado.escape.json_decode(response.body)
+        self.assertIn("editing or cutting", body["message"])
+        self.assertEqual(self.revision1_id, self._current_revision())
+
+    def test_load_revision_while_cutting_returns_409(self):
+        """A cutter's save must not be able to land on another revision (#1689)."""
+        self._hold_lock(is_cutting=True)
+        self._assert_refused_for_lock(self._load_revision(self.revision2_id))
+
+    def test_load_revision_while_editing_returns_409(self):
+        """The classic editor holds the edit lock without joining a room (#1689)."""
+        self._hold_lock(is_editor=True)
+        self._assert_refused_for_lock(self._load_revision(self.revision2_id))
+
+    def test_create_current_revision_while_cutting_returns_409(self):
+        self._hold_lock(is_cutting=True)
+        self._assert_refused_for_lock(self._create_revision())
+
+    def test_branch_as_current_while_editing_returns_409(self):
+        self._hold_lock(is_editor=True)
+        self._assert_refused_for_lock(
+            self._create_revision(parent_revision_id=self.revision2_id)
+        )
+
+    def test_branch_as_current_while_current_revision_room_is_in_use_returns_409(self):
+        """The revision being replaced matters, not only the one branched from."""
+        with mock_active_room(
+            self._app, has_editors=True, revision_id=self.revision1_id
+        ):
+            response = self._create_revision(parent_revision_id=self.revision2_id)
+        self.assertEqual(409, response.code)
+        self.assertEqual(self.revision1_id, self._current_revision())
+
+    def test_create_revision_not_set_as_current_while_cutting_succeeds(self):
+        self._hold_lock(is_cutting=True)
+        response = self._create_revision(set_as_current=False)
+        self.assertEqual(200, response.code)
+        self.assertEqual(self.revision1_id, self._current_revision())
+
+    def test_delete_current_revision_while_cutting_returns_409(self):
+        self._make_current(self.revision2_id)
+        self._hold_lock(is_cutting=True)
+        response = self._delete_revision(self.revision2_id)
+        self.assertEqual(409, response.code)
+        self.assertEqual(self.revision2_id, self._current_revision())
+
+    def test_delete_other_revision_while_cutting_succeeds(self):
+        self._hold_lock(is_cutting=True)
+        self.assertEqual(200, self._delete_revision(self.revision2_id).code)

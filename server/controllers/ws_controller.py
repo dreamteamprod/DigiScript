@@ -1524,6 +1524,7 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             )
             try:
                 follow_up, repaired_pages = await room.apply_update(decoded)
+                room.unsaved_user_ids.add(self.current_user_id)
             except Exception:
                 get_logger().exception(
                     f"YJS_SYNC step=2: Failed to apply update for "
@@ -1581,6 +1582,7 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         )
         try:
             follow_up, repaired_pages = await room.apply_update(decoded)
+            room.unsaved_user_ids.add(self.current_user_id)
         except Exception:
             get_logger().exception(
                 f"YJS_UPDATE: Failed to apply update for revision "

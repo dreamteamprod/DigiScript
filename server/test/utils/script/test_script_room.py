@@ -5,20 +5,27 @@ Uses mock WebSocket handlers since we don't need a real server.
 """
 
 import asyncio
+import base64
 import contextlib
 import datetime
+import json
 import os
+import signal
+import subprocess
+import sys
 import tempfile
 import time
+import urllib.request
 import uuid
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pycrdt
 import pytest
 from prometheus_client import REGISTRY
 from sqlalchemy import select
-from tornado.testing import gen_test
-from tornado.websocket import WebSocketClosedError
+from tornado.testing import bind_unused_port, gen_test
+from tornado.websocket import WebSocketClosedError, websocket_connect
 
 from controllers.api.v1.show.script.revisions import _revision_is_locked
 from digi_server.logger import get_logger
@@ -2699,3 +2706,132 @@ class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
         loaded = doc.get("pages", type=pycrdt.Map)
         self.assertEqual(self.new_act_id, loaded["1"][1]["act_id"])
         self.assertEqual(self.new_act_id, loaded["2"][0]["act_id"])
+
+
+SERVER_DIR = Path(__file__).resolve().parents[3]
+
+
+def _api(port, path, body=None, token=None):
+    """Call a running server's REST API (POST if there is a body)."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    request = urllib.request.Request(
+        f"http://localhost:{port}/api/v1/{path}",
+        data=None if body is None else json.dumps(body).encode(),
+        headers=headers,
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+async def _send_op(ws, op, data=None):
+    await ws.write_message(json.dumps({"OP": op, "DATA": data or {}}))
+
+
+async def _read_action(ws, action):
+    """Read from a client websocket until a message with *action* arrives."""
+    while True:
+        raw = await asyncio.wait_for(ws.read_message(), 10)
+        assert raw is not None, f"websocket closed while waiting for {action}"
+        message = json.loads(raw)
+        if message.get("ACTION") == action:
+            return message["DATA"]
+
+
+class TestServerShutdown:
+    """A real server process which is told to stop (#1745)."""
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+    @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+    @pytest.mark.asyncio
+    async def test_unsaved_draft_edits_are_written_on_shutdown(
+        self, stop_signal, tmp_path
+    ):
+        settings_path = tmp_path / "digiscript.json"
+        draft_dir = tmp_path / "drafts"
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "db_path": f"sqlite:///{tmp_path / 'digiscript.sqlite'}",
+                    "log_path": str(tmp_path / "digiscript.log"),
+                    "db_log_path": str(tmp_path / "db.log"),
+                    "client_log_path": str(tmp_path / "client.log"),
+                    "compiled_script_path": str(tmp_path / "compiled"),
+                    "draft_script_path": str(draft_dir),
+                    "collaborative_script_editing": True,
+                }
+            )
+        )
+        sock, port = bind_unused_port()
+        sock.close()
+        output_path = tmp_path / "server.out"
+        with output_path.open("wb") as output:
+            server = subprocess.Popen(
+                [
+                    sys.executable,
+                    "main.py",
+                    f"--port={port}",
+                    f"--settings_path={settings_path}",
+                ],
+                cwd=SERVER_DIR,
+                env={**os.environ, "DIGISCRIPT_TELEMETRY": "0"},
+                stdout=output,
+                stderr=output,
+            )
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                assert server.poll() is None, output_path.read_text()
+                try:
+                    _api(port, "health")
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, output_path.read_text()
+                    await asyncio.sleep(0.1)
+
+            credentials = {"username": "admin", "password": "adminpass"}
+            _api(port, "auth/create", {**credentials, "is_admin": True})
+            token = _api(port, "auth/login", credentials)["access_token"]
+            _api(
+                port,
+                "show?load=true",
+                {
+                    "name": "Show",
+                    "start": "2020-01-01",
+                    "end": "2020-01-02",
+                    "script_mode": 1,
+                },
+                token,
+            )
+
+            ws = await websocket_connect(f"ws://localhost:{port}/api/v1/ws")
+            await ws.read_message()  # SET_UUID
+            await _send_op(ws, "AUTHENTICATE", {"token": token})
+            await _send_op(ws, "REQUEST_SCRIPT_EDIT", {"collab": True})
+            await _read_action(ws, "GET_SCRIPT_CONFIG_STATUS")
+            await _send_op(ws, "JOIN_SCRIPT_ROOM")
+            sync = await _read_action(ws, "YJS_SYNC")
+
+            doc = pycrdt.Doc()
+            doc.apply_update(base64.b64decode(sync["payload"]))
+            before = doc.get_state()
+            doc.get("meta", type=pycrdt.Map)["unsaved"] = "kept"
+            update = base64.b64encode(doc.get_update(before)).decode()
+            await _send_op(ws, "YJS_UPDATE", {"payload": update})
+            # Messages are handled in order, so a reply to this one means the edit
+            # has been applied
+            state = base64.b64encode(doc.get_state()).decode()
+            await _send_op(ws, "YJS_SYNC", {"step": 1, "payload": state})
+            await _read_action(ws, "YJS_SYNC")
+
+            server.send_signal(stop_signal)
+            assert server.wait(timeout=30) == 0, output_path.read_text()
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+
+        drafts = list(draft_dir.glob("draft_*.yjs"))
+        assert len(drafts) == 1, output_path.read_text()
+        stored = pycrdt.Doc()
+        stored.apply_update(drafts[0].read_bytes())
+        assert stored.get("meta", type=pycrdt.Map)["unsaved"] == "kept"

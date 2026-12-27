@@ -150,6 +150,10 @@ ERROR_ROOM_OPEN_LOAD = (
 ERROR_ROOM_OPEN_OR_DRAFT = (
     "Cannot perform this operation: target revision has an active room or unsaved draft"
 )
+ERROR_REVISION_CHANGE_LOCKED = (
+    "Cannot change the current revision while someone is editing or cutting the "
+    "script. Stop editing or cutting first"
+)
 ERROR_EDIT_BLOCKED_BY_LIVE_SESSION = (
     "Cannot edit script while a live session is in progress"
 )

@@ -57,6 +57,10 @@ if TYPE_CHECKING:
 CHECKPOINT_INTERVAL = 30
 # Most writes made while closing a room which clients are still editing
 CLOSE_CHECKPOINT_ATTEMPTS = 5
+ERROR_DRAFT_EDITS_LOST = (
+    "The latest changes to the collaborative script draft could not be saved, "
+    "and have been lost"
+)
 
 
 def _write_checkpoint_sync(state: bytes, draft_path: str, draft_dir: str) -> None:
@@ -144,6 +148,9 @@ class ScriptRoom:
         self._dirty = False
         # Counts doc updates, so a checkpoint can tell whether one arrived mid-write
         self._update_count = 0
+        # Users with edits which may not be in the draft file yet, to be told if
+        # those edits are lost. They may have left the room since (#1748)
+        self.unsaved_user_ids: set[int] = set()
         # Ids that saves have rewritten, {old: new}, so a deletion a lagging client
         # recorded against a stale id can be resolved (see save_draft). In memory only:
         # after the room closes a pending stale-id deletion resolves to itself and is
@@ -627,6 +634,7 @@ class ScriptRoom:
         """
         if update_count is None or update_count == self._update_count:
             self._dirty = False
+            self.unsaved_user_ids.clear()
         self._last_checkpoint = time.monotonic()
 
 
@@ -655,6 +663,7 @@ class RoomManager:
         # never the public `close_active_room()`.
         self._room_lock: asyncio.Lock = asyncio.Lock()
         self._maintenance_handle = None
+        self._stopped = False
         app_metrics.register_room_manager(self)
 
     @property
@@ -690,7 +699,22 @@ class RoomManager:
     def start(self):
         self._schedule_maintenance()
 
+    async def shutdown(self):
+        """Write any unsaved edits and stop, ready for the server to exit."""
+        async with self._room_lock:
+            room = self._room
+            if room is not None:
+                await self._checkpoint_until_clean(room)
+            # No await since the last write, so no edit can be missed here
+            self.stop()
+            if room is not None and room._dirty:
+                await self._report_lost_edits(room)
+
     def stop(self):
+        """Stop maintenance and drop the room without writing it, see
+        :meth:`shutdown`.
+        """
+        self._stopped = True
         if self._maintenance_handle is not None:
             IOLoop.current().remove_timeout(self._maintenance_handle)
             self._maintenance_handle = None
@@ -715,7 +739,9 @@ class RoomManager:
         except Exception:
             get_logger().exception("Error during room maintenance")
         finally:
-            self._schedule_maintenance()
+            # A tick which was running during stop() must not start another
+            if not self._stopped:
+                self._schedule_maintenance()
 
     async def get_or_create_room(self, revision_id: int) -> ScriptRoom:
         """Get the active room or create a new one for the given revision.
@@ -1039,6 +1065,9 @@ class RoomManager:
         room.stop_observing()
         self._room = None
         self._demote_room_clients(room)
+        if room._dirty:
+            # Before ROOM_CLOSED, which alone reads as a normal close
+            await self._report_lost_edits(room)
 
         message = {"OP": "NOOP", "ACTION": "ROOM_CLOSED", "DATA": {}}
         for ws in list(room.clients.keys()):
@@ -1072,6 +1101,28 @@ class RoomManager:
             get_logger().error(
                 f"Closing the room for revision {room.revision_id} with edits "
                 f"which are not in its draft"
+            )
+
+    async def _report_lost_edits(self, room: ScriptRoom) -> None:
+        """Tell those affected that a closing room's last edits are not in its draft.
+
+        That is everyone still in the room, and every connection of a user who made
+        such an edit, as they may have left it already.
+
+        :param room: The room which could not be written.
+        """
+        recipients = dict.fromkeys(room.clients)
+        for user_id in room.unsaved_user_ids:
+            recipients.update(dict.fromkeys(self._application.get_all_ws(user_id)))
+        for ws in recipients:
+            await _try_write(
+                ws,
+                {
+                    "OP": "NOOP",
+                    "ACTION": "DRAFT_EDITS_LOST",
+                    "DATA": {"error": ERROR_DRAFT_EDITS_LOST},
+                },
+                "Failed to tell a client that draft edits were lost",
             )
 
     def _demote_room_clients(self, room: ScriptRoom) -> None:

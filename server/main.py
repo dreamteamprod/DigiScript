@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import asyncio
 import logging
+import signal
 
 from tornado.options import define, options, parse_command_line
 
@@ -31,6 +32,26 @@ define("settings_path", type=str, default=None, help="Path to settings JSON file
 define("skip_migrations", type=bool, default=False, help="skip database migrations")
 
 
+SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+async def wait_for_shutdown_signal():
+    """Return once the process has been asked to stop.
+
+    The signals are handed back to their default handlers before returning, so that
+    a second one still ends a shutdown which hangs.
+    """
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    previous = {signum: signal.getsignal(signum) for signum in SHUTDOWN_SIGNALS}
+    for signum in SHUTDOWN_SIGNALS:
+        # loop.add_signal_handler is not available on Windows
+        signal.signal(signum, lambda *_: loop.call_soon_threadsafe(stop.set))
+    await stop.wait()
+    for signum, handler in previous.items():
+        signal.signal(signum, handler)
+
+
 async def main():
     # Installed first so crashes during startup are counted and reach stderr
     # (logging's last-resort handler). The durable file log and in-app buffer
@@ -59,13 +80,17 @@ async def main():
     )
     await app.configure()
 
-    app.listen(options.port)
+    server = app.listen(options.port)
     get_logger().info(f"Listening on port: {options.port}")
     if options.debug:
         get_logger().warning("Running in debug mode")
     if IS_FROZEN:
         get_logger().info("Running as PyInstaller bundle")
-    await asyncio.Event().wait()
+    await wait_for_shutdown_signal()
+
+    get_logger().info("Shutting down")
+    server.stop()
+    await app.room_manager.shutdown()
 
 
 if __name__ == "__main__":
