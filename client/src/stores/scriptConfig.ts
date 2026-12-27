@@ -233,7 +233,6 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     setCutMode(val: boolean): void {
       this.cutMode = val;
       this.adoptCutLock = false;
-      if (val) this.editRequested = false;
     },
 
     setEditStatus(status: EditStatus): void {
@@ -269,7 +268,11 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       const uuid = useWebSocketStore().internalUUID;
       const listed = (holders: ScriptConfigParticipant[]) =>
         holders.some((holder) => holder.internal_id === uuid);
-      if (uuid !== null && (this.editStatus.currentEditor === uuid || listed(this.editors))) {
+      // Being listed as a cutter answers it too, as that request was sent after it
+      if (
+        uuid !== null &&
+        (this.editStatus.currentEditor === uuid || listed(this.editors) || listed(this.cutters))
+      ) {
         this.editRequested = false;
       }
       if (this.adoptCutLock) {
@@ -287,7 +290,8 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       // closest one-size-fits-all label. The server sends a reason (mode mismatch, a
       // live show, a cutter/editor in the way, missing permission); show it.
       toast.error(data?.reason ? `Unable to edit script: ${data.reason}` : 'Unable to edit script');
-      this.editRequested = false;
+      // In cut mode it is the cut which was refused, maybe because an edit was granted
+      if (!this.cutMode) this.editRequested = false;
       // Before the refresh, which may find that a reload left this tab holding the cut lock
       this.cutMode = false;
       await this.getScriptConfigStatus();

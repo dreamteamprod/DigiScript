@@ -1100,7 +1100,7 @@ class RoomManager:
         if room._dirty:
             get_logger().error(
                 f"Closing the room for revision {room.revision_id} with edits "
-                f"which are not in its draft"
+                f"by users {sorted(room.unsaved_user_ids)} which are not in its draft"
             )
 
     async def _report_lost_edits(self, room: ScriptRoom) -> None:

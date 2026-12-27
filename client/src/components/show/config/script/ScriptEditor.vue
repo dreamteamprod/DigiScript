@@ -518,6 +518,7 @@ async function stopEditing(): Promise<boolean> {
   editingLines.value.clear();
   clearSelection();
   resetCuts();
+  scriptConfigStore.editRequested = false;
   scriptConfigStore.setCutMode(false);
   scriptConfigStore.setEditStatus({
     canRequestEdit: scriptConfigStore.editStatus.canRequestEdit,

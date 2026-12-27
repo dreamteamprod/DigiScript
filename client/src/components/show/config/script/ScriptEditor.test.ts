@@ -641,6 +641,7 @@ describe('ScriptEditor', () => {
       useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
       const w = await mountEditor();
       useScriptConfigStore().releaseUnconfirmed = true;
+      useScriptConfigStore().editReleaseUnconfirmed = true;
       if (editSent !== null) {
         sendObj.mockReturnValueOnce(editSent);
         await w

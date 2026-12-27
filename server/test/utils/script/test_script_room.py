@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import urllib.request
 import uuid
@@ -2835,3 +2836,38 @@ class TestServerShutdown:
         stored = pycrdt.Doc()
         stored.apply_update(drafts[0].read_bytes())
         assert stored.get("meta", type=pycrdt.Map)["unsaved"] == "kept"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+    @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+    def test_a_second_signal_ends_a_shutdown_which_hangs(self, stop_signal):
+        script = textwrap.dedent(
+            """
+            import asyncio, time
+            from main import wait_for_shutdown_signal
+
+            async def run():
+                loop = asyncio.get_running_loop()
+                loop.call_soon(print, "waiting")
+                await wait_for_shutdown_signal()
+                print("shutting down")
+                await loop.run_in_executor(None, time.sleep, 30)
+
+            asyncio.run(run())
+            """
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-u", "-c", script],
+            cwd=SERVER_DIR,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            for expected in ("waiting", "shutting down"):
+                assert process.stdout.readline().strip() == expected
+                process.send_signal(stop_signal)
+            assert process.wait(timeout=10) == -stop_signal
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()

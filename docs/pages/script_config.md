@@ -12,7 +12,7 @@ The **Revisions** tab is where you can manage script revisions. The table shows 
 
 ![](../images/config_show/script_collab_discard_draft_banner.png)
 
-**While anyone is editing or cutting the script**, in either editor, the current revision cannot be changed: loading another revision, creating one which becomes current, and deleting the current one are all refused with a message. This includes you, if you left the Script tab without clicking **Stop Editing** or **Stop Cutting**. Branching from another revision without making it current, and deleting a revision which is not current, are still allowed.
+**While anyone is editing or cutting the script**, in either editor, the current revision cannot be changed: loading another revision, creating one which becomes current, and deleting the current one are all refused with a message. This includes you, if you left the Script tab without clicking **Stop Editing** or **Stop Cutting**. Branching from another revision without making it current, and deleting a revision which is not current, do not change the current revision, so the server still allows them. The page nevertheless disables those buttons while another browser tab is editing in the classic editor, or while the current revision has a collaborative draft.
 
 #### Understanding Script Revisions
 
@@ -142,7 +142,7 @@ Once editing, you get the same add-line controls and line selection (tick line n
 - If your connection briefly drops a change and your editor notices (e.g. a garbled update from another session), it quietly asks the server for a fresh copy of the draft to recover, rather than needing you to rejoin by hand — you may still see a brief "Failed to apply an update" notice while this happens.
 - If one of your own edits ever leaves a page corrupted (extremely rare — e.g. a connection glitch mid-edit), you'll see a warning naming the affected page: that page has been reset to empty, and whatever content it held is lost. Everyone else only sees the page reset itself, with no warning, since it wasn't their change.
 
-The draft is written to disk every 30 seconds, when the last person leaves it, and when the server is shut down normally. A crash or power cut can lose the edits made since the last of these. If the draft cannot be written as it closes, for example because the disk is full, the people in it and those who made the edits are told that the latest changes have been lost.
+The draft is written to disk every 30 seconds, when the last person leaves it, and when the server is shut down normally. A crash or power cut can lose the edits made since the last of these. If the draft cannot be written as it closes, for example because the disk is full, the people in it, and those who made the edits and are still connected, are told that the latest changes have been lost.
 
 Cut mode (see below) is unavailable while a draft exists, and vice versa — editing and cutting are mutually exclusive in both modes.
 

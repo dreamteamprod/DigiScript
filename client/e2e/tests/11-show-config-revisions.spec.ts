@@ -121,14 +121,8 @@ test('refuses to load a revision while cutting', async () => {
   });
   await page.goto(`${UI_BASE}/show-config/script-revisions`);
   await waitForAppReady(page);
+  // Left open by the graph test, which the browser remembers
   const revisionGraph = page.locator('.revision-graph');
-  if (!(await revisionGraph.isVisible())) {
-    await page
-      .locator('.card-header')
-      .filter({ hasText: 'Revision Branch Graph' })
-      .locator('button')
-      .click();
-  }
   await expect(revisionGraph).toBeVisible({ timeout: 5_000 });
 });
 

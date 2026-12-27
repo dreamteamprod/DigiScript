@@ -868,6 +868,54 @@ describe('CollabScriptEditor', () => {
     expect(button(w, 'Stop Editing')).toBeDefined();
   });
 
+  it('leaves a granted edit lock alone when later refreshes fail', async () => {
+    const w = await pressEdit(listsMeAsEditor());
+    expect(button(w, 'Stop Editing')).toBeDefined();
+
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('still chases an edit request after Cuts is pressed and refused', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+    sendObj.mockImplementation(() => true);
+    vi.useFakeTimers();
+    await button(w, 'Edit')!.trigger('click');
+    // The server has granted the edit lock, so refuses the cut
+    await button(w, 'Cuts')!.trigger('click');
+    sendObj.mockClear();
+    await useScriptConfigStore().requestEditFailure({ reason: 'Someone is editing' });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('says so when an edit request is found not to have gone through', async () => {
+    const { toast } = await import('@/js/toast');
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ editors: [], cutters: [] })))
+    );
+    sendObj.mockImplementation(() => true);
+    await button(w, 'Edit')!.trigger('click');
+
+    useWebSocketStore().authenticated = false;
+    await flushPromises();
+    useWebSocketStore().authenticated = true;
+    await flushPromises();
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('did not go through'));
+    expect(useScriptConfigStore().editRequested).toBe(false);
+  });
+
   it.each([
     ['nothing is pressed', null],
     ['Edit could not be sent', 'Edit'],

@@ -835,8 +835,10 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         await self._edit_room(ws_editor, room)
 
         with self._failing_checkpoints():
-            await self._app.room_manager.close_active_room()
+            with self.assertLogs(get_logger(), level="ERROR") as logs:
+                await self._app.room_manager.close_active_room()
 
+        self.assertIn(f"edits by users [{self.admin_id}]", "\n".join(logs.output))
         for ws in (ws_editor, ws_viewer):
             _, skipped = await self._read_until(ws, action="ROOM_CLOSED")
             actions = [message.get("ACTION") for message in skipped]

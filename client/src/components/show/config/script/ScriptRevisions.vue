@@ -303,7 +303,7 @@ const draftEditorUsernames = computed(() =>
 // revision) are blocked exactly when the current revision has an active
 // draft/room, regardless of who holds it — matching `_revision_is_locked`'s own
 // unconditional 409, not an identity check. Legacy mode only disables them for another
-// user's lock. The server also refuses while this tab, or anyone, holds an edit or cut
+// tab's lock. The server also refuses while this tab, or anyone, holds an edit or cut
 // lock (#1689), and its reason is shown as a toast.
 const canChangeRevisions = computed(() => {
   if (systemStore.isCollabScriptEditing) return !currentRevisionLocked.value;

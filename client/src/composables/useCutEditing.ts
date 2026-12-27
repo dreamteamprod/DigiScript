@@ -39,8 +39,9 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
   // Bumped whenever the lock changes hands, so a slow load cannot apply to a later session
   let generation = 0;
   let disposed = false;
-  // True while in a cut mode whose lock the next successful status must confirm: one
-  // which began before this editor was mounted, or which could not be given up
+  // True while the next successful status must settle whether a lock is held: for a cut
+  // mode or edit request which began before this editor was mounted, an edit request
+  // still unanswered on reconnecting, or a lock which could not be given up
   let lockUnverified = scriptConfigStore.cutMode || scriptConfigStore.editRequested;
 
   const cutsChanged = computed(
@@ -151,6 +152,7 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
     toast.error(message);
     // In case a request or the lock is still there; harmless if not
     sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
+    scriptConfigStore.editRequested = false;
     resetCuts();
     scriptConfigStore.setCutMode(false);
   }
@@ -218,9 +220,12 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
       );
       return;
     }
-    // The socket may be dead without knowing it yet, losing the frame
+    // The socket may be dead without knowing it yet, losing the frame. Both can be
+    // wanted, if Cuts was pressed before an edit request was answered
     if (scriptConfigStore.cutMode) scriptConfigStore.releaseUnconfirmed = true;
-    else scriptConfigStore.editReleaseUnconfirmed = true;
+    if (scriptConfigStore.editRequested || !scriptConfigStore.cutMode) {
+      scriptConfigStore.editReleaseUnconfirmed = true;
+    }
     scriptConfigStore.editRequested = false;
     toast.error(
       `Could not check that you are ${activity}, so ${activity} has been stopped. Please try again.`
@@ -274,7 +279,11 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
       if (lockUnverified) {
         lockUnverified = false;
         if (scriptConfigStore.cutMode && !lockHeld()) lockLost(false);
-        // An edit request which a status made after reconnecting does not show is over
+        // An edit request which this status, after a reconnect or remount, does not show
+        // is over
+        if (scriptConfigStore.editRequested && !scriptConfigStore.cutMode) {
+          toast.error('Your request to edit did not go through. Please try again.');
+        }
         scriptConfigStore.editRequested = false;
       }
     }

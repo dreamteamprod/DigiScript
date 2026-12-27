@@ -38,18 +38,19 @@ SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 async def wait_for_shutdown_signal():
     """Return once the process has been asked to stop.
 
-    The signals are handed back to their default handlers before returning, so that
-    a second one still ends a shutdown which hangs.
+    Both signals are left to end the process at once from then on, so that a second
+    one still ends a shutdown which hangs. The handlers installed before are not put
+    back, as the one ``asyncio.run`` installs for SIGINT only cancels the main task,
+    which does not interrupt a write running in a thread.
     """
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
-    previous = {signum: signal.getsignal(signum) for signum in SHUTDOWN_SIGNALS}
     for signum in SHUTDOWN_SIGNALS:
         # loop.add_signal_handler is not available on Windows
         signal.signal(signum, lambda *_: loop.call_soon_threadsafe(stop.set))
     await stop.wait()
-    for signum, handler in previous.items():
-        signal.signal(signum, handler)
+    for signum in SHUTDOWN_SIGNALS:
+        signal.signal(signum, signal.SIG_DFL)
 
 
 async def main():
