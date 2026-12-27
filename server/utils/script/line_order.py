@@ -22,7 +22,15 @@ PAGE_ORDER_ERROR = "Failed to establish page line order"
 
 
 class LineOrderError(ValueError):
-    """The stored line order is too broken to be read or changed."""
+    """The stored line order is too broken to be read or changed.
+
+    :param message: What the user is told.
+    :param page: The page which could not be read, if the error is about one.
+    """
+
+    def __init__(self, message: str, page: int | None = None):
+        super().__init__(message)
+        self.page = page
 
 
 class BrokenScriptError(LineOrderError):
@@ -79,7 +87,7 @@ def load_page(
     ).all()
     firsts = [a for a in associations if _page_before(session, revision_id, a) != page]
     if len(firsts) > 1:
-        raise LineOrderError(PAGE_ORDER_ERROR)
+        raise LineOrderError(PAGE_ORDER_ERROR, page)
 
     lines = []
     seen = set()
@@ -123,7 +131,7 @@ def page_neighbours(
             return None
         found = load_page(session, revision_id, number)
         if not found:
-            raise LineOrderError(PAGE_ORDER_ERROR)
+            raise LineOrderError(PAGE_ORDER_ERROR, number)
         return found
 
     if earlier := nearest(func.max, ScriptLine.page < page):
@@ -178,7 +186,9 @@ def find_order_problem(
         return None
 
     firsts = [line_id for line_id, line in by_id.items() if line[0] is None]
-    if len(firsts) != 1:
+    if not firsts:
+        return "no line is marked as the first line of the script"
+    if len(firsts) > 1:
         return (
             f"{len(firsts)} lines are marked as the first line of the script "
             f"(on pages: {_pages_of(by_id, firsts)})"

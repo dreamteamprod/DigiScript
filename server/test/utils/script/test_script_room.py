@@ -19,6 +19,7 @@ from sqlalchemy import select
 from tornado.testing import gen_test
 from tornado.websocket import WebSocketClosedError
 
+from controllers.api.v1.show.script.revisions import _revision_is_locked
 from digi_server.logger import get_logger
 from models.cue import CueAssociation
 from models.script import (
@@ -2262,6 +2263,23 @@ class TestRoomManagerBrokenLineOrder(_ScriptTestSetup):
         )
         self.assertEqual(before, self._links())
 
+    def _store_empty_draft(self):
+        path = os.path.join(
+            self._app.digi_settings.settings.get("draft_script_path").get_value(),
+            f"draft_{self.revision_id}.yjs",
+        )
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(_build_empty_doc().get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+        return path
+
+    def _assert_draft_kept(self, path):
+        self.assertTrue(os.path.exists(path))
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNotNone(session.scalar(select(ScriptDraft)))
+
     @gen_test
     async def test_pages_going_backwards_are_refused(self):
         self._seed_chain([1, 2, 1])
@@ -2287,6 +2305,7 @@ class TestRoomManagerBrokenLineOrder(_ScriptTestSetup):
     async def test_save_which_would_break_the_order_is_refused(self):
         self._seed_chain([1, 2, 1])
         before = self._links()
+        draft_path = self._store_empty_draft()
         # A room built without the check on opening, which has already dropped a line
         with self._app.get_db().sessionmaker() as session:
             data = fetch_script_line_data(session, self.revision_id)
@@ -2302,26 +2321,17 @@ class TestRoomManagerBrokenLineOrder(_ScriptTestSetup):
             )
         )
         self.assertEqual(before, self._links())
+        self._assert_draft_kept(draft_path)
 
     @gen_test
     async def test_refusing_to_open_keeps_the_stored_draft(self):
         self._seed_chain([1, 2, 1])
-        path = os.path.join(
-            self._app.digi_settings.settings.get("draft_script_path").get_value(),
-            f"draft_{self.revision_id}.yjs",
-        )
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(_build_empty_doc().get_update())
-        with self._app.get_db().sessionmaker() as session:
-            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+        path = self._store_empty_draft()
 
         with self.assertRaises(BrokenScriptError):
             await RoomManager(self._app).get_or_create_room(self.revision_id)
 
-        self.assertTrue(os.path.exists(path))
-        with self._app.get_db().sessionmaker() as session:
-            self.assertIsNotNone(session.scalar(select(ScriptDraft)))
+        self._assert_draft_kept(path)
 
 
 class TestRoomManagerDraftMissingStoredLines(_ScriptTestSetup):
@@ -2425,3 +2435,38 @@ class TestRoomManagerDraftWhichOutlivedItsSave(_ScriptTestSetup):
         with self._app.get_db().sessionmaker() as session:
             await reopened.save_draft(session)
         self.assertEqual(saved, self._stored_script())
+
+    @gen_test
+    async def test_save_stands_when_the_draft_file_cannot_be_removed(self):
+        self._seed_chain([1])
+        manager = RoomManager(self._app)
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        room.add_client(ws, "editor")
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        await manager._checkpoint_room(room)
+
+        with patch("utils.script_room_manager.os.remove", side_effect=OSError("busy")):
+            await manager.save_room(ws)
+
+        self.assertEqual(2, len(self._stored_script()))
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.scalar(select(ScriptDraft)))
+        self.assertIn(
+            "Save succeeded, but the old draft file could not be removed",
+            str(ws.write_message.call_args_list),
+        )
+
+    @gen_test
+    async def test_edits_after_a_save_lock_the_revision_until_checkpointed(self):
+        """The save removed the draft record, so only the room shows them."""
+        self._seed_chain([1])
+        room = await self._app.room_manager.get_or_create_room(self.revision_id)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertFalse(_revision_is_locked(session, self._app, self.revision_id))
+
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+
+        self.assertFalse(room.has_editors)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertTrue(_revision_is_locked(session, self._app, self.revision_id))

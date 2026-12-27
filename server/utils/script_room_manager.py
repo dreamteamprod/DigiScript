@@ -597,6 +597,15 @@ class ScriptRoom:
         return len(self.clients) == 0
 
     @property
+    def is_in_use(self) -> bool:
+        """Whether the script must not be changed from outside the room.
+
+        Edits not yet checkpointed count even with no editor left: a save removes
+        the draft record, so until the next checkpoint nothing else shows them.
+        """
+        return self.has_editors or self._dirty
+
+    @property
     def needs_checkpoint(self) -> bool:
         return self._dirty and (
             time.monotonic() - self._last_checkpoint > CHECKPOINT_INTERVAL

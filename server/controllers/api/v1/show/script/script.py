@@ -113,7 +113,9 @@ class ScriptController(BaseAPIController):
 
     @staticmethod
     def _log_line_order_error(revision_id, page, error):
-        get_logger().error(f"Revision {revision_id}, page {page}: {error}")
+        # A neighbouring page may be the one which could not be read
+        failed_page = error.page or page
+        get_logger().error(f"Revision {revision_id}, page {failed_page}: {error}")
 
     @staticmethod
     def _validate_line(show, line_json, page):

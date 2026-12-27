@@ -211,3 +211,11 @@ class TestRepairScriptLineOrderMigration(TestCase):
 
         self.assertEqual(sound, repaired)
         self.assertTrue(compiled)
+
+    def test_repair_reads_only_its_own_revision(self):
+        broken = {1: (1, None, None), 2: (2, None, None)}
+        other = {1: (1, 2, None), 2: (2, None, 1)}
+
+        repaired, _ = self._upgrade(broken, other)
+
+        self.assertEqual({1: (1, None, 2), 2: (2, 1, None)}, repaired)

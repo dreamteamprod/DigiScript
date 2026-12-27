@@ -23,6 +23,14 @@ class TestFindOrderProblem(TestCase):
     def test_broken_orders(self):
         for lines, problem in (
             (
+                [(1, 2, 2, 1), (2, 1, 1, 1)],
+                "no line is marked as the first line of the script",
+            ),
+            (
+                [(1, None, 9, 1)],
+                "the line order loops or breaks on page 1",
+            ),
+            (
                 [(1, None, None, 1), (2, None, None, 2)],
                 "2 lines are marked as the first line of the script (on pages: 1, 2)",
             ),
