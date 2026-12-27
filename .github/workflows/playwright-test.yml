@@ -6,6 +6,10 @@ permissions:
   checks: write
   pull-requests: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   playwright:
     runs-on: ubuntu-latest
@@ -59,9 +63,9 @@ jobs:
       # "flaky", not "failed" — junit/exit-code treat it as a pass, so it's
       # easy to miss. This reads the json reporter output (client/playwright.config.ts,
       # CI-only) and lists any flaky tests in the job summary. Best-effort:
-      # guarded with `if: always()` and never fails the job.
+      # guarded so it runs after failures, and never fails the job.
       - name: Summarize flaky tests
-        if: always()
+        if: ${{ !cancelled() }}
         working-directory: ./client
         run: |
           set +e
@@ -100,7 +104,7 @@ jobs:
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: playwright-report-${{ matrix.browser }}
           path: client/playwright-report/
@@ -108,7 +112,7 @@ jobs:
 
       - name: Publish Test Results
         uses: EnricoMi/publish-unit-test-result-action@v2
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           check_name: "Playwright E2E Results (${{ matrix.browser }})"
           junit_files: "**/client/junit/playwright-results.xml"
