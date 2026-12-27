@@ -435,6 +435,11 @@ describe('useCutEditing', () => {
         await listed(true);
         expect(sendObj).toHaveBeenCalledWith(STOP);
 
+        // The resend can be lost too
+        sendObj.mockClear();
+        await listed(true);
+        expect(sendObj).toHaveBeenCalledWith(STOP);
+
         await listed(false);
         sendObj.mockClear();
         await listed(true);
@@ -451,10 +456,10 @@ describe('useCutEditing', () => {
         expect(useScriptConfigStore().cutMode).toBe(true);
       });
 
-      it('releases it after a request for cuts which could not be sent', async () => {
+      it('releases it after cut mode is entered and left without the lock', async () => {
         await giveUp();
 
-        // What an editor does when the request fails to send
+        // What the collaborative editor does when its request fails to send
         useScriptConfigStore().setCutMode(true);
         useScriptConfigStore().setCutMode(false);
         await listed(true);
