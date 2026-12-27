@@ -266,7 +266,13 @@ import { useConfirm } from '@/composables/useConfirm';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
 import { useCutEditing } from '@/composables/useCutEditing';
 import { useLeaveWarning } from '@/composables/useLeaveWarning';
-import { describeSaveFailure, isRejectedSave, type SaveFailure } from '@/js/scriptSaveFailure';
+import {
+  describeSaveFailure,
+  isRejectedSave,
+  type SaveError,
+  type SaveFailure,
+} from '@/js/scriptSaveFailure';
+import type { SavePageResult } from '@/stores/script';
 import { toast } from '@/js/toast';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
@@ -645,8 +651,8 @@ function insertLineAt(pageIndex: number, lineIndex: number, lineType: number): v
   const willSplice = !scriptConfigStore.getDeletedLines(pageIndex).includes(newLineIndex);
   const line = blankLine(lineType);
   scriptConfigStore.insertBlankLine(pageIndex, newLineIndex, line);
-  // The selection is raw-index-based and never remapped when lines shift (unlike
-  // editingLines just below, which is) — clearing it is simpler and safer than
+  // The selection is raw-index-based and only remapped after a save (unlike
+  // editingLines just below, which is remapped here) — clearing it is simpler and safer than
   // trying to shift it too, and inserting mid-selection is a narrow enough case
   // that losing the selection there is an acceptable trade.
   clearSelection();
@@ -743,7 +749,7 @@ function deleteLine(pageIndex: number, lineIndex: number): void {
   const willSplice = scriptConfigStore.getTmpPage(pageIndex)[lineIndex]?.id == null;
   scriptConfigStore.deleteLine(pageIndex, lineIndex);
   editingLines.value.delete(lineIdent);
-  // See insertLineAt's own comment: the selection is never remapped on a shift,
+  // See insertLineAt's own comment: the selection is not remapped on this shift,
   // so clear it rather than let it silently point at the wrong lines.
   clearSelection();
 
@@ -792,35 +798,49 @@ function pageHasChanges(pageNo: number): boolean {
 }
 
 /** A saved page no longer holds its deleted lines, so the lines below them move up. Keeps
- * the same lines selected. Positions are the only option, as saving gives lines new ids. */
+ * the same lines selected. Positions are the only option, as added and changed lines get
+ * new ids when saved. */
 function shiftSelection(pageNo: number, removed: number[]): void {
-  const shift = (point: { page: number; lineIndex: number } | null) => {
-    if (!point || point.page !== pageNo) return point;
-    const above = removed.filter((i) => i < point.lineIndex).length;
-    return above === 0 ? point : { page: pageNo, lineIndex: point.lineIndex - above };
-  };
-  bulkEditStart.value = shift(bulkEditStart.value);
-  bulkEditEnd.value = shift(bulkEditEnd.value);
+  const start = bulkEditStart.value;
+  const end = bulkEditEnd.value;
+  if (start?.page !== pageNo || end?.page !== pageNo) return;
+  const startIndex = start.lineIndex - removed.filter((i) => i < start.lineIndex).length;
+  // Unticking can leave the end on a deleted line, which must not hand the selection to
+  // the line which moves into its place
+  const endIndex = end.lineIndex - removed.filter((i) => i <= end.lineIndex).length;
+  if (endIndex < startIndex) {
+    clearSelection();
+    return;
+  }
+  // Left alone if nothing moved: an opening Move to Scene dialog compares these
+  if (startIndex === start.lineIndex && endIndex === end.lineIndex) return;
+  bulkEditStart.value = { page: pageNo, lineIndex: startIndex };
+  bulkEditEnd.value = { page: pageNo, lineIndex: endIndex };
 }
 
 /** Saves one page of `saveScript`'s page loop. `'skipped'` when the page is empty or has
  * nothing to send, `'ok'` once it is saved and its local copy refreshed (or dropped, if it
- * could not be reloaded), otherwise what the server said when it rejected the page (the
- * caller reports that and stops). Rejects if the server cannot be reached. */
-async function savePage(
-  pageNo: number
-): Promise<'skipped' | 'ok' | { status: number; message: string }> {
+ * could not be reloaded), otherwise why the save failed (the caller reports that and
+ * stops). */
+async function savePage(pageNo: number): Promise<'skipped' | 'ok' | SaveError> {
   if (!pageHasChanges(pageNo)) return 'skipped';
 
   const tmpPage = scriptConfigStore.getTmpPage(pageNo);
   const removed = [...scriptConfigStore.getDeletedLines(pageNo)];
-  const result =
-    scriptStore.getScriptPage(pageNo).length === 0
+  const isNewPage = scriptStore.getScriptPage(pageNo).length === 0;
+  const status = isNewPage ? null : pageStatus(pageNo);
+  let result: SavePageResult;
+  try {
+    result = isNewPage
       ? await scriptStore.saveNewPage(
           pageNo,
           tmpPage.filter((_, i) => !removed.includes(i))
         )
-      : await scriptStore.saveChangedPage(pageNo, { page: tmpPage, status: pageStatus(pageNo) });
+      : await scriptStore.saveChangedPage(pageNo, { page: tmpPage, status });
+  } catch (error) {
+    log.error(`Unable to reach the server to save page ${pageNo}:`, error);
+    return { status: null };
+  }
   if (!result.ok) return result;
 
   if (await scriptStore.loadScriptPage(pageNo)) {
@@ -854,13 +874,7 @@ async function savePages(maxPage: number): Promise<boolean> {
   for (let pageNo = 1; pageNo <= maxPage; pageNo++) {
     curSavePage.value = pageNo;
     scriptConfigStore.pageSave = { page: pageNo, total: maxPage };
-    let outcome: Awaited<ReturnType<typeof savePage>> | { status: null; message: string };
-    try {
-      outcome = await savePage(pageNo);
-    } catch (error) {
-      log.error(`Error saving page ${pageNo}:`, error);
-      outcome = { status: null, message: '' };
-    }
+    const outcome = await savePage(pageNo);
     if (outcome === 'ok') {
       saved.push(pageNo);
     } else if (outcome !== 'skipped') {
@@ -868,13 +882,7 @@ async function savePages(maxPage: number): Promise<boolean> {
       for (let later = pageNo + 1; later <= maxPage; later++) {
         if (pageHasChanges(later)) unsaved.push(later);
       }
-      reportSaveFailure({
-        page: pageNo,
-        status: outcome.status,
-        message: outcome.message,
-        saved,
-        unsaved,
-      });
+      reportSaveFailure({ ...outcome, page: pageNo, saved, unsaved });
       return false;
     }
   }

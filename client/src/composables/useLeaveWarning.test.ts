@@ -8,7 +8,8 @@ import { forceLeave } from '@/js/forcedLeave';
 import { useUserStore } from '@/stores/user';
 
 const confirm = vi.hoisted(() => vi.fn(async (_message: string) => false));
-vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }));
+const dismiss = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm, dismiss }) }));
 
 describe('useLeaveWarning', () => {
   let warning: string | null;
@@ -92,6 +93,21 @@ describe('useLeaveWarning', () => {
     await router.push('/');
     await router.push('/away');
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes its open dialog if the app navigates meanwhile', async () => {
+    let answer: (agrees: boolean) => void = () => {};
+    confirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    dismiss.mockImplementationOnce(() => answer(false));
+    const router = await setup();
+    const userPush = router.push('/away');
+    await flushPromises();
+
+    await forceLeave(() => router.push('/away'));
+    await userPush;
+
+    expect(dismiss).toHaveBeenCalled();
+    expect(router.currentRoute.value.path).toBe('/away');
   });
 
   it('challenges a closed tab only while mounted', async () => {

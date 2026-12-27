@@ -216,6 +216,32 @@ describe('ScriptEditor', () => {
       }
     );
 
+    it('does not tick the next line when the selection ends on a deleted one', async () => {
+      const w = await mountWithDeletion(fourLines(), [2]);
+      vm(w).onToggleSelect(1);
+      vm(w).onToggleSelect(3);
+      // Unticking the last line leaves the range ending on the deleted line
+      vm(w).onToggleSelect(3);
+      expect(tickedLabels(w)).toEqual(['Line 2']);
+
+      await vm(w).saveScript();
+
+      expect(tickedLabels(w)).toEqual(['Line 2']);
+    });
+
+    it('leaves a selection on another page alone', async () => {
+      const w = await mountWithDeletion(fourLines(), [0]);
+      const store = useScriptStore();
+      store.script['2'] = [makeLine(9, { page: 2 }), makeLine(10, { page: 2 })];
+      useScriptConfigStore().addPage(2, store.getScriptPage(2));
+      await (w.vm as unknown as { incrPage: () => Promise<void> }).incrPage();
+      vm(w).onToggleSelect(1);
+
+      await vm(w).saveScript();
+
+      expect(tickedLabels(w)).toEqual(['Line 2']);
+    });
+
     it('shrinks a range around the lines deleted within it', async () => {
       const w = await mountWithDeletion(fourLines(), [0, 2]);
       vm(w).onToggleSelect(1);
@@ -277,6 +303,16 @@ describe('ScriptEditor', () => {
       expect(button(second, 'Stop Editing')?.attributes('disabled')).toBeUndefined();
       expect(button(second, 'Add Dialogue')).toBeDefined();
       expect(useScriptConfigStore().pageSave).toBeNull();
+    });
+
+    it('fetches a page which the earlier save could not reload', async () => {
+      const { second, finish } = await reopenDuringSave();
+      vi.mocked(useScriptStore().loadScriptPage).mockResolvedValueOnce(false);
+
+      await finish();
+
+      expect(useScriptConfigStore().tmpScript['1']).toBeDefined();
+      expect(second.text()).not.toContain('Unable to load page');
     });
 
     it('does not offer Edit or Cuts while the save is running', async () => {

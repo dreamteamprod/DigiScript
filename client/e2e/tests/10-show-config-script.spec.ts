@@ -14,7 +14,6 @@ import {
   confirmDialog,
   selectLines,
   addDialogueLine,
-  cancelModal,
   expectCardLineKeyboardNavigation,
   expectUnreachableToast,
 } from '../helpers.js';
@@ -502,12 +501,6 @@ test('says why a page could not be saved', async () => {
 });
 
 test('blocks editing in a reopened editor until an earlier save has finished', async () => {
-  // Leave and return within the app first, so that Back stays within it too
-  await page.locator('.sticky-nav').getByText('Acts & Scenes').click();
-  await expect(saveButton()).toHaveCount(0);
-  await page.locator('.sticky-nav').getByText('Script', { exact: true }).click();
-  await expect(scriptRow('Keep me ticked')).toBeVisible({ timeout: 10_000 });
-
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
   await page.route('**/api/v1/show/script?*', async (route) => {
@@ -518,8 +511,8 @@ test('blocks editing in a reopened editor until an earlier save has finished', a
   await saveButton().click();
   await request;
 
-  // The progress dialog covers the page, so leave with the browser's Back button
-  await page.goBack();
+  // The progress dialog covers the page, so the click is sent straight to the link
+  await page.locator('.sticky-nav').getByText('Acts & Scenes').dispatchEvent('click');
   await expect(page).toHaveURL(/show-config\/acts$/);
   await page.locator('.sticky-nav').getByText('Script', { exact: true }).click();
 
@@ -531,6 +524,8 @@ test('blocks editing in a reopened editor until an earlier save has finished', a
   await expect(page.getByTestId('earlier-save-running')).toHaveCount(0, { timeout: 15_000 });
   await expect(page.locator('button:has-text("Add Dialogue")')).toBeVisible();
   await expect(scriptRow('Not ticked')).toHaveCount(0);
+  // Nothing left to save: the held save went through
+  await expect(saveButton()).toBeDisabled();
   await page.unroute('**/api/v1/show/script?*');
 
   await deleteLines('Keep me ticked');
@@ -567,7 +562,7 @@ test('asks before leaving with unsaved cuts', async () => {
   await page.locator('.sticky-nav').getByText('Acts & Scenes').click();
   await waitForModal(page, /.*/);
   await expect(page.locator('.modal.show')).toContainText('unsaved script cuts');
-  await cancelModal(page);
+  await page.locator('.modal.show').getByRole('button', { name: 'Stay' }).click();
   await waitForModalClosed(page);
 
   await expect(page).toHaveURL(/show-config\/script$/);

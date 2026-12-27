@@ -12,14 +12,24 @@ import { useUserStore } from '@/stores/user';
  * :param warning: what would be lost, or null when leaving is safe.
  */
 export function useLeaveWarning(warning: () => string | null): void {
-  const { confirm } = useConfirm();
+  const { confirm, dismiss } = useConfirm();
   const userStore = useUserStore();
+  let asking = false;
 
   onBeforeRouteLeave(async () => {
     const message = warning();
     // Logging out redirects, and must not be refused
-    if (message === null || isLeaveForced() || !userStore.authToken) return true;
-    return confirm(message, { okTitle: 'Leave', cancelTitle: 'Stay' });
+    if (isLeaveForced()) {
+      if (asking) dismiss();
+      return true;
+    }
+    if (message === null || !userStore.authToken) return true;
+    asking = true;
+    try {
+      return await confirm(message, { okTitle: 'Leave', cancelTitle: 'Stay' });
+    } finally {
+      asking = false;
+    }
   });
 
   // The browser shows its own wording for a reload or a closed tab

@@ -1,14 +1,14 @@
-/** Why saving a page of the script failed. */
-export interface SaveFailure {
+/** The server's refusal, or a null status if it could not be reached. */
+export type SaveError = { status: number; message: string } | { status: null };
+
+/** Why saving a page of the script failed, and how far the save had got. */
+export type SaveFailure = SaveError & {
   page: number;
-  /** The HTTP status, or null if the server could not be reached. */
-  status: number | null;
-  message: string;
   /** Pages saved by this attempt before the failure. */
   saved: number[];
   /** Later pages whose changes this attempt never reached. */
   unsaved: number[];
-}
+};
 
 /** What to say when the server rejects a page without sending a reason. */
 export function saveFailureFallback(status: number): string {
@@ -30,11 +30,11 @@ function pageList(pages: number[]): string {
 }
 
 export function describeSaveFailure(failure: SaveFailure): string {
-  const { page, status, message, saved, unsaved } = failure;
+  const { page, status, saved, unsaved } = failure;
   const sentences = [
-    status === null
+    failure.status === null
       ? `Could not reach the server while saving page ${page}, so it may or may not have been saved.`
-      : `Page ${page} was not saved: ${message.replace(/\.$/, '')}.`,
+      : `Page ${page} was not saved: ${failure.message.replace(/\.$/, '')}.`,
   ];
   if (saved.length > 0) {
     sentences.push(`${pageList(saved)} ${saved.length === 1 ? 'was' : 'were'} saved.`);

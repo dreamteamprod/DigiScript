@@ -39,5 +39,11 @@ export function useConfirm() {
     });
   }
 
-  return { confirm, visible, message, currentOptions, _handleOk, _handleHidden };
+  /** Close the dialog, resolving it as cancelled. */
+  function dismiss(): void {
+    visible.value = false;
+    _handleHidden();
+  }
+
+  return { confirm, dismiss, visible, message, currentOptions, _handleOk, _handleHidden };
 }
