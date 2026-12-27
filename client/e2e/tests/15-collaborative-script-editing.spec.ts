@@ -272,6 +272,56 @@ test('cut mode: toggling a line part requires Save Cuts, exclusive with editing'
   await expect(page.locator('button:has-text("Cuts")')).toBeVisible();
 });
 
+test('cut mode recovers when a status refresh fails', async () => {
+  let failed = false;
+  await page.route('**/api/v1/show/script/config', async (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    await route.fulfill({ status: 500 });
+  });
+
+  await page.click('button:has-text("Cuts")');
+
+  await expect(firstRow(page).locator('.viewable-line-cut').first()).toBeVisible({
+    timeout: 10_000,
+  });
+  expect(failed).toBe(true);
+  await page.unroute('**/api/v1/show/script/config');
+  await page.click('button:has-text("Stop Cutting")');
+  await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
+test('closing the editor while it loads does not join the draft room', async ({ browser }) => {
+  const ctx3 = await newContext(browser);
+  const page3 = await ctx3.newPage();
+  const sent: string[] = [];
+  page3.on('websocket', (ws) => ws.on('framesent', (frame) => sent.push(String(frame.payload))));
+  await loginAsAdmin(page3);
+  // Hold one of the editor's loads, so it can be closed before it has finished
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page3.route('**/api/v1/show/script/cuts', async (route) => {
+    await held;
+    await route.continue();
+  });
+  const loading = page3.waitForRequest('**/api/v1/show/script/cuts');
+  await page3.goto(`${UI_BASE}/show-config/script`);
+  await waitForAppReady(page3);
+  await loading;
+
+  await page3.locator('.sticky-nav').getByText('Acts & Scenes').click();
+  await expect(page3).not.toHaveURL(/show-config\/script$/);
+  const resumed = page3.waitForResponse(/\/api\/v1\/show\/script\?page=/);
+  release();
+  await resumed;
+  // There is nothing to wait for when no join is sent, so allow time for one
+  await page3.waitForTimeout(1_000);
+
+  expect(sent.some((frame) => frame.includes('AUTHENTICATE'))).toBe(true);
+  expect(sent.filter((frame) => frame.includes('JOIN_SCRIPT_ROOM'))).toEqual([]);
+  await ctx3.close();
+});
+
 test('Edit opens the shared draft and its lines appear', async () => {
   await editButton(page).click();
 

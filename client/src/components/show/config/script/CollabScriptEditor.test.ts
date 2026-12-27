@@ -6,7 +6,7 @@ import { defineComponent, h, nextTick } from 'vue';
 import * as Y from 'yjs';
 import CollabScriptEditor from './CollabScriptEditor.vue';
 import { passthrough, SelectStub, AlertStub, ModalStub } from './testStubs';
-import { mockCommonScriptStores } from './scriptEditorTestMocks';
+import { mockCommonScriptStores, mockStatusLoad } from './scriptEditorTestMocks';
 import { useScriptDraftStore } from '@/stores/scriptDraft';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import { useScriptStore } from '@/stores/script';
@@ -2258,7 +2258,7 @@ describe('CollabScriptEditor', () => {
     async function mountInCutMode(holdsLock: boolean, statusLoads = true) {
       useScriptConfigStore().setCutMode(true);
       if (holdsLock) grantCutLock({ OP: 'REQUEST_SCRIPT_CUTS' });
-      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      mockStatusLoad(statusLoads);
       sendObj.mockClear();
       return mountEditor();
     }
@@ -2519,6 +2519,21 @@ describe('CollabScriptEditor', () => {
       finishSave(true);
       await flushPromises();
       expect(button(w, 'Stop Cutting')?.attributes('disabled')).toBeUndefined();
+    });
+
+    it('keeps the lock while an earlier editor is still saving cuts', async () => {
+      const w = await mountEditor();
+      await button(w, 'Cuts')!.trigger('click');
+      await flushPromises();
+      // A save from before a tab switch, which this editor's buttons know nothing of
+      vi.spyOn(useScriptStore(), 'isCutSavePending').mockReturnValue(true);
+      sendObj.mockClear();
+
+      await button(w, 'Stop Cutting')!.trigger('click');
+      await flushPromises();
+
+      expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+      expect(useScriptConfigStore().cutMode).toBe(true);
     });
 
     it('Stop Cutting stays in cut mode when the send fails, since the server still holds the slot', async () => {

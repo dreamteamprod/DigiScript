@@ -357,7 +357,6 @@ const {
   saveCuts,
   unsavedCutsWarning,
   loadForDisplay,
-  checkLockOnMount,
 } = useCutEditing(() => scriptConfigStore.cutMode && isEditor.value, stopEditing);
 useLeaveWarning(unsavedCutsWarning);
 /** True while a save started by an editor which has since been closed is running. */
@@ -497,6 +496,11 @@ async function stopEditing(): Promise<boolean> {
   // An autosave may have started while the user was being asked
   if (scriptConfigStore.pageSave) {
     toast.warning('The script is being saved. Stop editing once it has finished.');
+    return false;
+  }
+  // The server would refuse a cut save which arrived after the lock was given up
+  if (scriptStore.isCutSavePending()) {
+    toast.warning('The cuts are being saved. Stop editing once it has finished.');
     return false;
   }
   const wasCutMode = scriptConfigStore.cutMode;
@@ -1221,9 +1225,7 @@ onMounted(async () => {
     showStore.getCharacterList(),
     showStore.getCharacterGroupList(),
     scriptStore.getStageDirectionStyles(),
-    scriptConfigStore.getScriptConfigStatus().then((loadedStatus) => {
-      if (loadedStatus) checkLockOnMount();
-    }),
+    scriptConfigStore.getScriptConfigStatus(),
     loadForDisplay(),
   ]);
 

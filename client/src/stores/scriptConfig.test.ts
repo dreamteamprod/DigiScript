@@ -182,6 +182,46 @@ describe('getScriptConfigStatus', () => {
   });
 });
 
+describe('getScriptConfigStatus results', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const answer = (currentEditor: string) =>
+    new Response(JSON.stringify({ canRequestEdit: false, currentEditor }), { status: 200 });
+
+  it('records a request which never reaches the server as failed', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    const store = useScriptConfigStore();
+
+    expect(await store.getScriptConfigStatus()).toBe(false);
+    expect(store.statusResult).toEqual({ ok: false });
+  });
+
+  it('ignores an answer older than one already received', async () => {
+    let answerFirst: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (answerFirst = resolve)))
+        .mockResolvedValueOnce(answer('newer'))
+    );
+    const store = useScriptConfigStore();
+
+    const first = store.getScriptConfigStatus();
+    await store.getScriptConfigStatus();
+    answerFirst(answer('older'));
+    await first;
+
+    expect(store.editStatus.currentEditor).toBe('newer');
+  });
+});
+
 describe('requestEditFailure', () => {
   beforeEach(() => {
     setActivePinia(createPinia());

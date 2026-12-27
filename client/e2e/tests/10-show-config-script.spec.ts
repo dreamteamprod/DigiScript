@@ -644,29 +644,44 @@ test('cut styling persists after re-entering cut mode', async () => {
   });
 });
 
-test('entering cut mode loads cuts saved since the page was opened', async () => {
-  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
-  await expect(cutLine).toHaveCount(0);
-
-  // Another client cuts the line, which this page is not told about
-  await page.evaluate(async () => {
-    const script = await (await fetch('/api/v1/show/script?page=1')).json();
-    const part = script.lines
-      .flatMap(
-        (line: { line_parts: { id: number; line_text: string | null }[] }) => line.line_parts
-      )
-      .find((p: { line_text: string | null }) => p.line_text?.includes('To be or not to be'));
-    // A relative URL skips the app's fetch interceptor, so the token is added here
+test('refuses cuts from a caller which is not cutting', async () => {
+  const status = await page.evaluate(async () => {
+    // A relative URL skips the app's fetch interceptor, so the request names no client
     const response = await fetch('/api/v1/show/script/cuts', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${localStorage.getItem('digiscript_auth_token')}`,
       },
-      body: JSON.stringify({ cuts: [part.id] }),
+      body: JSON.stringify({ cuts: [] }),
     });
-    if (!response.ok) throw new Error(`Could not save cuts: ${response.status}`);
+    return response.status;
   });
+
+  expect(status).toBe(409);
+});
+
+test('entering cut mode loads cuts saved since the page was opened', async ({ browser }) => {
+  const cutLine = page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' });
+  await expect(cutLine).toHaveCount(0);
+
+  // Another client cuts the line, which this page is not told about
+  const otherCtx = await newContext(browser);
+  const other = await otherCtx.newPage();
+  await loginAsAdmin(other);
+  await other.goto(`${UI_BASE}/show-config/script`);
+  await waitForAppReady(other);
+  await other.click('button:has-text("Cuts")');
+  await other.locator('a.viewable-line-cut').filter({ hasText: 'To be or not to be' }).click();
+  await other.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(other.locator('.v-toast__text').filter({ hasText: /saved/i })).toBeVisible({
+    timeout: 5_000,
+  });
+  await other.click('button:has-text("Stop Editing")');
+  await expect(other.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  await otherCtx.close();
 
   await page.click('button:has-text("Cuts")');
   await expect(cutLine).toBeVisible({ timeout: 10_000 });
@@ -729,6 +744,27 @@ test('leaves cut mode if the cuts cannot be loaded', async () => {
   });
   await expect(page.locator('a.viewable-line-cut')).toHaveCount(0);
   await page.unroute('**/api/v1/show/script/cuts');
+});
+
+test('gives up the cut lock if it cannot be confirmed', async () => {
+  await waitForToastsToClear(page);
+  await page.route('**/api/v1/show/script/config', (route) => route.fulfill({ status: 500 }));
+
+  await page.click('button:has-text("Cuts")');
+
+  // The status is retried for several seconds before cutting is given up
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: 'Could not check that you are cutting' })
+  ).toBeVisible({ timeout: 15_000 });
+  await page.unroute('**/api/v1/show/script/config');
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const response = await fetch('/api/v1/show/script/config');
+        return (await response.json()).editors.length;
+      })
+    )
+    .toBe(0);
 });
 
 // ── Stage Direction Styles ────────────────────────────────────────────────

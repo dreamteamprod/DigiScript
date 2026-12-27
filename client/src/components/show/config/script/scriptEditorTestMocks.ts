@@ -12,6 +12,15 @@ import { useWebSocketStore } from '@/stores/websocket';
  * fields on top (the two editors disagree on what "can edit" even means), so this is
  * only the genuinely identical part.
  */
+/** Makes the mocked status refresh succeed or fail, recording the result as the real one does. */
+export function mockStatusLoad(ok: boolean): void {
+  const config = useScriptConfigStore();
+  vi.mocked(config.getScriptConfigStatus).mockImplementation(async () => {
+    config.statusResult = { ok };
+    return ok;
+  });
+}
+
 export function mockCommonScriptStores(): void {
   useWebSocketStore().internalUUID = 'me';
   for (const m of [
@@ -25,5 +34,6 @@ export function mockCommonScriptStores(): void {
   vi.spyOn(useScriptStore(), 'getStageDirectionStyles').mockResolvedValue(true);
   vi.spyOn(useScriptStore(), 'getCuts').mockResolvedValue(true);
   vi.spyOn(useScriptStore(), 'loadScriptPage').mockResolvedValue(true);
-  vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockResolvedValue(true);
+  vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus');
+  mockStatusLoad(true);
 }

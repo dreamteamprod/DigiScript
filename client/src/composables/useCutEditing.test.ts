@@ -225,10 +225,16 @@ describe('useCutEditing', () => {
     await save;
   });
 
-  it('leaves a cut mode it mounted in without the lock', () => {
-    const cuts = setup();
+  /** Records the outcome of a status refresh, as the store does. */
+  async function statusRefreshed(ok = true) {
+    useScriptConfigStore().statusResult = { ok };
+    await nextTick();
+  }
 
-    cuts.checkLockOnMount();
+  it('leaves a cut mode it mounted in without the lock', async () => {
+    setup();
+
+    await statusRefreshed();
 
     expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
     expect(sendObj).toHaveBeenCalledWith(STOP);
@@ -237,24 +243,121 @@ describe('useCutEditing', () => {
 
   it('keeps a cut mode it mounted in with the lock', async () => {
     lockHeld.value = true;
-    const cuts = setup();
+    setup();
     await flushPromises();
 
-    cuts.checkLockOnMount();
+    await statusRefreshed();
 
     expect(useScriptConfigStore().cutMode).toBe(true);
     expect(sendObj).not.toHaveBeenCalled();
   });
 
   it('leaves alone a cut mode requested after it mounted', async () => {
-    const cuts = setup();
+    setup();
     useScriptConfigStore().setCutMode(false);
     useScriptConfigStore().setCutMode(true);
 
-    cuts.checkLockOnMount();
+    await statusRefreshed();
 
     expect(useScriptConfigStore().cutMode).toBe(true);
     expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  describe('when the status refresh fails', () => {
+    const GAVE_UP =
+      'Could not check that you are cutting, so cutting has been stopped. Please try again.';
+    let refresh: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
+
+    /** A cut mode just requested, with every retried refresh failing too. */
+    function requestCuts() {
+      useScriptConfigStore().setCutMode(false);
+      setup();
+      useScriptConfigStore().setCutMode(true);
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      refresh = vi.fn(async () => {
+        useScriptConfigStore().statusResult = { ok: false };
+        return false;
+      });
+      vi.spyOn(useScriptConfigStore(), 'getScriptConfigStatus').mockImplementation(refresh);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('retries, then gives up the lock and says so', async () => {
+      requestCuts();
+
+      await statusRefreshed(false);
+      await vi.advanceTimersByTimeAsync(6_999);
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(useScriptConfigStore().cutMode).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(refresh).toHaveBeenCalledTimes(3);
+      expect(toast.error).toHaveBeenCalledWith(GAVE_UP);
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it('stops retrying once a refresh shows the lock is held', async () => {
+      requestCuts();
+      refresh.mockImplementationOnce(async () => {
+        lockHeld.value = true;
+        useScriptConfigStore().statusResult = { ok: true };
+        return true;
+      });
+
+      await statusRefreshed(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('carries on cutting when the lock is already known to be held', async () => {
+      requestCuts();
+      await grantLock();
+
+      await statusRefreshed(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(useScriptConfigStore().cutMode).toBe(true);
+    });
+
+    it('notices a lock lost while closed once a later refresh succeeds', async () => {
+      setup();
+      await statusRefreshed(false);
+      refresh.mockImplementationOnce(async () => {
+        useScriptConfigStore().statusResult = { ok: true };
+        return true;
+      });
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it.each([
+      ['cut mode ends', () => useScriptConfigStore().setCutMode(false)],
+      ['the editor closes', () => scope.stop()],
+    ])('stops retrying when %s', async (_, end) => {
+      requestCuts();
+      await statusRefreshed(false);
+
+      end();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(sendObj).not.toHaveBeenCalled();
+    });
   });
 
   it('reports a failed display load when cut mode is left over without the lock', async () => {

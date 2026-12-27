@@ -92,6 +92,12 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     editors: [] as ScriptConfigParticipant[],
     cutters: [] as ScriptConfigParticipant[],
     hasDraft: false,
+    // Outcome of the latest status refresh, as a new object each time, so that the cut
+    // editors can react to failures and to a later success
+    statusResult: null as { ok: boolean } | null,
+    // Refreshes can overlap, and an old response must not overwrite a newer one
+    statusRequests: 0,
+    statusApplied: 0,
   }),
 
   getters: {
@@ -219,20 +225,32 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     },
 
     async getScriptConfigStatus(): Promise<boolean> {
-      const response = await fetch(makeURL('/api/v1/show/script/config'));
-      if (response.ok) {
-        const data = await response.json();
-        this.editStatus = {
-          canRequestEdit: data.canRequestEdit,
-          currentEditor: data.currentEditor,
-        };
-        this.editors = data.editors ?? [];
-        this.cutters = data.cutters ?? [];
-        this.hasDraft = data.hasDraft ?? false;
-        return true;
+      this.statusRequests += 1;
+      const request = this.statusRequests;
+      let data = null;
+      try {
+        const response = await fetch(makeURL('/api/v1/show/script/config'));
+        if (response.ok) data = await response.json();
+      } catch (error) {
+        log.error(error);
       }
-      log.error('Unable to get script config status');
-      return false;
+      // A newer request has already been answered, so this answer says nothing
+      if (request < this.statusApplied) return data !== null;
+      this.statusApplied = request;
+      if (data === null) {
+        log.error('Unable to get script config status');
+        this.statusResult = { ok: false };
+        return false;
+      }
+      this.editStatus = {
+        canRequestEdit: data.canRequestEdit,
+        currentEditor: data.currentEditor,
+      };
+      this.editors = data.editors ?? [];
+      this.cutters = data.cutters ?? [];
+      this.hasDraft = data.hasDraft ?? false;
+      this.statusResult = { ok: true };
+      return true;
     },
 
     async requestEditFailure(data?: { reason?: string }): Promise<void> {

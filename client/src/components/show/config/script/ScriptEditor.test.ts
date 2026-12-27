@@ -5,7 +5,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
 import ScriptEditor from './ScriptEditor.vue';
 import { passthrough, SelectStub, AlertStub, ModalStub } from './testStubs';
-import { mockCommonScriptStores } from './scriptEditorTestMocks';
+import { mockCommonScriptStores, mockStatusLoad } from './scriptEditorTestMocks';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import { useScriptStore } from '@/stores/script';
 import { useSystemStore } from '@/stores/system';
@@ -552,7 +552,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(1, [makeLine(1)]);
       useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor };
       useScriptConfigStore().setCutMode(true);
-      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockResolvedValue(statusLoads);
+      mockStatusLoad(statusLoads);
       return mountEditor();
     }
 
@@ -584,6 +584,21 @@ describe('ScriptEditor', () => {
         .trigger('click');
 
       expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    it('keeps the lock while an earlier editor is still saving cuts', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      const w = await mountInCutMode('me');
+      vi.spyOn(useScriptStore(), 'isCutSavePending').mockReturnValue(true);
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Stop Editing')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(sendObj).not.toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(true);
     });
 
     it('stays in cut mode, keeping the toggles, when the stop cannot be sent', async () => {

@@ -258,7 +258,11 @@ In the classic editor, a page which cannot be loaded is not opened for editing: 
 
 Instead of editing, you can click **Cuts** to mark line parts as cut for the live show, without changing the script content itself. Cut mode is exclusive with editing: it's blocked while anyone is editing or has an unsaved draft, and editing is blocked while someone is cutting. Saving cuts does not create a new script revision.
 
-Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded.
+Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded. If DigiScript cannot confirm that you are cutting, for example because of a network problem, it tries again for a few seconds and then closes Cut Mode with a message.
+
+The server only accepts cuts from the browser tab which is currently cutting. Cuts cannot be saved through the API using an [API token](user_settings.md#api-tokens) on its own.
+
+You cannot stop cutting while your cuts are still being saved.
 
 In both editors, DigiScript asks before you leave the page, reload it or close the tab while there are unsaved cuts or a cut save is still running. It does not ask when it has to move you itself, such as when a live show starts or the current show is changed.
 

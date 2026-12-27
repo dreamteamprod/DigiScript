@@ -459,7 +459,6 @@ const {
   saveCuts,
   unsavedCutsWarning,
   loadForDisplay,
-  checkLockOnMount,
 } = useCutEditing(
   () =>
     scriptConfigStore.cutMode &&
@@ -1125,6 +1124,11 @@ async function stopCutting(): Promise<boolean> {
     );
     if (!ok) return false;
   }
+  // The server would refuse a cut save which arrived after the lock was given up
+  if (scriptStore.isCutSavePending()) {
+    toast.warning('The cuts are being saved. Stop cutting once it has finished.');
+    return false;
+  }
   // Only leave cut mode once the server has been told: if the send fails the server
   // still holds the cut slot, so flipping the UI first would strand us out of sync.
   if (!sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
@@ -1483,12 +1487,7 @@ onMounted(async () => {
     ['characters', showStore.getCharacterList()],
     ['character groups', showStore.getCharacterGroupList()],
     ['stage direction styles', scriptStore.getStageDirectionStyles()],
-    [
-      'editor status',
-      scriptConfigStore.getScriptConfigStatus().then((loadedStatus) => {
-        if (loadedStatus) checkLockOnMount();
-      }),
-    ],
+    ['editor status', scriptConfigStore.getScriptConfigStatus()],
   ];
   const [results] = await Promise.all([
     Promise.allSettled(referenceLoads.map(([, load]) => load)),
