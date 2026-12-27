@@ -261,6 +261,24 @@ class TestActChains(DigiScriptTestCase):
         self.assertEqual(200, self._delete("B").code)
         self.assertEqual(("A", {"A": None, "C": "A", "D": "A"}), self._links())
 
+    def test_delete_does_not_link_an_act_of_another_show_into_the_order(self):
+        with self._app.get_db().sessionmaker() as session:
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add(other)
+            session.flush()
+            session.add(
+                Act(
+                    show_id=other.id,
+                    name="Foreign",
+                    interval_after=False,
+                    previous_act_id=self.acts["B"],
+                )
+            )
+            session.commit()
+
+        self.assertEqual(200, self._delete("B").code)
+        self.assertEqual(("A", {"A": None, "C": "A", "Foreign": None}), self._links())
+
     def test_delete_from_stored_loop_does_not_link_an_act_to_itself(self):
         self._set_previous("A", "B")
 

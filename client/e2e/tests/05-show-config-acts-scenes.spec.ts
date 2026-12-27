@@ -50,7 +50,9 @@ async function createTempAct() {
 /** Delete 'Temp Act', so later specs see only Act 1. */
 async function deleteTempAct() {
   await page.getByRole('tab', { name: 'Acts' }).click();
-  const actRow = page.locator('tr', { has: page.locator('td:text-is("Temp Act")') });
+  const actRow = page.locator('#acts-table tbody tr', {
+    has: page.locator('td:first-child:text-is("Temp Act")'),
+  });
   await actRow.locator('button:has-text("Delete")').click();
   await confirmDialog(page);
   await expect(actRow).toHaveCount(0);
