@@ -634,6 +634,32 @@ test('the Revisions page blocks New Revision and offers Discard while the draft 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
 });
 
+test('refuses to move a scene to another act while the draft is unsaved', async () => {
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  // Somewhere to move the scene to, removed by the last test of this spec
+  await page.click('button:has-text("New Act")');
+  await waitForModal(page, 'New Act');
+  await page.fill('.modal.show input[type="text"]', 'Temp Act');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await page.getByRole('tab', { name: 'Scenes' }).click();
+  const sceneRow = page.locator('#scene-table tbody tr', { hasText: 'Scene 1' });
+  await sceneRow.getByRole('button', { name: 'Edit' }).click({ timeout: 10_000 });
+  await waitForModal(page, 'Edit Scene');
+  await page.locator('.modal.show select').first().selectOption({ label: 'Temp Act' });
+  await confirmModal(page);
+
+  await expect(page.getByText('The script has an unsaved draft')).toBeVisible();
+  await page.locator('.modal.show .modal-footer button.btn-secondary').click();
+  await waitForModalClosed(page);
+  await expect(sceneRow).toContainText('Act 1');
+
+  // The next test carries on from the script editor
+  await openScriptEditor(page);
+});
+
 test('re-entering resumes the kept draft, with Save already enabled (D8)', async () => {
   await editButton(page).click();
   await expect(stopEditing(page)).toBeVisible({ timeout: 10_000 });
@@ -869,4 +895,15 @@ test('Stop Editing returns to Edit', async () => {
   await stopEditing(page).click();
 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
+test('deletes the temporary act once there is no draft', async () => {
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+
+  const actRow = page.locator('#acts-table tbody tr', { hasText: 'Temp Act' });
+  await actRow.getByRole('button', { name: 'Delete' }).click();
+  await confirmDialog(page);
+
+  await expect(actRow).toHaveCount(0);
 });

@@ -182,6 +182,26 @@ test('saves a dialogue line to the script', async () => {
 
 // ── Click to edit (Design E) ────────────────────────────────────────────────
 
+test('refuses to delete a scene or act which has script lines', async () => {
+  const other = await ctx.newPage();
+  await other.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(other);
+
+  const actRow = other.locator('#acts-table tbody tr', { hasText: 'Act 1' });
+  await actRow.getByRole('button', { name: 'Delete' }).click();
+  await confirmDialog(other);
+  await expect(other.getByText("This act can't be deleted, as it has lines in")).toBeVisible();
+  await expect(actRow).toBeVisible();
+
+  await other.getByRole('tab', { name: 'Scenes' }).click();
+  const sceneRow = other.locator('#scene-table tbody tr', { hasText: 'Scene 1' });
+  await sceneRow.getByRole('button', { name: 'Delete' }).click({ timeout: 10_000 });
+  await confirmDialog(other);
+  await expect(other.getByText("This scene can't be deleted, as it has lines in")).toBeVisible();
+  await expect(sceneRow).toBeVisible();
+  await other.close();
+});
+
 test('clicking "Click to edit" on an existing saved line reopens it in place', async () => {
   // Still in edit mode from the save test, which saved two viewable dialogue lines.
   const row = page.locator('.script-line-row').filter({ hasText: 'That is the question' });
