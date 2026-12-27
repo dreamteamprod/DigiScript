@@ -1,6 +1,6 @@
 """Tests for the /api/v1/user/settings controller."""
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import select
 from tornado import escape
@@ -63,6 +63,16 @@ class TestUserSettingsController(DigiScriptTestCase):
             admin = session.scalars(select(User).where(User.username == "admin")).one()
             settings = session.get(UserSettings, admin.id)
             self.assertTrue(settings.cue_position_right)
+
+    def test_patch_tells_clients_to_refetch_with_noop(self):
+        token = self._create_and_login_admin()
+
+        with patch.object(self._app, "ws_send_to_user", AsyncMock()) as send:
+            self.assertEqual(200, self._patch({"cue_position_right": True}, token).code)
+
+        send.assert_awaited_once()
+        # The client only knows "NOOP"; anything else is logged as an unknown OP
+        self.assertEqual(("NOOP", "GET_USER_SETTINGS", {}), send.await_args.args[1:])
 
     def _stored_page_sizes(self, token):
         response = self.fetch(

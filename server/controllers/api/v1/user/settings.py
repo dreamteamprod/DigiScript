@@ -81,7 +81,7 @@ class UserSettingsController(BaseAPIController):
             session.commit()
 
         await self.application.ws_send_to_user(
-            self.current_user["id"], "NO_OP", "GET_USER_SETTINGS", {}
+            self.current_user["id"], "NOOP", "GET_USER_SETTINGS", {}
         )
         self.set_status(200)
         self.write({"message": "User settings updated"})
