@@ -143,6 +143,38 @@ describe('usePagination', () => {
       expect(perPage.value).toBe(25);
     });
 
+    it('ignores each late reply while the newest pick is still on its way', async () => {
+      stubSave();
+      const { perPage } = usePagination(15, 'config_acts');
+      perPage.value = 25;
+      perPage.value = 50;
+      perPage.value = 10;
+
+      await receiveSettings({ config_acts: 25 });
+      expect(perPage.value).toBe(10);
+      await receiveSettings({ config_acts: 50 });
+      expect(perPage.value).toBe(10);
+    });
+
+    it('stops waiting for the reply to a saved pick after a while', async () => {
+      vi.useFakeTimers();
+      try {
+        stubSave();
+        const { perPage } = usePagination(15, 'config_acts');
+        perPage.value = 25;
+        perPage.value = 50;
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        // No reply came, so this is a change made elsewhere
+        useUserStore().userSettings = { table_page_sizes: { config_acts: 25 } };
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(perPage.value).toBe(25);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('goes back to the default, without saving, when the stored size goes', async () => {
       const fetchMock = stubSave();
       await receiveSettings({ config_acts: 50 });

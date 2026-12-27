@@ -10,6 +10,9 @@ export const PER_PAGE_OPTIONS: ReadonlyArray<{ value: number; text: string }> = 
   { value: 0, text: 'All' },
 ];
 
+/** How long after a save the reply to it may still be on its way. */
+const REPLY_WAIT_MS = 30_000;
+
 export function usePagination(defaultPerPage = 15, tableKey?: string) {
   const userStore = useUserStore();
 
@@ -51,8 +54,10 @@ export function usePagination(defaultPerPage = 15, tableKey?: string) {
       if (tableKey) {
         ownPicks.add(value);
         void userStore.updateTablePageSize(tableKey, value).then((saved) => {
-          // No reply will carry a choice which was not saved
+          // No reply will carry a choice which was not saved. One which was may never get a
+          // reply either, such as while the WebSocket is down, so only wait so long.
           if (!saved) ownPicks.delete(value);
+          else setTimeout(() => ownPicks.delete(value), REPLY_WAIT_MS);
         });
       }
     },
