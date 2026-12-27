@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useUserStore } from '@/stores/user';
 import type { UserSettings } from '@/types/api/user';
 
@@ -13,18 +13,29 @@ export const PER_PAGE_OPTIONS: ReadonlyArray<{ value: number; text: string }> = 
 export function usePagination(defaultPerPage = 15, tableKey?: string) {
   const userStore = useUserStore();
 
-  const storedValue = tableKey
-    ? ((userStore.userSettings as UserSettings).table_page_sizes?.[tableKey] ?? defaultPerPage)
-    : defaultPerPage;
+  const storedSize = (): number | undefined =>
+    tableKey ? (userStore.userSettings as UserSettings).table_page_sizes?.[tableKey] : undefined;
 
-  const perPage = ref(storedValue);
+  const size = ref(storedSize() ?? defaultPerPage);
   const currentPage = ref(1);
 
-  watch(perPage, (newValue) => {
+  watch(size, () => {
     currentPage.value = 1;
-    if (tableKey) {
-      userStore.updateTablePageSize(tableKey, newValue);
-    }
+  });
+
+  // The settings can load after the table is set up, or be changed in another tab or device
+  watch(storedSize, (stored) => {
+    size.value = stored ?? defaultPerPage;
+  });
+
+  /** Setting this is the user's own choice, so it is saved as well. */
+  const perPage = computed({
+    get: () => size.value,
+    set: (value: number) => {
+      if (value === size.value) return;
+      size.value = value;
+      if (tableKey) userStore.updateTablePageSize(tableKey, value);
+    },
   });
 
   return { perPage, currentPage };
