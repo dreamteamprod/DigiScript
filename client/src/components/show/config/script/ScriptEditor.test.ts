@@ -229,6 +229,44 @@ describe('ScriptEditor', () => {
       expect(tickedLabels(w)).toEqual(['Line 2']);
     });
 
+    it('clears a selection which covered only a deleted line', async () => {
+      const w = await mountWithDeletion(fourLines(), [1]);
+      vm(w).onToggleSelect(0);
+      vm(w).onToggleSelect(2);
+      // Unticking both ends leaves just the deleted line between them
+      vm(w).onToggleSelect(0);
+      vm(w).onToggleSelect(2);
+      expect(tickedLabels(w)).toEqual([]);
+
+      await vm(w).saveScript();
+      vm(w).onToggleSelect(2);
+
+      expect(tickedLabels(w)).toEqual(['Line 3']);
+    });
+
+    it('does not cancel Move to Scene when a save moves nothing', async () => {
+      const w = await mountWithDeletion(fourLines(), [3]);
+      const store = useScriptStore();
+      const editor = w.vm as unknown as {
+        openMoveToSceneDialog: () => Promise<void>;
+        moveToSceneModal: { show: () => void };
+      };
+      const show = vi.spyOn(editor.moveToSceneModal, 'show');
+      useScriptConfigStore().removePage(2);
+      let loadNextPage: () => void = () => {};
+      vi.mocked(store.loadScriptPage).mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => (loadNextPage = () => resolve(true)))
+      );
+      vm(w).onToggleSelect(0);
+
+      const opening = editor.openMoveToSceneDialog();
+      await vm(w).saveScript();
+      loadNextPage();
+      await opening;
+
+      expect(show).toHaveBeenCalled();
+    });
+
     it('leaves a selection on another page alone', async () => {
       const w = await mountWithDeletion(fourLines(), [0]);
       const store = useScriptStore();
@@ -1071,6 +1109,61 @@ describe('ScriptEditor', () => {
       await vm(w).autosave();
 
       expect(save).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not stop editing if a save started while it was being confirmed', async () => {
+      const { w, save } = await mountWithThreeChangedPages();
+      let finishSave: () => void = () => {};
+      save.mockImplementationOnce(
+        () => new Promise((resolve) => (finishSave = () => resolve({ ok: true })))
+      );
+      let saving: Promise<boolean> = Promise.resolve(false);
+      confirmMock.mockImplementationOnce(async () => {
+        saving = vm(w).saveScript();
+        await flushPromises();
+        return true;
+      });
+
+      const stopped = await (
+        w.vm as unknown as { stopEditing: () => Promise<boolean> }
+      ).stopEditing();
+
+      expect(stopped).toBe(false);
+      expect(useScriptConfigStore().getTmpPage(1)[0].act_id).toBe(5);
+      finishSave();
+      await saving;
+    });
+
+    // 3: the notice must not send the user towards the save which could duplicate lines
+    it.each([
+      ['rejected', 'until the script is saved successfully'],
+      ['unknown', 'Check the saved script before saving again'],
+    ])('explains an autosave pause after a %s save', async (kind, notice) => {
+      enableAutosave();
+      const { w, save } = await mountWithThreeChangedPages();
+      if (kind === 'unknown') save.mockRejectedValueOnce(new TypeError('offline'));
+      else save.mockResolvedValueOnce(rejected);
+
+      await vm(w).saveScript();
+      await flushPromises();
+
+      expect(w.find(paused).text()).toContain(notice);
+    });
+
+    it('does not let a page save pause hold back cut autosave', async () => {
+      enableAutosave();
+      const { w, save } = await mountWithThreeChangedPages();
+      save.mockResolvedValueOnce(rejected);
+      await vm(w).autosave();
+      const saveCuts = vi.spyOn(useScriptStore(), 'saveCuts').mockResolvedValue(true);
+
+      useScriptConfigStore().setCutMode(true);
+      await flushPromises();
+      vm(w).cutLinePart(42);
+      await vm(w).autosave();
+
+      expect(saveCuts).toHaveBeenCalledWith([42]);
+      expect(w.find(paused).exists()).toBe(false);
     });
 
     it('stays paused if the lock drops and returns without editing being stopped', async () => {

@@ -80,7 +80,11 @@
       >
         <BCol cols="12" class="text-end">
           <small class="text-warning" data-testid="autosave-paused">
-            Autosave is paused until the script is saved successfully
+            {{
+              scriptConfigStore.autosavePaused === 'unknown'
+                ? 'Autosave is paused. Check the saved script before saving again, or lines could be added twice'
+                : 'Autosave is paused until the script is saved successfully'
+            }}
           </small>
         </BCol>
       </BRow>
@@ -490,6 +494,11 @@ async function stopEditing(): Promise<boolean> {
     );
     if (!ok) return false;
   }
+  // An autosave may have started while the user was being asked
+  if (scriptConfigStore.pageSave) {
+    toast.warning('The script is being saved. Stop editing once it has finished.');
+    return false;
+  }
   const wasCutMode = scriptConfigStore.cutMode;
   // Stay in cut mode if the server cannot be told, as it still holds the lock
   if (wasCutMode && !sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
@@ -871,7 +880,9 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | SaveError> {
 function reportSaveFailure(failure: SaveFailure): void {
   saveError.value = describeSaveFailure(failure);
   toast.error(saveError.value);
-  if (shouldPauseAutosave(failure.status)) scriptConfigStore.autosavePaused = true;
+  if (shouldPauseAutosave(failure.status)) {
+    scriptConfigStore.autosavePaused = failure.status === null ? 'unknown' : 'rejected';
+  }
 }
 
 /** Saves every changed page in turn, stopping at the first which fails. */
@@ -892,7 +903,7 @@ async function savePages(maxPage: number): Promise<boolean> {
       return false;
     }
   }
-  scriptConfigStore.autosavePaused = false;
+  scriptConfigStore.autosavePaused = null;
   return true;
 }
 

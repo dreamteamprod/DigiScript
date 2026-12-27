@@ -18,12 +18,12 @@ export function useLeaveWarning(warning: () => string | null): void {
 
   onBeforeRouteLeave(async () => {
     const message = warning();
-    // Logging out redirects, and must not be refused
-    if (isLeaveForced()) {
+    // The app's own moves, such as the redirect made by logging out, must not be refused
+    if (isLeaveForced() || message === null || !userStore.authToken) {
+      // A dialog left from an earlier attempt no longer has anything to ask about
       if (asking) dismiss();
       return true;
     }
-    if (message === null || !userStore.authToken) return true;
     asking = true;
     try {
       return await confirm(message, { okTitle: 'Leave', cancelTitle: 'Stay' });

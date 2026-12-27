@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises } from '@vue/test-utils';
 import { resetReconnectStateForTests, useWebSocket } from './useWebSocket';
-import { isLeaveForced } from '@/js/forcedLeave';
+import { isLeaveForced, resetForcedLeaveForTests } from '@/js/forcedLeave';
 import { useWebSocketStore } from '@/stores/websocket';
 
 // The user cannot refuse these moves, so they must not be asked about unsaved changes
@@ -52,6 +52,7 @@ describe('navigation the server makes', () => {
     vi.stubGlobal('location', { ...window.location, reload });
     setActivePinia(createPinia());
     resetReconnectStateForTests();
+    resetForcedLeaveForTests();
     useWebSocketStore().isConnected = true;
     useWebSocketStore().authenticated = true;
     useWebSocket().connect();

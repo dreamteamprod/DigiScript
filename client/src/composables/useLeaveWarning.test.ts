@@ -110,6 +110,25 @@ describe('useLeaveWarning', () => {
     expect(router.currentRoute.value.path).toBe('/away');
   });
 
+  it.each([
+    ['the user has been logged out', () => (useUserStore().authToken = null)],
+    ['there is no longer anything to lose', () => (warning = null)],
+  ])('closes its open dialog when navigation happens after %s', async (_, change) => {
+    let answer: (agrees: boolean) => void = () => {};
+    confirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    dismiss.mockImplementationOnce(() => answer(false));
+    const router = await setup();
+    const userPush = router.push('/away');
+    await flushPromises();
+
+    change();
+    await router.push('/away');
+    await userPush;
+
+    expect(dismiss).toHaveBeenCalled();
+    expect(router.currentRoute.value.path).toBe('/away');
+  });
+
   it('challenges a closed tab only while mounted', async () => {
     await setup();
     expect(closeTab()).toBe(true);

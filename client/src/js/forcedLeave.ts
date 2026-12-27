@@ -5,6 +5,11 @@
  */
 let forced = false;
 
+/** Clears what `forceReload` leaves set, as a test's page is not really reloaded. */
+export function resetForcedLeaveForTests(): void {
+  forced = false;
+}
+
 export function isLeaveForced(): boolean {
   return forced;
 }
