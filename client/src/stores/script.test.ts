@@ -5,6 +5,8 @@ import type { ScriptLine } from '@/types/api/script';
 import type { Cue } from '@/types/api/cues';
 import { toast } from '@/js/toast';
 import { useScriptStore } from './script';
+import { useScriptConfigStore } from './scriptConfig';
+import { useWebSocketStore } from './websocket';
 import { getEventChannel, resetEventChannels } from '@/js/eventChannel';
 
 vi.mock('@/js/toast', () => ({
@@ -618,6 +620,80 @@ describe('script store cue loading and results', () => {
     fetchMock.mockClear();
     await store.scriptPageChanged({ page: 1 });
     expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith('/show/cues'))).toBe(true);
+  });
+});
+
+describe('script store page saving', () => {
+  beforeEach(() => setActivePinia(createPinia()));
+  afterEach(() => vi.unstubAllGlobals());
+
+  const respond = (response: Response) =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => response)
+    );
+
+  it('passes on why the server rejected a page', async () => {
+    respond(new Response(JSON.stringify({ message: 'Page 1 already has lines' }), { status: 409 }));
+
+    await expect(useScriptStore().saveNewPage(1, [])).resolves.toEqual({
+      ok: false,
+      status: 409,
+      message: 'Page 1 already has lines',
+    });
+  });
+
+  it('explains a rejection which carries no message', async () => {
+    respond(new Response('<html>Forbidden</html>', { status: 403 }));
+
+    await expect(
+      useScriptStore().saveChangedPage(1, { page: [], status: {} })
+    ).resolves.toMatchObject({ message: 'You do not have permission to edit the script' });
+  });
+
+  describe('when the page changes on the server', () => {
+    /** Page 1 loaded into the editor, with the server now holding line 2 instead of 1. */
+    function loadEditorPage(currentEditor: string | null) {
+      const store = useScriptStore();
+      const config = useScriptConfigStore();
+      useWebSocketStore().internalUUID = 'me';
+      config.editStatus = { canRequestEdit: false, currentEditor };
+      store.script['1'] = [makeLine(1)];
+      config.addPage(1, store.getScriptPage(1));
+      respond(new Response(JSON.stringify({ page: 1, lines: [makeLine(2)] })));
+      return { store, config };
+    }
+
+    it('keeps the editor’s unsaved changes', async () => {
+      const { store, config } = loadEditorPage('me');
+      config.setLine(1, 0, { ...makeLine(1), act_id: 9 });
+
+      await store.scriptPageChanged({ page: 1 });
+
+      expect(config.getTmpPage(1)[0].act_id).toBe(9);
+    });
+
+    it('keeps a deletion the editor has not saved', async () => {
+      const { store, config } = loadEditorPage('me');
+      config.deleteLine(1, 0);
+
+      await store.scriptPageChanged({ page: 1 });
+
+      expect(config.getTmpPage(1)[0].id).toBe(1);
+      expect(config.getDeletedLines(1)).toEqual([0]);
+    });
+
+    it.each([
+      ['the editor has no changes', 'me'],
+      ['this client is not the editor', 'someone-else'],
+    ])('takes the new page when %s', async (_, currentEditor) => {
+      const { store, config } = loadEditorPage(currentEditor);
+      if (currentEditor !== 'me') config.setLine(1, 0, { ...makeLine(1), act_id: 9 });
+
+      await store.scriptPageChanged({ page: 1 });
+
+      expect(config.getTmpPage(1)[0].id).toBe(2);
+    });
   });
 });
 

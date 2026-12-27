@@ -106,6 +106,7 @@
 </template>
 
 <script setup lang="ts">
+import { forceLeave } from '@/js/forcedLeave';
 import { ref, computed, watch, onMounted, onBeforeMount, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import { useSystemStore } from '@/stores/system';
@@ -153,7 +154,7 @@ onBeforeMount(() => {
 watch(requiresRedirect, (val) => {
   if (val) {
     toast.warning('Something went wrong viewing show config page');
-    router.replace('/');
+    void forceLeave(() => router.replace('/'));
   }
 });
 

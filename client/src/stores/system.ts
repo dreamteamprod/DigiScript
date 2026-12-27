@@ -1,3 +1,4 @@
+import { forceLeave } from '@/js/forcedLeave';
 import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
@@ -200,7 +201,7 @@ export const useSystemStore = defineStore('system', {
         this.currentShow = null;
         const currentPath = router.currentRoute.value.path;
         if (currentPath.startsWith('/show-config') || currentPath.startsWith('/live')) {
-          router.push('/');
+          void forceLeave(() => router.push('/'));
         }
       }
     },

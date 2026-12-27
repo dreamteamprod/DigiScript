@@ -1,3 +1,4 @@
+import { forceLeave, forceReload } from '@/js/forcedLeave';
 import log from 'loglevel';
 import { debounce } from 'lodash';
 import { getActivePinia } from 'pinia';
@@ -115,16 +116,16 @@ async function handleMessage(msg: WsMessage): Promise<void> {
       break;
     case 'START_SHOW':
       if (router.currentRoute.value.path !== '/live') {
-        router.push('/live');
+        void forceLeave(() => router.push('/live'));
       }
       break;
     case 'STOP_SHOW':
       if (router.currentRoute.value.path !== '/') {
-        router.push('/');
+        void forceLeave(() => router.push('/'));
       }
       break;
     case 'RELOAD_CLIENT':
-      window.location.reload();
+      forceReload();
       break;
     case 'EVENTS_REPLAY': {
       // The reply to a replay request: routed to its channel, never dispatched as an action.
@@ -174,7 +175,7 @@ async function dispatchAction(action: string, data: Record<string, unknown>): Pr
       await userStore.getCurrentUser();
       await userStore.getCurrentRbac();
     }
-    window.location.reload();
+    forceReload();
     return;
   }
   if (action === 'USER_LOGOUT') {
