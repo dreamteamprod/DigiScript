@@ -17,6 +17,7 @@ from controllers.api.constants import (
 )
 from digi_server.logger import get_logger
 from models.script import ScriptLine
+from models.session import Session as ClientSession
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
@@ -403,10 +404,16 @@ class SceneController(BaseAPIController):
                                 }
                             )
                             return
-                        # A draft can use a scene which no saved line does, and
-                        # holds its act
+                        # Unsaved lines can use a scene which no saved line does,
+                        # and hold its act. The classic editor's are only in the
+                        # browser, so its lock is all there is to check
                         room_manager = self.application.room_manager
-                        if room_manager.has_open_draft(session, show.id):
+                        if (
+                            room_manager.has_open_draft(session, show.id)
+                            or session.scalars(
+                                select(ClientSession).where(ClientSession.is_editor)
+                            ).first()
+                        ):
                             self.set_status(409)
                             await self.finish({"message": ERROR_SCRIPT_IN_USE})
                             return

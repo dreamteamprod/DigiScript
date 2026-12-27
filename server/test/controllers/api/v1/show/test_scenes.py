@@ -8,6 +8,7 @@ from tornado.testing import gen_test
 
 from digi_server.logger import get_logger
 from models.script_draft import ScriptDraft
+from models.session import Session as ClientSession
 from models.session import ShowSession
 from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
@@ -706,6 +707,19 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self._assert_refused(self._move("Y", "2"), "being edited")
         self._assert_refused(self._delete_scene("Y"), "being edited")
+
+    def test_move_refused_while_the_classic_editor_is_in_use(self):
+        # Its unsaved lines are only in the browser, so all the server has is the lock
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ClientSession(internal_id="editor", is_editor=True))
+
+        self._assert_refused(self._move("Y", "2"), "being edited")
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                self.acts["1"], session.get(Scene, self.scenes["Y"]).act_id
+            )
+        self.assertEqual(200, self._move("Y", "1", "Renamed").code)
 
     def test_another_shows_draft_does_not_block_changes(self):
         with self._app.get_db().sessionmaker() as session:

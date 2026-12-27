@@ -245,6 +245,26 @@ class TestShowCreateAndLoad(DigiScriptTestCase):
             current, self._app.digi_settings.settings["current_show"].get_value()
         )
 
+    def test_unsaved_edits_do_not_refuse_a_plain_save(self):
+        with mock_active_room(self._app, has_editors=False):
+            self._app.room_manager.has_unsaved_changes.return_value = True
+
+            response = self.fetch(
+                "/api/v1/show",
+                method="POST",
+                body=tornado.escape.json_encode(
+                    {
+                        "name": "New",
+                        "start": "2026-01-01",
+                        "end": "2026-01-02",
+                        "script_mode": 1,
+                    }
+                ),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+
+        self.assertEqual(200, response.code, response.body)
+
 
 class TestShowDeletionController(DigiScriptTestCase):
     """Test suite for DELETE /api/v1/show endpoint."""

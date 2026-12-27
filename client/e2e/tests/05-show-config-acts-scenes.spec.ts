@@ -409,7 +409,13 @@ test("an act's first scene cannot be given a previous scene", async () => {
   const watched = watcher.locator('#scene-table tbody tr', { hasText: 'Temp Scene' });
   await expect(watched).toHaveCount(2);
 
+  // The rows would be hidden just by the act going, so wait for the scenes to be fetched again
+  const refetched = watcher.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/v1/show/scene') && response.request().method() === 'GET'
+  );
   await deleteTempAct();
+  await refetched;
   await expect(watched).toHaveCount(0);
   await watcher.close();
 });
