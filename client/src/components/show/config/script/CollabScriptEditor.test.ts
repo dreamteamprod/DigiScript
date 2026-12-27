@@ -1862,7 +1862,11 @@ describe('CollabScriptEditor', () => {
         expect(sentOps()).toContain('SAVE_SCRIPT_DRAFT');
 
         sendObj.mockClear();
-        useUserStore().userSettings = { enable_script_auto_save: false };
+        // Only the switch changes, as in a real refetch
+        useUserStore().userSettings = {
+          enable_script_auto_save: false,
+          script_auto_save_interval: 1,
+        };
         await nextTick();
         vi.advanceTimersByTime(5 * 60_000);
         expect(sentOps()).not.toContain('SAVE_SCRIPT_DRAFT');

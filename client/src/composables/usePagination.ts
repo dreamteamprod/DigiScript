@@ -23,10 +23,24 @@ export function usePagination(defaultPerPage = 15, tableKey?: string) {
     currentPage.value = 1;
   });
 
+  /** The user's own choices here which may still be on their way back from the server. */
+  const ownPicks = new Set<number>();
+
   // The settings can load after the table is set up, or be changed in another tab or device
   watch(storedSize, (stored) => {
+    // A late reply to an earlier choice, which must not undo the newer one
+    if (stored !== undefined && stored !== size.value && ownPicks.has(stored)) return;
+    ownPicks.clear();
     size.value = stored ?? defaultPerPage;
   });
+
+  // A reply can match without the stored size changing, such as after a save which failed
+  watch(
+    () => userStore.userSettings,
+    () => {
+      if (storedSize() === size.value) ownPicks.clear();
+    }
+  );
 
   /** Setting this is the user's own choice, so it is saved as well. */
   const perPage = computed({
@@ -34,7 +48,10 @@ export function usePagination(defaultPerPage = 15, tableKey?: string) {
     set: (value: number) => {
       if (value === size.value) return;
       size.value = value;
-      if (tableKey) userStore.updateTablePageSize(tableKey, value);
+      if (tableKey) {
+        ownPicks.add(value);
+        userStore.updateTablePageSize(tableKey, value);
+      }
     },
   });
 
