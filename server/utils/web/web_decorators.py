@@ -111,9 +111,9 @@ def no_active_script_draft(
                     # is_in_use, not "not room.is_empty": Phase 4 Step A made a
                     # mere viewer join the room too (to watch the live draft),
                     # which would otherwise make *any* collaborative-mode page
-                    # view block every REST write this guards (cuts included) —
-                    # there's no actual draft/edit in progress to protect against
-                    # colliding with unless someone is actually editing.
+                    # view block every REST write this guards (cuts included).
+                    # There is only something to collide with while someone is
+                    # editing, or the room holds edits which aren't checkpointed.
                     if active_draft or (room and room.is_in_use):
                         self.set_status(409)
                         self.finish({"message": ERROR_SCRIPT_DRAFT_ACTIVE})

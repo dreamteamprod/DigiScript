@@ -2461,12 +2461,27 @@ class TestRoomManagerDraftWhichOutlivedItsSave(_ScriptTestSetup):
     async def test_edits_after_a_save_lock_the_revision_until_checkpointed(self):
         """The save removed the draft record, so only the room shows them."""
         self._seed_chain([1])
-        room = await self._app.room_manager.get_or_create_room(self.revision_id)
-        with self._app.get_db().sessionmaker() as session:
-            self.assertFalse(_revision_is_locked(session, self._app, self.revision_id))
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        room.add_client(ws, "editor")
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        await manager._checkpoint_room(room)
+        await manager.save_room(ws)
+        self.assertFalse(self._is_locked_without_editors(room, ws))
 
         _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
 
-        self.assertFalse(room.has_editors)
+        self.assertTrue(self._is_locked_without_editors(room, ws))
         with self._app.get_db().sessionmaker() as session:
-            self.assertTrue(_revision_is_locked(session, self._app, self.revision_id))
+            self.assertIsNone(session.scalar(select(ScriptDraft)))
+
+        # Once checkpointed, the draft record is what locks it
+        await manager._checkpoint_room(room)
+        self.assertFalse(room.is_in_use)
+        self.assertTrue(self._is_locked_without_editors(room, ws))
+
+    def _is_locked_without_editors(self, room, ws):
+        room.remove_client(ws)
+        with self._app.get_db().sessionmaker() as session:
+            return _revision_is_locked(session, self._app, self.revision_id)
