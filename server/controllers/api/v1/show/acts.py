@@ -52,6 +52,18 @@ class ActController(BaseAPIController):
         return None
 
     @staticmethod
+    def _make_first_if_unset(show: Show, act: Act):
+        """
+        Make a new act the show's first act, if the show has none.
+
+        :param show: The show
+        :param act: The new act
+        """
+        # An act placed after another is not the start of the order
+        if not show.first_act and act.previous_act_id is None:
+            show.first_act = act
+
+    @staticmethod
     def _relink_successors(
         session: Session, act: Act, previous: Act | None
     ) -> List[Act]:
@@ -149,9 +161,7 @@ class ActController(BaseAPIController):
                 session.add(new_act)
                 session.flush()
 
-                # An act placed after another is not the start of the order
-                if not show.first_act and previous_act_id is None:
-                    show.first_act = new_act
+                self._make_first_if_unset(show, new_act)
 
                 session.commit()
 

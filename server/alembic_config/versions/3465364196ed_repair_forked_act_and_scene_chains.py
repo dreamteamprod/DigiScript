@@ -13,7 +13,8 @@ scenes) or the show (for acts) are removed, as are a first scene belonging to
 another act and a first act belonging to another show. Each forked chain is then
 joined into a single line: every branch is kept whole, and the branch starting
 with the lowest ID comes first. A first scene or act part way through a chain is
-moved to its start. Loops are left alone. Every change and loop is logged.
+moved to its start. Loops are left as they are, but a first scene or act in one is
+removed, as there is no start to move it to. Every change and loop is logged.
 """
 
 import logging
@@ -67,7 +68,8 @@ def _walk(followers: dict, start: int) -> list:
     """
     :param followers: As returned by :func:`_followers`
     :param start: An entry with no previous one
-    :returns: Every entry which follows it, depth first and lowest ID first
+    :returns: The start and every entry which follows it, depth first and lowest ID
+        first
     """
     order, pending = [], [start]
     while pending:
@@ -192,10 +194,14 @@ def _repair_first(conn, table, column: str, row, links: dict, label: str, kind: 
         message = f"removed its first {kind}, which does not belong to it. Set one"
     else:
         start = _chain_start(links, current)
-        # A looped order has no start, and has already been logged
-        if start is None or start == current:
+        if start == current:
             return
-        message = f"moved its first {kind} to the start of the {kind} order. Check it"
+        if start is None:
+            message = f"removed its first {kind}, as the {kind} order loops. Set one"
+        else:
+            message = (
+                f"moved its first {kind} to the start of the {kind} order. Check it"
+            )
     conn.execute(table.update().where(table.c.id == row.id).values({column: start}))
     page = "show config" if kind == "act" else "Acts & Scenes"
     logger.warning("%s: %s on the %s page.", label, message, page)

@@ -181,3 +181,21 @@ class TestRepairForkedChainsMigration(TestCase):
         with self.assertLogs("alembic.runtime.migration", "WARNING") as logs:
             self.assertEqual({1: 2, 2: 1}, self._scene_links({1: 2, 2: 1}, None))
         self.assertIn("'Scene 1' (ID 1), 'Scene 2' (ID 2)", logs.output[0])
+
+    def test_first_scene_and_act_in_a_loop_are_cleared(self):
+        # The client follows the order from these, and would never reach an end
+        acts, _ = self._upgrade(
+            {1: (1, 2, 1), 2: (1, 1, None)},
+            {1: (1, 2), 2: (1, 1)},
+            first_act=1,
+        )
+        self.assertIsNone(acts[1][2])
+        self.assertIsNone(self.first_act)
+
+    def test_first_act_of_a_show_with_no_acts_is_cleared(self):
+        self._upgrade({1: (2, None, None)}, first_act=1)
+        self.assertIsNone(self.first_act)
+
+    def test_first_scene_is_placed_using_the_repaired_links(self):
+        acts, _ = self._upgrade({1: (1, None, 2)}, {1: (1, 99), 2: (1, 1)})
+        self.assertEqual(1, acts[1][2])
