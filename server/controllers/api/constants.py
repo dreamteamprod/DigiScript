@@ -125,6 +125,9 @@ ERROR_CANNOT_MERGE_SAME_CHARACTER = (
 ERROR_SCRIPT_DRAFT_ACTIVE = (
     "409 cannot modify script while collaborative edit in progress"
 )
+ERROR_DRAFT_BLOCKS_ACT_CHANGE = (
+    "The script has an unsaved draft. Save or discard it, then try again"
+)
 ERROR_EDIT_BLOCKED_BY_CUTTER = "Cannot edit: another user is in cuts mode"
 ERROR_CUTS_BLOCKED_BY_EDITOR = "Cannot enter cuts mode: another user is editing"
 ERROR_CUTS_BLOCKED_BY_CUTTER = "Cannot enter cuts mode: another user is already cutting"

@@ -31,12 +31,13 @@ from models.script import (
 )
 from models.script_draft import ScriptDraft
 from models.session import Session
+from models.show import Act, Scene
 from test.utils.script.test_ydoc_to_lines import (
     _add_line_to_doc,
     _build_empty_doc,
     _ScriptTestSetup,
 )
-from utils.script.line_order import BrokenScriptError
+from utils.script.line_order import BrokenScriptError, check_revision
 from utils.script.line_to_ydoc import (
     _fill_line_map,
     build_ydoc,
@@ -2498,3 +2499,64 @@ class TestRoomManagerDraftWhichOutlivedItsSave(_ScriptTestSetup):
         with self._app.get_db().sessionmaker() as session:
             self.assertIsNone(session.scalar(select(ScriptDraft)))
         self.assertTrue(await manager.has_unsaved_changes())
+
+
+class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
+    """A draft stored before a scene moved act holds the old act (#1657)."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            self.line_id = self._seed_line(session).line_id
+            session.commit()
+
+    def _stale_doc(self):
+        """Build a draft, then move the scene and its lines to another act."""
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+            doc = build_ydoc(data, self.revision_id)
+            act = Act(show_id=self.show_id, name="Act 2")
+            session.add(act)
+            session.flush()
+            self.new_act_id = act.id
+            session.get(Scene, self.scene_id).act_id = act.id
+            session.get(ScriptLine, self.line_id).act_id = act.id
+            session.commit()
+        return doc
+
+    def _assert_line_kept_on_new_act(self):
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                [(self.line_id, self.new_act_id)],
+                [(x.id, x.act_id) for x in session.scalars(select(ScriptLine))],
+            )
+            check_revision(session, self.revision_id)
+
+    @gen_test
+    async def test_saving_the_draft_does_not_bring_the_old_act_back(self):
+        room = ScriptRoom(self.revision_id, self._stale_doc())
+
+        for _ in range(2):
+            with self._app.get_db().sessionmaker() as session:
+                _, changed_pages = await room.save_draft(session)
+            self.assertEqual([], changed_pages)
+            self._assert_line_kept_on_new_act()
+
+    @gen_test
+    async def test_loading_the_draft_gives_its_lines_the_new_act(self):
+        stored = self._stale_doc()
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(stored.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+
+        line = doc.get("pages", type=pycrdt.Map)["1"][0]
+        self.assertEqual(self.new_act_id, line["act_id"])

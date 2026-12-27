@@ -1,12 +1,16 @@
 from unittest.mock import AsyncMock, patch
 
+import pycrdt
 import tornado.escape
 from sqlalchemy import select
 
 from digi_server.logger import get_logger
+from models.script import CompiledScript, ScriptLine
+from models.script_draft import ScriptDraft
 from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
+from test.helpers.script_fixtures import ScriptedShow
 from utils.show.chain import walk_chain
 
 
@@ -506,3 +510,197 @@ class TestSceneChains(DigiScriptTestCase):
 
         self.assertEqual(200, self._edit("C", self.act_2, "D").code)
         self.assertEqual(["D", "C"], self._chain(self.act_2))
+
+
+class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
+    """Scenes which have script lines (#1657, #1668)."""
+
+    def setUp(self):
+        super().setUp()
+        self.create_scripted_show()
+
+    def _delete_scene(self, name):
+        return self.request("DELETE", f"/api/v1/show/scene?id={self.scenes[name]}")
+
+    def _move(self, name, act, scene_name=None):
+        return self.request(
+            "PATCH",
+            "/api/v1/show/scene",
+            {
+                "scene_id": self.scenes[name],
+                "name": scene_name or name,
+                "act_id": self.acts[act],
+                "previous_scene_id": None,
+            },
+        )
+
+    def _assert_refused(self, response, fragment):
+        self.assertEqual(409, response.code, response.body)
+        self.assertIn(fragment, tornado.escape.json_decode(response.body)["message"])
+
+    def _store_draft(self, revision_id=None):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                ScriptDraft(revision_id=revision_id or self.revision_id, data_path="x")
+            )
+            session.commit()
+
+    def test_delete_refused_for_lines_shared_by_revisions(self):
+        self.write_page(("1", "X"), ("1", "Y"), ("1", "Y"))
+        self.add_cue(self.current_line_ids()[1])
+        self.new_revision()
+        before = self.stored_script()
+
+        self._assert_refused(self._delete_scene("Y"), "script revisions 1, 2")
+
+        self.assertEqual(before, self.stored_script())
+
+    def test_delete_refused_for_lines_only_in_an_older_revision(self):
+        self.write_page(("1", "X"))
+        self.add_cue(self.current_line_ids()[0])
+        self.new_revision()
+        line_id = self.current_line_ids()[0]
+        response = self.edit_page([self.line("1", "Y", line_id=line_id)], [0])
+        self.assertEqual(200, response.code, response.body)
+        before = self.stored_script()
+
+        self._assert_refused(self._delete_scene("X"), "script revision 1")
+
+        self.assertEqual(before, self.stored_script())
+
+    def test_delete_of_scene_without_lines_leaves_script_alone(self):
+        self.write_page(("1", "X"), ("2", "Z"))
+        self.new_revision()
+        before = self.stored_script()
+
+        self.assertEqual(200, self._delete_scene("Y").code)
+
+        self.assertEqual(before, self.stored_script())
+
+    def test_delete_refused_while_a_revision_has_a_draft(self):
+        first_revision = self.revision_id
+        self.new_revision()
+        # The draft need not be of the current revision
+        self._store_draft(first_revision)
+
+        self._assert_refused(self._delete_scene("Y"), "unsaved draft")
+
+    def test_move_puts_lines_of_every_revision_on_the_new_act(self):
+        self.write_page(("1", "Y"), ("2", "Z"))
+        self.add_cue(self.current_line_ids()[0])
+        self.new_revision()
+        # Give the branch its own copy of a line in the moved scene
+        first, second = self.current_line_ids()
+        response = self.edit_page(
+            [
+                self.line("1", "Y", text="Changed", line_id=first),
+                self.line("2", "Z", line_id=second),
+            ],
+            [0],
+        )
+        self.assertEqual(200, response.code, response.body)
+        revisions, cues = self.stored_script()
+
+        self.assertEqual(200, self._move("Y", "2").code)
+
+        moved_revisions, moved_cues = self.stored_script()
+        self.assertEqual(cues, moved_cues)
+        self.assertEqual(
+            {
+                revision_id: [
+                    (line_id, self.acts["2"], scene_id)
+                    for line_id, _, scene_id in chain
+                ]
+                for revision_id, chain in revisions.items()
+            },
+            moved_revisions,
+        )
+
+    def test_old_act_can_be_deleted_after_a_move_without_losing_lines(self):
+        self.write_page(("1", "Y"), ("2", "Z"))
+        self.add_cue(self.current_line_ids()[0])
+        self.new_revision()
+        self.assertEqual(200, self._move("Y", "2").code)
+        before = self.stored_script()
+
+        response = self.request("DELETE", f"/api/v1/show/act?id={self.acts['1']}")
+
+        self.assertEqual(200, response.code, response.body)
+        self.assertEqual(before, self.stored_script())
+
+    def test_move_refused_while_the_script_has_a_draft(self):
+        self.write_page(("1", "Y"))
+        self._store_draft()
+        before = self.stored_script()
+
+        self._assert_refused(self._move("Y", "2"), "unsaved draft")
+
+        self.assertEqual(before, self.stored_script())
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                self.acts["1"], session.get(Scene, self.scenes["Y"]).act_id
+            )
+            self.assertEqual(
+                self.scenes["X"],
+                session.get(Scene, self.scenes["Y"]).previous_scene_id,
+            )
+
+    def test_rename_allowed_while_the_script_has_a_draft(self):
+        self._store_draft()
+
+        self.assertEqual(200, self._move("Y", "1", "Renamed").code)
+
+    def test_move_tells_clients_to_reload_and_recompiles(self):
+        self.write_page(("1", "Y"))
+        with (
+            patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send,
+            patch.object(
+                CompiledScript, "compile_script", new_callable=AsyncMock
+            ) as compile_script,
+        ):
+            self.assertEqual(200, self._move("Y", "2").code)
+
+        pages = [
+            call.args[2]
+            for call in send.await_args_list
+            if call.args[1] == "SCRIPT_PAGE_CHANGED"
+        ]
+        self.assertEqual([{"page": 1}], pages)
+        compile_script.assert_called_once_with(self._app, self.revision_id)
+
+    def test_stale_classic_save_after_a_move_keeps_the_new_act(self):
+        self.write_page(("1", "Y"))
+        line_id = self.current_line_ids()[0]
+        self.assertEqual(200, self._move("Y", "2").code)
+
+        response = self.edit_page(
+            [self.line("1", "Y", text="Edited", line_id=line_id)], [0]
+        )
+
+        self.assertEqual(200, response.code, response.body)
+        chain = self.stored_script()[0][self.revision_id]
+        self.assertEqual([(self.acts["2"], self.scenes["Y"])], [c[1:] for c in chain])
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(1, len(session.scalars(select(ScriptLine)).all()))
+
+    def test_move_closes_a_room_nobody_is_editing(self):
+        self.write_page(("1", "Y"))
+        manager = self._app.room_manager
+        self.io_loop.run_sync(lambda: manager.get_or_create_room(self.revision_id))
+
+        self.assertEqual(200, self._move("Y", "2").code)
+
+        # Its document was built with the old act
+        self.assertIsNone(manager.get_active_room())
+
+    def test_move_and_delete_refused_while_a_room_has_unsaved_edits(self):
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        # An edit which no checkpoint has turned into a draft record yet
+        room.doc.get("meta", type=pycrdt.Map)["edited"] = True
+
+        self._assert_refused(self._move("Y", "2"), "unsaved draft")
+        self._assert_refused(self._delete_scene("Y"), "unsaved draft")
+        self.assertIs(room, manager.get_active_room())

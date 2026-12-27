@@ -7,6 +7,7 @@ from tornado import escape
 from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
     ERROR_ACT_NOT_FOUND,
+    ERROR_DRAFT_BLOCKS_ACT_CHANGE,
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
@@ -26,9 +27,18 @@ from utils.show.chain import (
     parse_optional_id,
     walk_chain,
 )
+from utils.show.script_lines import (
+    lines_in_act,
+    lines_in_use_error,
+    revisions_with_lines,
+)
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
-from utils.web.web_decorators import no_live_session, requires_show
+from utils.web.web_decorators import (
+    holds_script_lock,
+    no_live_session,
+    requires_show,
+)
 
 
 @ApiRoute("show/act", ApiVersion.V1)
@@ -268,6 +278,7 @@ class ActController(BaseAPIController):
 
     @requires_show
     @no_live_session
+    @holds_script_lock
     async def delete(self):
         current_show = self.get_current_show()
         show_id = current_show["id"]
@@ -292,6 +303,19 @@ class ActController(BaseAPIController):
 
                 entry: Act = get_in_show(session, Act, act_id, show.id)
                 if entry:
+                    revisions = revisions_with_lines(session, lines_in_act(entry.id))
+                    if revisions:
+                        self.set_status(409)
+                        await self.finish(
+                            {"message": lines_in_use_error("act", revisions)}
+                        )
+                        return
+                    # A draft can use a scene which no saved line does
+                    if self.application.room_manager.has_open_draft(session, show.id):
+                        self.set_status(409)
+                        await self.finish({"message": ERROR_DRAFT_BLOCKS_ACT_CHANGE})
+                        return
+
                     # A stored self-link is not a previous act
                     if entry.previous_act_id == entry.id:
                         entry.previous_act_id = None

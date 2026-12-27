@@ -507,6 +507,26 @@ def _backfill_uid(item) -> None:
         item["_uid"] = str(item["_id"])
 
 
+def align_line_acts(doc: pycrdt.Doc, scene_acts: dict[int, int]) -> None:
+    """Give the lines of a draft stored before their scene moved the scene's act.
+
+    :param doc: The Y.Doc of the draft.
+    :param scene_acts: ``{scene_id: act_id}``.
+    """
+    pages = doc.get("pages", type=pycrdt.Map)
+    page_arrays = (
+        pages[key]
+        for key in numeric_page_keys(pages)
+        # malformed pages are skipped; the extractor reports them at save time
+        if isinstance(pages[key], pycrdt.Array)
+    )
+    for page_array in page_arrays:
+        for line in page_array:
+            act_id = scene_acts.get(line.get("scene_id"))
+            if act_id and line.get("act_id") != act_id:
+                line["act_id"] = act_id
+
+
 def backfill_uids(doc: pycrdt.Doc) -> None:
     """Give lines and parts of a draft that predates ``_uid`` a ``_uid`` equal to ``_id``.
 

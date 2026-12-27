@@ -3,9 +3,12 @@ from unittest.mock import AsyncMock, patch
 import tornado.escape
 from sqlalchemy import select
 
+from models.script import ScriptLine
+from models.script_draft import ScriptDraft
 from models.show import Act, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
+from test.helpers.script_fixtures import ScriptedShow
 from utils.show.chain import walk_chain
 
 
@@ -333,3 +336,64 @@ class TestActChains(DigiScriptTestCase):
             sent = [call.args[1] for call in send.await_args_list]
             # Ignore the notice that setUp changed the current show
             self.assertEqual(expected, [a for a in sent if a != "SHOW_CHANGED"])
+
+
+class TestActScriptLines(ScriptedShow, DigiScriptTestCase):
+    """Acts which have script lines (#1657, #1668)."""
+
+    def setUp(self):
+        super().setUp()
+        self.create_scripted_show()
+
+    def _delete_act(self, name):
+        return self.request("DELETE", f"/api/v1/show/act?id={self.acts[name]}")
+
+    def _assert_refused_without_changes(self, fragment):
+        before = self.stored_script()
+        response = self._delete_act("1")
+        self.assertEqual(409, response.code, response.body)
+        self.assertIn(fragment, tornado.escape.json_decode(response.body)["message"])
+        self.assertEqual(before, self.stored_script())
+
+    def _set_line_act(self, act, scene):
+        """Put every line on an act and scene which don't match, as moves once did."""
+        with self._app.get_db().sessionmaker() as session:
+            for line in session.scalars(select(ScriptLine)):
+                line.act_id = self.acts[act]
+                line.scene_id = self.scenes[scene]
+            session.commit()
+
+    def test_delete_refused_for_lines_shared_by_revisions(self):
+        self.write_page(("1", "X"), ("1", "Y"), ("2", "Z"))
+        self.add_cue(self.current_line_ids()[0])
+        self.new_revision()
+
+        self._assert_refused_without_changes("script revisions 1, 2")
+
+    def test_delete_refused_for_line_in_a_scene_of_the_act(self):
+        self.write_page(("1", "Y"))
+        self._set_line_act("2", "Y")
+
+        self._assert_refused_without_changes("script revision 1")
+
+    def test_delete_refused_for_line_stored_on_the_act(self):
+        self.write_page(("1", "Y"))
+        self._set_line_act("1", "Z")
+
+        self._assert_refused_without_changes("script revision 1")
+
+    def test_delete_refused_while_the_script_has_a_draft(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path="x"))
+            session.commit()
+
+        self._assert_refused_without_changes("unsaved draft")
+
+    def test_delete_of_act_without_lines_leaves_script_alone(self):
+        self.write_page(("1", "X"), ("1", "Y"))
+        self.new_revision()
+        before = self.stored_script()
+
+        self.assertEqual(200, self._delete_act("2").code)
+
+        self.assertEqual(before, self.stored_script())

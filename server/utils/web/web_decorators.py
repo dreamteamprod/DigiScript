@@ -124,6 +124,26 @@ def no_active_script_draft(
     return wrapper
 
 
+def holds_script_lock(
+    method: Callable[..., Awaitable[None]],
+) -> Callable[..., Awaitable[None]]:
+    """Run a handler while no collaborative draft can be opened, saved or discarded.
+
+    For handlers which change something a draft refers to, and so must still be
+    true that there is no draft when they commit.
+
+    :param method: The async request handler.
+    :returns: The handler, run under the room manager's lock.
+    """
+
+    @functools.wraps(method)
+    async def wrapper(self: BaseController, *args, **kwargs):
+        async with self.application.room_manager.script_lock:
+            await method(self, *args, **kwargs)
+
+    return wrapper
+
+
 def api_authenticated(
     method: Callable[..., Optional[Awaitable[None]]],
 ) -> Callable[..., Optional[Awaitable[None]]]:
