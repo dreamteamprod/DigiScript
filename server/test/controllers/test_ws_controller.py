@@ -52,7 +52,10 @@ from utils.web.pending_disconnects import (
     room_close_key,
 )
 from utils.web.request_size_metrics import ws_message_bytes
-from utils.web.ws_session_lifecycle import FINALISE_ATTEMPTS
+from utils.web.ws_session_lifecycle import (
+    FINALISE_ATTEMPTS,
+    schedule_disconnect_deadline,
+)
 
 
 class _WSTestHelpers:
@@ -4635,6 +4638,10 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
     holding an uncommitted write on one connection while the release writes on a
     second one: on a file database that second write blocks the IOLoop for the
     busy timeout and then fails with "database is locked" (review round 4).
+
+    A release that fails doesn't raise: it is logged and left to the client's
+    grace deadline. So these tests assert that no deadline was needed, rather
+    than timing the call, which depends on how fast the runner is.
     """
 
     def get_app(self):
@@ -4663,22 +4670,29 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
         self._start_live_session(uuid, user_id)
         return ws, uuid, observer
 
+    def _spy_on_release_fallback(self):
+        return mock.patch(
+            "services.user_service.schedule_disconnect_deadline",
+            wraps=schedule_disconnect_deadline,
+        )
+
     @gen_test(timeout=30)
     async def test_password_change_releases_promptly_on_a_file_database(self):
-        """change_password (admin reset) must not stall the server on the
-        force-logout fan-out, and the release must actually happen.
+        """change_password (admin reset) must release straight away on the
+        force-logout fan-out, not fall back to the grace deadline.
         """
         ws, uuid, observer = await self._editor_leader(self.admin_id)
 
-        started = asyncio.get_running_loop().time()
-        with self._app.get_db().sessionmaker() as session:
+        with (
+            self._spy_on_release_fallback() as fallback,
+            self._app.get_db().sessionmaker() as session,
+        ):
             user = session.get(User, self.admin_id)
             await self._app.user_service.change_password(
                 session, user, PasswordService.generate_temporary_password()
             )
-        elapsed = asyncio.get_running_loop().time() - started
 
-        self.assertLess(elapsed, 2.0, f"password change blocked for {elapsed:.1f}s")
+        fallback.assert_not_called()
         self.assertEqual((False, False, self.admin_id), self._session_row(uuid))
         self.assertEqual((None, uuid), self._live_session_state())
         await self._read_until(observer, action="NO_LEADER")
@@ -4699,14 +4713,15 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
             session.commit()
         observer, _ = await self._connect_and_auth(self.admin2_id)
 
-        started = asyncio.get_running_loop().time()
-        response = await self._post(
-            "/api/v1/auth/delete", {"id": self.viewer_id}, self._token(self.admin_id)
-        )
-        elapsed = asyncio.get_running_loop().time() - started
+        with self._spy_on_release_fallback() as fallback:
+            response = await self._post(
+                "/api/v1/auth/delete",
+                {"id": self.viewer_id},
+                self._token(self.admin_id),
+            )
 
         self.assertEqual(200, response.code)
-        self.assertLess(elapsed, 2.0, f"user delete blocked for {elapsed:.1f}s")
+        fallback.assert_not_called()
         await self._read_until(observer, action="GET_SCRIPT_CONFIG_STATUS")
         row = self._session_row(uuid)
         self.assertFalse(row is not None and row[1])
