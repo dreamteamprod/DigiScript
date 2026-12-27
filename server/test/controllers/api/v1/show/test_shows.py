@@ -238,6 +238,9 @@ class TestShowCreateAndLoad(DigiScriptTestCase):
 
         self.assertFalse(room.has_editors)
         self.assertEqual(409, response.code)
+        # Retrying must not leave a duplicate behind (#1736)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual([], session.scalars(select(Show)).all())
         self.assertEqual(
             current, self._app.digi_settings.settings["current_show"].get_value()
         )
@@ -674,6 +677,36 @@ class TestShowPatchFirstAct(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         self.assertEqual(message, tornado.escape.json_decode(response.body)["message"])
         self.assertEqual(("Show", self.first_id), self._stored())
+
+    def test_rejected_edit_saves_nothing(self):
+        valid = {
+            "name": "Renamed",
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-02",
+            "first_act_id": None,
+        }
+        for field, value in (
+            ("name", ""),
+            ("start_date", None),
+            ("start_date", "nonsense"),
+            ("end_date", None),
+            ("end_date", "nonsense"),
+            ("end_date", "2025-01-01"),
+        ):
+            with self.subTest(field=field, value=value):
+                response = self.fetch(
+                    "/api/v1/show",
+                    method="PATCH",
+                    body=tornado.escape.json_encode({**valid, field: value}),
+                    headers={"Authorization": f"Bearer {self.token}"},
+                )
+
+                self.assertEqual(400, response.code)
+                self.assertEqual(("Show", self.first_id), self._stored())
+                with self._app.get_db().sessionmaker() as session:
+                    show = session.get(Show, self.show_id)
+                    self.assertIsNone(show.start_date)
+                    self.assertIsNone(show.end_date)
 
     def test_act_of_another_show_rejected(self):
         self._assert_rejected(self.foreign_id, "First act not found")

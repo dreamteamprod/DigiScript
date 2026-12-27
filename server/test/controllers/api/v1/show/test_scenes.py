@@ -7,9 +7,7 @@ from sqlalchemy import select
 from tornado.testing import gen_test
 
 from digi_server.logger import get_logger
-from models.script import CompiledScript, ScriptLine
 from models.script_draft import ScriptDraft
-from models.session import Session as ClientSession
 from models.session import ShowSession
 from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
@@ -290,6 +288,37 @@ class TestSceneChains(DigiScriptTestCase):
         with self._app.get_db().sessionmaker() as session:
             # D belongs to act 2, so deleting B must not relink it to A
             self.assertIsNone(session.get(Scene, self.scenes["D"]).previous_scene_id)
+
+    def _add_loose_scene(self):
+        """A scene of act 1 which follows nothing, and isn't its first scene."""
+        response = self._request(
+            "POST", "/api/v1/show/scene", {"act_id": self.act_1, "name": "Loose"}
+        )
+        return tornado.escape.json_decode(response.body)["id"]
+
+    def test_first_scene_cannot_be_given_a_previous_scene(self):
+        loose_id = self._add_loose_scene()
+
+        response = self._edit("A", self.act_1, loose_id)
+
+        self.assertEqual(400, response.code)
+        self.assertIn(b"first scene", response.body)
+        self.assertEqual(["A", "B", "C"], self._chain(self.act_1))
+
+    def test_first_scene_with_a_stored_previous_scene_can_still_be_edited(self):
+        loose_id = self._add_loose_scene()
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["A"]).previous_scene_id = loose_id
+
+        response = self._edit("A", self.act_1, loose_id)
+
+        self.assertEqual(200, response.code, response.body)
+
+    def test_first_scene_can_move_to_follow_a_scene_of_another_act(self):
+        response = self._edit("A", self.act_2, "D")
+
+        self.assertEqual(200, response.code, response.body)
+        self.assertEqual(["D", "A"], self._chain(self.act_2))
 
     def test_adding_first_scene_of_act_sends_act_list(self):
         with self._app.get_db().sessionmaker() as session:
@@ -589,64 +618,57 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self._assert_refused(self._delete_scene("Y"), "unsaved draft")
 
-    def test_move_puts_lines_of_every_revision_on_the_new_act(self):
-        self.write_page(("1", "Y"), ("2", "Z"))
-        self.add_cue(self.current_line_ids()[0])
+    def test_move_refused_for_lines_shared_by_revisions(self):
+        self.write_page(("1", "X"), ("1", "Y"), ("2", "Z"))
+        self.add_cue(self.current_line_ids()[1])
         self.new_revision()
-        # Give the branch its own copy of a line in the moved scene
-        first, second = self.current_line_ids()
-        response = self.edit_page(
-            [
-                self.line("1", "Y", text="Changed", line_id=first),
-                self.line("2", "Z", line_id=second),
-            ],
-            [0],
-        )
-        self.assertEqual(200, response.code, response.body)
-        revisions, cues = self.stored_script()
-
-        self.assertEqual(200, self._move("Y", "2").code)
-
-        moved_revisions, moved_cues = self.stored_script()
-        self.assertEqual(cues, moved_cues)
-        self.assertEqual(
-            {
-                revision_id: [
-                    (line_id, self.acts["2"], scene_id)
-                    for line_id, _, scene_id in chain
-                ]
-                for revision_id, chain in revisions.items()
-            },
-            moved_revisions,
-        )
-
-    def test_old_act_can_be_deleted_after_a_move_without_losing_lines(self):
-        self.write_page(("1", "Y"), ("2", "Z"))
-        self.add_cue(self.current_line_ids()[0])
-        self.new_revision()
-        self.assertEqual(200, self._move("Y", "2").code)
         before = self.stored_script()
 
-        response = self.request("DELETE", f"/api/v1/show/act?id={self.acts['1']}")
+        self._assert_refused(
+            self._move("Y", "2"),
+            "can't be moved to another act, as it has lines in script revisions 1, 2",
+        )
 
-        self.assertEqual(200, response.code, response.body)
         self.assertEqual(before, self.stored_script())
+        with self._app.get_db().sessionmaker() as session:
+            scene = session.get(Scene, self.scenes["Y"])
+            self.assertEqual(self.acts["1"], scene.act_id)
+            self.assertEqual(self.scenes["X"], scene.previous_scene_id)
 
-    def test_move_refused_while_the_script_has_a_draft(self):
+    def test_move_refused_for_lines_only_in_an_older_revision(self):
+        self.write_page(("1", "X"))
+        self.new_revision()
+        line_id = self.current_line_ids()[0]
+        response = self.edit_page([self.line("1", "Y", line_id=line_id)], [0])
+        self.assertEqual(200, response.code, response.body)
+
+        self._assert_refused(self._move("X", "2"), "script revision 1")
+
+    def test_rename_allowed_for_a_scene_with_lines(self):
         self.write_page(("1", "Y"))
-        self._store_draft()
+
+        self.assertEqual(200, self._move("Y", "1", "Renamed").code)
+
+    def test_scene_without_lines_can_change_act(self):
+        self.write_page(("1", "X"), ("2", "Z"))
         before = self.stored_script()
 
-        self._assert_refused(self._move("Y", "2"), "unsaved draft")
+        self.assertEqual(200, self._move("Y", "2").code)
 
         self.assertEqual(before, self.stored_script())
         with self._app.get_db().sessionmaker() as session:
             self.assertEqual(
-                self.acts["1"], session.get(Scene, self.scenes["Y"]).act_id
+                self.acts["2"], session.get(Scene, self.scenes["Y"]).act_id
             )
+
+    def test_move_refused_while_the_script_has_a_draft(self):
+        self._store_draft()
+
+        self._assert_refused(self._move("Y", "2"), "unsaved draft")
+
+        with self._app.get_db().sessionmaker() as session:
             self.assertEqual(
-                self.scenes["X"],
-                session.get(Scene, self.scenes["Y"]).previous_scene_id,
+                self.acts["1"], session.get(Scene, self.scenes["Y"]).act_id
             )
 
     def test_rename_allowed_while_the_script_has_a_draft(self):
@@ -654,97 +676,14 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self.assertEqual(200, self._move("Y", "1", "Renamed").code)
 
-    def test_move_reloads_every_page_and_rebuilds_every_revision(self):
-        self.write_page(("1", "Y"))
-        self.write_page(("1", "Y"), page=2)
-        first_revision = self.revision_id
-        self.new_revision()
-        revisions = {first_revision, self.revision_id}
-        with (
-            patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send,
-            patch.object(
-                CompiledScript, "compile_script", new_callable=AsyncMock
-            ) as compile_script,
-        ):
-            with self._app.get_db().sessionmaker() as session:
-                for revision_id in revisions:
-                    compiled = session.get(CompiledScript, revision_id)
-                    if not compiled:
-                        session.add(CompiledScript(revision_id=revision_id))
-                session.commit()
-
-            self.assertEqual(200, self._move("Y", "2").code)
-
-        pages = [
-            call.args[2]
-            for call in send.await_args_list
-            if call.args[1] == "SCRIPT_PAGE_CHANGED"
-        ]
-        self.assertEqual([{"page": 1}, {"page": 2}], pages)
-        self.assertEqual(
-            revisions, {call.args[1] for call in compile_script.call_args_list}
-        )
-        with self._app.get_db().sessionmaker() as session:
-            self.assertEqual([], session.scalars(select(CompiledScript)).all())
-
-    def test_move_announces_only_pages_of_the_current_revision(self):
-        self.write_page(("1", "Y"))
-        self.write_page(("1", "Y"), page=2)
-        self.new_revision()
-        # Only the earlier revision keeps a line on page 2
-        response = self.request(
-            "PATCH",
-            "/api/v1/show/script?page=2",
-            {
-                "page": [self.line("1", "Y", 2, line_id=self.current_line_ids()[1])],
-                "status": {
-                    "added": [],
-                    "updated": [],
-                    "deleted": [0],
-                    "inserted": [],
-                },
-            },
-        )
-        self.assertEqual(200, response.code, response.body)
-
-        with patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send:
-            self.assertEqual(200, self._move("Y", "2").code)
-
-        pages = [
-            call.args[2]
-            for call in send.await_args_list
-            if call.args[1] == "SCRIPT_PAGE_CHANGED"
-        ]
-        self.assertEqual([{"page": 1}], pages)
-
-    def test_stale_classic_save_after_a_move_keeps_the_new_act(self):
-        self.write_page(("1", "Y"))
-        line_id = self.current_line_ids()[0]
+    def test_stale_classic_save_after_a_move_uses_the_new_act(self):
         self.assertEqual(200, self._move("Y", "2").code)
 
-        response = self.edit_page(
-            [self.line("1", "Y", text="Edited", line_id=line_id)], [0]
-        )
+        # The editor still has the scene on its old act
+        self.write_page(("1", "Y"))
 
-        self.assertEqual(200, response.code, response.body)
         chain = self.stored_script()[0][self.revision_id]
         self.assertEqual([(self.acts["2"], self.scenes["Y"])], [c[1:] for c in chain])
-        with self._app.get_db().sessionmaker() as session:
-            self.assertEqual(1, len(session.scalars(select(ScriptLine)).all()))
-
-    def test_move_closes_a_room_nobody_is_editing(self):
-        self.write_page(("1", "Y"))
-        manager = self._app.room_manager
-        room = self.io_loop.run_sync(
-            lambda: manager.get_or_create_room(self.revision_id)
-        )
-        viewer = MagicMock(internal_id="viewer", write_message=AsyncMock())
-        room.add_client(viewer, "viewer")
-
-        self.assertEqual(200, self._move("Y", "2").code)
-
-        # Its document was built with the old act
-        self.assertIsNone(manager.get_active_room())
 
     def test_move_and_delete_refused_while_a_room_has_unsaved_edits(self):
         manager = self._app.room_manager
@@ -767,24 +706,6 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self._assert_refused(self._move("Y", "2"), "being edited")
         self._assert_refused(self._delete_scene("Y"), "being edited")
-
-    def test_move_refused_while_someone_is_cutting(self):
-        manager = self._app.room_manager
-        room = self.io_loop.run_sync(
-            lambda: manager.get_or_create_room(self.revision_id)
-        )
-        # A cutter is only a viewer of the room
-        room.add_client(MagicMock(internal_id="cutter"), "viewer")
-        with self._app.get_db().sessionmaker() as session:
-            session.add(ClientSession(internal_id="cutter", is_cutting=True))
-            session.commit()
-
-        self._assert_refused(self._move("Y", "2"), "cutting")
-
-        self.assertIs(room, manager.get_active_room())
-        with self._app.get_db().sessionmaker() as session:
-            self.assertTrue(session.get(ClientSession, "cutter").is_cutting)
-        self.assertEqual(200, self._move("Y", "1", "Renamed").code)
 
     def test_another_shows_draft_does_not_block_changes(self):
         with self._app.get_db().sessionmaker() as session:

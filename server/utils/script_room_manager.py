@@ -680,13 +680,6 @@ class RoomManager:
         )
         return draft is not None
 
-    async def close_idle_room(self):
-        """Close a room nobody is editing, so its document is rebuilt from the
-        stored script when next opened. The caller must hold ``script_lock``.
-        """
-        if self._room is not None and not self._room.is_in_use:
-            await self._close_active_room_locked()
-
     def start(self):
         self._schedule_maintenance()
 
@@ -1015,7 +1008,7 @@ class RoomManager:
     async def _close_active_room_locked(self):
         """``close_active_room()``'s body. Callers that already hold
         ``_room_lock`` (``get_or_create_room``, ``discard_room``,
-        ``discard_active_room``, ``close_idle_room``) must call this directly — ``asyncio.Lock`` is
+        ``discard_active_room``) must call this directly — ``asyncio.Lock`` is
         not reentrant, so going through ``close_active_room()`` from inside the
         lock would deadlock.
 
