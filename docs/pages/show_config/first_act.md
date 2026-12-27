@@ -10,6 +10,8 @@ DigiScript automatically sets the first act of the show to be the first act that
 
 #### Manual Configuration
 
-If you need to manually change the first act (for example, if you created acts out of order), you can do so by going to the **Configure Show** tab and using the **Edit Show** option. Here you can explicitly select which act should be the first act of the show.
+If you need to manually change the first act (for example, if you created acts out of order), you can do so by going to the **Configure Show** tab and using the **Edit Show** option. Here you can explicitly select which act should be the first act of the show. Only an act with no **Previous Act** can be chosen, so clear that field first if necessary. The show's details cannot be edited while a live session is running.
+
+If you delete the first act, the act which followed it becomes the first act.
 
 This configuration ensures proper script ordering and is essential for the script editor to function correctly.
