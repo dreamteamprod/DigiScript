@@ -414,11 +414,17 @@ test('current cue footer is shown while the user settings cannot be loaded', asy
       token
     );
     const page = await context.newPage();
-    await page.route('**/api/v1/user/settings', (route) => route.fulfill({ status: 500 }));
+    let refused = 0;
+    await page.route('**/api/v1/user/settings', (route) => {
+      refused++;
+      return route.fulfill({ status: 500 });
+    });
     await page.goto(`${UI_BASE}/`);
     await waitForAppReady(page);
     await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
     await expect(page.locator('.current-cue-footer')).toBeInViewport({ timeout: 15_000 });
+    // The stored value is also true, so the footer alone would not show the fetch failed
+    expect(refused).toBeGreaterThan(0);
   } finally {
     await context.close();
   }

@@ -62,7 +62,7 @@ To customize the default style:
 
 To revert to the original dark blue default, click **Reset to Default**.
 
-As on the **Settings** tab, if your settings could not be loaded, this section shows an error and a **Retry** button in place of **Customise** and **Reset to Default**.
+As on the **Settings** tab, if your settings could not be loaded, this section shows an error and a **Retry** button in place of the style preview and the **Customise** and **Reset to Default** buttons.
 
 #### Per-Style Overrides
 

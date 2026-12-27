@@ -108,7 +108,8 @@ test('current cue footer setting defaults on and persists after being toggled of
   await checkbox.click();
   await expect(checkbox).not.toBeChecked();
   await page.click('button:has-text("Submit")');
-  await expect(page.locator('button:has-text("Submit")')).toBeDisabled({ timeout: 5_000 });
+  // Not the button, which is also disabled while the save is in flight
+  await expect(page.locator('.v-toast__item', { hasText: 'Saved settings' })).toBeVisible();
 
   await page.reload();
   await waitForAppReady(page);

@@ -3,7 +3,8 @@ import type { UserSettings } from '@/types/api/user';
 
 /**
  * The column defaults of UserSettings in server/models/user.py, used until the user's own
- * settings have loaded. The settings which default to nothing are left out.
+ * settings have loaded, or for a value which is missing from them. The settings which default
+ * to nothing are left out.
  */
 export const DEFAULT_USER_SETTINGS = {
   enable_script_auto_save: true,

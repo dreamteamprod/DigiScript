@@ -298,4 +298,61 @@ describe('UserSettingsConfig', () => {
     await submit();
     expect(sentBodies().at(-1)).toEqual({ character_mru_sort: true });
   });
+
+  /** Makes the next save wait to be answered. */
+  function holdNextSave() {
+    let answer!: (ok?: boolean) => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => (answer = (ok = true) => resolve({ ok } as Response)))
+    );
+    return async (ok?: boolean) => {
+      answer(ok);
+      await flushPromises();
+    };
+  }
+
+  it('keeps a change back to the old value made while saving', async () => {
+    const { wrapper, submit, sentBodies } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    const answer = holdNextSave();
+    vm.state.script_auto_save_interval = 20;
+    await submit();
+
+    vm.state.script_auto_save_interval = 15;
+    await refetch({ script_auto_save_interval: 20 });
+    await answer();
+
+    expect(vm.state.script_auto_save_interval).toBe(15);
+    await submit();
+    expect(sentBodies().at(-1)).toEqual({ script_auto_save_interval: 15 });
+  });
+
+  it('sends one save at a time', async () => {
+    const { wrapper, submit, sentBodies } = await mountWithSettings();
+    const answer = holdNextSave();
+    (wrapper.vm as unknown as Vm).state.script_auto_save_interval = 20;
+
+    await submit();
+    await submit();
+    await answer(false);
+
+    expect(sentBodies()).toHaveLength(1);
+    await submit();
+    expect(sentBodies()).toHaveLength(2);
+  });
+
+  it('keeps the validation error of an edit made while saving', async () => {
+    const { wrapper, submit } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm & { v$: { $errors: unknown[] } };
+    const answer = holdNextSave();
+    vm.state.script_auto_save_interval = 20;
+    await submit();
+
+    vm.state.script_auto_save_interval = -1;
+    await flushPromises();
+    await answer();
+
+    expect(vm.v$.$errors).not.toEqual([]);
+  });
 });

@@ -133,7 +133,7 @@ describe('StageDirectionStyles (user settings)', () => {
     return { wrapper, modal, open, ok, sentBodies };
   }
 
-  type Vm = { defaultFormState: { backgroundColour: string } };
+  type Vm = { defaultFormState: { backgroundColour: string; enableTextColour: boolean } };
 
   const colours = {
     default_sd_background_colour: '#111111',
@@ -171,5 +171,15 @@ describe('StageDirectionStyles (user settings)', () => {
     await ok();
 
     expect(sentBodies()).toEqual([{ default_sd_background_colour: '#333333' }]);
+  });
+
+  it('clears the text colour when its override is turned off', async () => {
+    const { wrapper, open, ok, sentBodies } = await mountDefaultModal(colours);
+
+    open();
+    (wrapper.vm as unknown as Vm).defaultFormState.enableTextColour = false;
+    await ok();
+
+    expect(sentBodies()).toEqual([{ default_sd_text_colour: null }]);
   });
 });

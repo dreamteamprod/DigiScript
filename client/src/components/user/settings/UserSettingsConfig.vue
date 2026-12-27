@@ -126,8 +126,14 @@
             </BFormGroup>
 
             <BButtonGroup style="float: right">
-              <BButton type="reset" variant="danger" :disabled="!formDirty">Reset</BButton>
-              <BButton type="submit" variant="primary" :disabled="!formDirty || v$.$anyError">
+              <BButton type="reset" variant="danger" :disabled="!formDirty || saving"
+                >Reset</BButton
+              >
+              <BButton
+                type="submit"
+                variant="primary"
+                :disabled="!formDirty || saving || v$.$anyError"
+              >
                 Submit
               </BButton>
             </BButtonGroup>
@@ -249,19 +255,37 @@ watch(() => userStore.userSettings, mergeSettings, { deep: true });
 
 onMounted(resetForm);
 
-/** Sending only these means that out of date values in the form cannot overwrite newer ones. */
+const saving = ref(false);
+/** Sent to the server, which has yet to answer. */
+let pendingChanges: Partial<FormSettings> = {};
+
+/**
+ * The fields edited since the last save, including one still in flight. Sending only these
+ * means that out of date values in the form cannot overwrite newer ones.
+ */
 function changedSettings(): Partial<FormSettings> {
-  return pickBy(
-    state.value,
-    (value, key) => value !== savedSettings.value[key as keyof FormSettings]
-  );
+  const baseline = { ...savedSettings.value, ...pendingChanges };
+  return pickBy(state.value, (value, key) => value !== baseline[key as keyof FormSettings]);
 }
 
 async function handleSubmit(): Promise<void> {
+  // Pressing Enter submits the form even while the button is disabled
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    await saveChanges();
+  } finally {
+    pendingChanges = {};
+    saving.value = false;
+  }
+}
+
+async function saveChanges(): Promise<void> {
   const valid = await v$.value.$validate();
   if (!valid) return;
 
   const changes = changedSettings();
+  pendingChanges = changes;
   let response: Response;
   try {
     response = await fetch(makeURL('/api/v1/user/settings'), {
@@ -279,6 +303,7 @@ async function handleSubmit(): Promise<void> {
     toast.success('Saved settings');
     // Should the reload below fail, a later change back to the old value must still be sent
     savedSettings.value = { ...savedSettings.value, ...changes };
+    pendingChanges = {};
     await userStore.getUserSettings();
     // An edit made while saving keeps its validation error
     if (!formDirty.value) v$.value.$reset();

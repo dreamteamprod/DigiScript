@@ -809,4 +809,74 @@ describe('user store: settings which fail to load', () => {
     await expect(fetched).resolves.toBe(false);
     expect(store.userSettings).toEqual({});
   });
+
+  it('drops the pending retry, and starts the waits again, once a fetch succeeds', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    await store.getUserSettings();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    fetchMock.mockResolvedValue(response(200, stored));
+    await store.getUserSettings();
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValue(response(500, {}));
+    await store.getUserSettings();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps retrying when an older fetch succeeds after a newer one has failed', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    const older = store.getUserSettings();
+    await store.getUserSettings();
+
+    answer(response(200, stored));
+    await older;
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('schedules no retry for a fetch which fails after logout', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const store = useUserStore();
+    const fetched = store.getUserSettings();
+
+    store._clearToken();
+    // Signed in again by the time the answer arrives, so the token is no guard
+    store.authToken = 'another';
+    answer(response(500, {}));
+    await fetched;
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(600_000);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('logs in when only the settings cannot be fetched, and tries them again', async () => {
+    let settingsFail = true;
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/auth/login')) return Promise.resolve(response(200, {}));
+      if (url.includes('/user/settings') && settingsFail) {
+        return Promise.reject(new TypeError('offline'));
+      }
+      return Promise.resolve(response(200, stored));
+    });
+    const store = useUserStore();
+
+    await expect(store.login('admin', 'password')).resolves.toBe(true);
+
+    settingsFail = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.userSettings).toEqual(stored);
+    store._stopTokenRefresh();
+  });
 });

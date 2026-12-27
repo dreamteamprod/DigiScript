@@ -53,6 +53,9 @@ export const useUserStore = defineStore('user', {
     userSettings: {} as Partial<UserSettings>,
     settingsRetryTimer: null as number | null,
     settingsRetryDelay: SETTINGS_RETRY_MS,
+    /** Numbers the settings fetches, as they need not be answered in order. */
+    settingsRequest: 0,
+    settingsFailedRequest: 0,
     stageDirectionStyleOverrides: [] as StageDirectionStyleOverride[],
     cueColourOverrides: [] as CueColourOverride[],
   }),
@@ -350,9 +353,13 @@ export const useUserStore = defineStore('user', {
       return true;
     },
 
-    /** Never rejects. A failed fetch is tried again in the background until one succeeds. */
+    /**
+     * Never rejects. While the user stays signed in, a failed fetch is retried in the
+     * background until one succeeds.
+     */
     async getUserSettings(): Promise<boolean> {
       const session = this.sessionNumber;
+      const request = ++this.settingsRequest;
       try {
         const response = await fetch(makeURL('/api/v1/user/settings'));
         if (response.ok) {
@@ -360,14 +367,18 @@ export const useUserStore = defineStore('user', {
           // These belong to whoever was signed in when they were asked for
           if (this.sessionNumber !== session) return false;
           this.userSettings = settings;
-          this._stopSettingsRetry();
+          // A later fetch which failed still needs retrying, as these may be older
+          if (request > this.settingsFailedRequest) this._stopSettingsRetry();
           return true;
         }
-        log.error('Unable to fetch user settings');
+        log.error(`Unable to fetch user settings (${response.status})`);
       } catch (error) {
         log.error('Unable to fetch user settings:', error);
       }
-      if (this.sessionNumber === session) this._scheduleSettingsRetry();
+      if (this.sessionNumber === session) {
+        this.settingsFailedRequest = Math.max(this.settingsFailedRequest, request);
+        this._scheduleSettingsRetry();
+      }
       return false;
     },
 

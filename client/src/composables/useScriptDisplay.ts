@@ -1,4 +1,5 @@
 import { LINE_TYPES } from '@/constants/lineTypes';
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
 import { TEXT_ALIGNMENT_CSS } from '@/constants/textAlignment';
 import type { TextAlignment } from '@/constants/textAlignment';
 import type { ScriptLine, StageDirectionStyle } from '@/types/api/script';
@@ -39,7 +40,9 @@ function stageDirectionStyling(
 }
 
 function scriptTextAlign(userSettings: Record<string, unknown>): string {
-  const alignment = (userSettings?.script_text_alignment as TextAlignment) ?? 2;
+  const alignment =
+    (userSettings?.script_text_alignment as TextAlignment) ??
+    DEFAULT_USER_SETTINGS.script_text_alignment;
   return TEXT_ALIGNMENT_CSS[alignment] || 'center';
 }
 
