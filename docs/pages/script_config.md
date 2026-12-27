@@ -272,6 +272,14 @@ In the classic editor, a save carries on if you move to another page within Digi
 
 **Collaborative editing**: click **Save** at any time while editing (see [Collaborative Editing](#collaborative-editing) above) — there's no separate "finish editing first" step, since a draft can be saved while other editors keep working on it.
 
+#### Broken Line Order
+
+DigiScript stores which line follows which across the whole script. Older versions could, in some cases, leave this order broken. When DigiScript is upgraded it repairs the revisions where the correct order can be worked out. Any it cannot work out are left unchanged, and each is named in the server log with its show, revision number and page numbers.
+
+A revision which is still broken cannot be edited collaboratively: clicking **Edit** shows **The line order of this script is broken**, with what is wrong and on which pages. In the classic editor, an affected page may fail to load or to save. With collaborative editing enabled, a saved draft can be discarded on the Revisions tab.
+
+The classic editor also refuses to save a page which was changed since you loaded it, and shows **Unable to save script**. Reload the page and make your changes again.
+
 #### View Mode
 
 After saving, you can switch to view mode to see how the script will appear during a live show:

@@ -9,6 +9,7 @@ from models.show import Act, Character, CharacterGroup, Scene, Show, ShowScriptT
 from models.user import User
 from rbac.role import Role
 from test.conftest import DigiScriptTestCase
+from test.helpers.script_fixtures import mock_active_room
 
 
 class TestShowsController(DigiScriptTestCase):
@@ -193,6 +194,44 @@ class TestShowsController(DigiScriptTestCase):
             headers={"Authorization": f"Bearer {self.token}"},
         )
         self.assertEqual(200, response.code)
+
+
+class TestShowCreateAndLoad(DigiScriptTestCase):
+    """POST /api/v1/show?load=true must not abandon unsaved script edits."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="admin", is_admin=True, password="test")
+            session.add(admin)
+            session.flush()
+            user_id = admin.id
+        self.token = self._app.jwt_service.create_access_token({"user_id": user_id})
+
+    def test_edits_not_yet_checkpointed_refuse_the_load(self):
+        current = self._app.digi_settings.settings["current_show"].get_value()
+        with mock_active_room(self._app, has_editors=False) as room:
+            self._app.room_manager.has_unsaved_changes.return_value = True
+
+            response = self.fetch(
+                "/api/v1/show?load=true",
+                method="POST",
+                body=tornado.escape.json_encode(
+                    {
+                        "name": "New",
+                        "start": "2026-01-01",
+                        "end": "2026-01-02",
+                        "script_mode": 1,
+                    }
+                ),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+
+        self.assertFalse(room.has_editors)
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            current, self._app.digi_settings.settings["current_show"].get_value()
+        )
 
 
 class TestShowDeletionController(DigiScriptTestCase):

@@ -3,6 +3,7 @@ from sqlalchemy import select
 
 from models.cue import Cue, CueAssociation, CueGroup, CueType
 from models.script import (
+    CompiledScript,
     Script,
     ScriptCuts,
     ScriptLine,
@@ -2556,8 +2557,10 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
         for change, bad_line in cases.items():
             with self.subTest(change=change):
                 lines = [valid, bad_line]
+                if change != "updated":
+                    lines.insert(1, self._make_line(1, second_id))
                 status = {"added": [], "updated": [0], "inserted": [], "deleted": []}
-                status[change].append(1)
+                status[change].append(len(lines) - 1)
 
                 self._assert_rejected(
                     self._send("PATCH", 1, {"page": lines, "status": status}),
@@ -2601,7 +2604,7 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
                 )
 
     def test_patch_of_a_later_page_with_no_lines_is_rejected(self):
-        self._seed_lines(1, 2)
+        self._seed_lines(1)
         before = self._snapshot()
         status = {"added": [], "updated": [], "deleted": [], "inserted": []}
 
@@ -2670,3 +2673,395 @@ class TestPageNumberBounds(_ScriptPatchTestSetup):
                     "Line is not stored on the requested page",
                     before,
                 )
+
+
+class _LineOrderTestSetup(_ScriptPatchTestSetup):
+    """Drive the script API and check the stored line chain across pages."""
+
+    def _send(self, method, page, body=None):
+        return self.fetch(
+            f"/api/v1/show/script?page={page}",
+            method=method,
+            body=None if body is None else tornado.escape.json_encode(body),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _post(self, page, *texts):
+        return self._send(
+            "POST", page, [self._make_line(page, None, text=text) for text in texts]
+        )
+
+    def _patch(self, page, lines, **changes):
+        status = {"added": [], "updated": [], "deleted": [], "inserted": []}
+        status.update(changes)
+        return self._send("PATCH", page, {"page": lines, "status": status})
+
+    def _page(self, page):
+        """The lines of a page, as request bodies ready to be sent back."""
+        response = self._send("GET", page)
+        self.assertEqual(200, response.code)
+        return [
+            self._make_line(page, line["id"], text=line["line_parts"][0]["line_text"])
+            for line in tornado.escape.json_decode(response.body)["lines"]
+        ]
+
+    def _empty(self, page):
+        lines = self._page(page)
+        response = self._patch(page, lines, deleted=list(range(len(lines))))
+        self.assertEqual(200, response.code)
+
+    def _assert_script(self, **pages):
+        """Check every page's lines, and that one chain joins them both ways.
+
+        :param pages: ``p1=["text"]`` for each page which has lines.
+        """
+        expected = {int(key[1:]): texts for key, texts in pages.items()}
+        ids = []
+        for page in range(1, max(expected, default=0) + 1):
+            lines = self._page(page)
+            self.assertEqual(
+                expected.get(page, []),
+                [line["line_parts"][0]["line_text"] for line in lines],
+                f"page {page}",
+            )
+            ids.extend(line["id"] for line in lines)
+
+        with self._app.get_db().sessionmaker() as session:
+            links = {
+                a.line_id: (a.previous_line_id, a.next_line_id)
+                for a in session.scalars(
+                    select(ScriptLineRevisionAssociation).where(
+                        ScriptLineRevisionAssociation.revision_id == self.revision_id
+                    )
+                )
+            }
+        self.assertEqual(dict(zip(ids, zip([None, *ids], [*ids[1:], None]))), links)
+
+
+class TestEmptiedPages(_LineOrderTestSetup):
+    """Emptying a page must leave the pages around it usable (issue #1677)."""
+
+    def setUp(self):
+        super().setUp()
+        for page in (1, 2, 3):
+            self.assertEqual(200, self._post(page, f"P{page}").code)
+
+    def test_emptied_first_page_leaves_later_pages_loadable(self):
+        self._empty(1)
+
+        self._assert_script(p2=["P2"], p3=["P3"])
+
+    def test_emptied_middle_page_leaves_later_pages_loadable(self):
+        self._empty(2)
+
+        self._assert_script(p1=["P1"], p3=["P3"])
+
+    def test_emptied_last_page(self):
+        self._empty(3)
+
+        self._assert_script(p1=["P1"], p2=["P2"])
+
+    def test_new_page_after_an_emptied_one(self):
+        self._empty(2)
+
+        self.assertEqual(200, self._post(4, "P4").code)
+
+        self._assert_script(p1=["P1"], p3=["P3"], p4=["P4"])
+
+    def test_first_page_posted_again_links_to_the_following_page(self):
+        self._empty(1)
+
+        self.assertEqual(200, self._post(1, "New A", "New B").code)
+
+        self._assert_script(p1=["New A", "New B"], p2=["P2"], p3=["P3"])
+
+    def test_first_page_posted_again_past_an_emptied_second_page(self):
+        self._empty(1)
+        self._empty(2)
+
+        self.assertEqual(200, self._post(1, "New").code)
+
+        self._assert_script(p1=["New"], p3=["P3"])
+
+    def test_page_after_an_emptied_one_can_be_edited(self):
+        for emptied, edited in ((1, 2), (2, 3)):
+            with self.subTest(emptied=emptied):
+                self._empty(emptied)
+                lines = self._page(edited)
+                lines[0]["line_parts"][0]["line_text"] = f"Edited {edited}"
+                self.assertEqual(200, self._patch(edited, lines, updated=[0]).code)
+
+        self._assert_script(p3=["Edited 3"])
+
+    def test_compiled_script_includes_pages_after_an_emptied_one(self):
+        self._empty(2)
+
+        self.io_loop.run_sync(
+            lambda: CompiledScript.compile_script(self._app, self.revision_id)
+        )
+
+        compiled = CompiledScript.load_compiled_script(self._app, self.revision_id)
+        self.assertEqual(
+            ["P1", "P3"],
+            [
+                line["line_parts"][0]["line_text"]
+                for page in ("1", "2", "3")
+                for line in compiled[page]
+            ],
+        )
+
+
+class TestPatchKeepsOneLineOrder(_LineOrderTestSetup):
+    """A PATCH must never leave a page with two first lines (issue #1684)."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(200, self._post(1, "A", "B").code)
+        self.assertEqual(200, self._post(2, "C").code)
+
+    def _assert_rejected(self, response):
+        self.assertEqual(400, response.code)
+        self.assertEqual(
+            "This page no longer matches the saved script. Note down any changes you "
+            "want to keep, then reload",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self._assert_script(p1=["A", "B"], p2=["C"])
+
+    def test_leaving_out_an_existing_line_is_rejected(self):
+        a, b = self._page(1)
+        for name, lines in {"all": [], "first": [b], "last": [a]}.items():
+            with self.subTest(name):
+                added = [len(lines)]
+                lines = [*lines, self._make_line(1, None, text="New")]
+                self._assert_rejected(self._patch(1, lines, added=added))
+
+    def test_reordering_existing_lines_is_rejected(self):
+        a, b = self._page(1)
+
+        self._assert_rejected(self._patch(1, [b, a]))
+
+    def test_sending_a_line_twice_is_rejected(self):
+        a, b = self._page(1)
+
+        self._assert_rejected(self._patch(1, [a, b, b]))
+
+    def test_new_line_reported_as_updated_or_not_at_all(self):
+        """The classic editor's diff can report a new line as "updated", or miss
+        it, when lines were both appended and inserted before saving."""
+        a, b = self._page(1)
+        new = [self._make_line(1, None, text=text) for text in ("N1", "X", "N2")]
+
+        response = self._patch(1, [a, b, *new], updated=[3], inserted=[4])
+
+        self.assertEqual(200, response.code)
+        self._assert_script(p1=["A", "B", "N1", "X", "N2"], p2=["C"])
+
+    def test_deleting_every_line_and_adding_one(self):
+        """The classic editor sends this when a page is cleared and rewritten."""
+        for page in (1, 2):
+            with self.subTest(page=page):
+                lines = self._page(page)
+                count = len(lines)
+                lines.append(self._make_line(page, None, text=f"New {page}"))
+                response = self._patch(
+                    page, lines, deleted=list(range(count)), added=[count]
+                )
+                self.assertEqual(200, response.code)
+
+        self._assert_script(p1=["New 1"], p2=["New 2"])
+
+    def test_inserting_after_a_first_line_which_is_deleted(self):
+        a, b = self._page(1)
+
+        response = self._patch(
+            1,
+            [a, self._make_line(1, None, text="New"), b],
+            deleted=[0],
+            inserted=[1],
+        )
+
+        self.assertEqual(200, response.code)
+        self._assert_script(p1=["New", "B"], p2=["C"])
+
+    def test_new_line_ahead_of_the_first_line(self):
+        for page, status in ((1, "added"), (2, "inserted")):
+            with self.subTest(page=page):
+                lines = [self._make_line(page, None, text=f"New {page}")]
+                lines += self._page(page)
+                response = self._patch(page, lines, **{status: [0]})
+                self.assertEqual(200, response.code)
+
+        self._assert_script(p1=["New 1", "A", "B"], p2=["New 2", "C"])
+
+    def test_mixed_changes_keep_one_chain(self):
+        a, b = self._page(1)
+        a["line_parts"][0]["line_text"] = "Edited A"
+        response = self._patch(
+            1,
+            [a, self._make_line(1, None, text="New"), b],
+            updated=[0],
+            inserted=[1],
+            deleted=[2],
+        )
+
+        self.assertEqual(200, response.code)
+        self._assert_script(p1=["Edited A", "New"], p2=["C"])
+
+
+class TestPagesAroundLinesWithoutAPage(_LineOrderTestSetup):
+    """Older data can hold lines with no page number. The pages around them must
+    load as they did before."""
+
+    def _seed(self, *pages):
+        with self._app.get_db().sessionmaker() as session:
+            associations = []
+            for index, page in enumerate(pages):
+                line = ScriptLine(page=page, line_type=ScriptLineType.DIALOGUE)
+                session.add(line)
+                session.flush()
+                session.add(
+                    ScriptLinePart(line_id=line.id, part_index=0, line_text=f"{index}")
+                )
+                association = ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=line.id
+                )
+                session.add(association)
+                associations.append(association)
+            session.flush()
+            for before, after in zip(associations, associations[1:]):
+                before.next_line_id = after.line_id
+                after.previous_line_id = before.line_id
+            session.commit()
+
+    def _texts(self, page):
+        return [line["line_parts"][0]["line_text"] for line in self._page(page)]
+
+    def test_pages_load_and_compile(self):
+        for pages, expected in (
+            ((1, None, 1), {1: ["0"]}),
+            ((1, None, 2), {1: ["0"], 2: ["2"]}),
+            ((None, 1), {1: ["1"]}),
+        ):
+            with self.subTest(pages=pages):
+                with self._app.get_db().sessionmaker() as session:
+                    for association in session.scalars(
+                        select(ScriptLineRevisionAssociation)
+                    ):
+                        session.delete(association)
+                self._seed(*pages)
+
+                for page, texts in expected.items():
+                    self.assertEqual(texts, self._texts(page))
+                self.io_loop.run_sync(
+                    lambda: CompiledScript.compile_script(self._app, self.revision_id)
+                )
+                compiled = CompiledScript.load_compiled_script(
+                    self._app, self.revision_id
+                )
+                self.assertEqual(
+                    {str(page): texts for page, texts in expected.items()},
+                    {
+                        page: [line["line_parts"][0]["line_text"] for line in lines]
+                        for page, lines in compiled.items()
+                    },
+                )
+
+
+class TestRejectedRequestsChangeNothing(_LineOrderTestSetup):
+    """A request is applied in one go or not at all."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(200, self._post(1, "A", "B", "C").code)
+
+    def _rows(self):
+        with self._app.get_db().sessionmaker() as session:
+            return (
+                set(session.scalars(select(ScriptLine.id))),
+                {
+                    (c.line_id, c.cue_id)
+                    for c in session.scalars(select(CueAssociation))
+                },
+                set(session.scalars(select(ScriptCuts.line_part_id))),
+            )
+
+    def _add_cue_and_cut(self, line_id):
+        with self._app.get_db().sessionmaker() as session:
+            cue_type = CueType(show_id=self.show_id, prefix="LX", description="")
+            session.add(cue_type)
+            session.flush()
+            cue = Cue(cue_type_id=cue_type.id, ident="1")
+            session.add(cue)
+            session.flush()
+            session.add(
+                CueAssociation(
+                    revision_id=self.revision_id, line_id=line_id, cue_id=cue.id
+                )
+            )
+            part = session.scalars(
+                select(ScriptLinePart).where(ScriptLinePart.line_id == line_id)
+            ).one()
+            session.add(ScriptCuts(revision_id=self.revision_id, line_part_id=part.id))
+
+    def test_invalid_line_after_a_new_one(self):
+        """With nothing else changed, a partial save would commit cleanly and
+        leave page 1 with two first lines."""
+        lines = [
+            *self._page(1),
+            self._make_line(1, None, text="New"),
+            self._make_line(1, None, parts=0),
+        ]
+        before = self._rows()
+
+        response = self._patch(1, lines, added=[3, 4])
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(before, self._rows())
+        self._assert_script(p1=["A", "B", "C"])
+
+    def test_invalid_line_after_other_changes(self):
+        a, b, c = self._page(1)
+        self._add_cue_and_cut(a["id"])
+        self._add_cue_and_cut(b["id"])
+        before = self._rows()
+        a["line_parts"][0]["line_text"] = "Edited"
+        invalid = self._make_line(1, None, parts=0)
+
+        response = self._patch(
+            1,
+            [a, b, c, self._make_line(1, None, text="New"), invalid],
+            updated=[0],
+            deleted=[1],
+            added=[3, 4],
+        )
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(before, self._rows())
+        self._assert_script(p1=["A", "B", "C"])
+
+    def test_page_which_can_only_be_partly_read(self):
+        """A line the page's order doesn't reach must not be relinked around."""
+        lines = self._page(1)
+        with self._app.get_db().sessionmaker() as session:
+            session.get(
+                ScriptLineRevisionAssociation, (self.revision_id, lines[0]["id"])
+            ).next_line_id = None
+
+        response = self._patch(1, lines[:1])
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(
+            "Failed to establish page line order",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+
+    def test_posting_a_page_after_an_empty_one(self):
+        response = self._post(3, "Too far")
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(
+            "Previous page does not contain any lines",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self._assert_script(p1=["A", "B", "C"])

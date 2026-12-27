@@ -44,6 +44,8 @@ def mock_active_room(app, **room_attrs):
     :yields: The mock room, in case a test needs to assert against it.
     """
     mock_room = MagicMock()
+    # A mock room has no unsaved edits, so only its editors make it in use
+    mock_room.is_in_use = room_attrs.get("has_editors", False)
     for name, value in room_attrs.items():
         setattr(mock_room, name, value)
     # spec=RoomManager so unittest.mock auto-detects its async methods

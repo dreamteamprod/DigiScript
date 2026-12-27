@@ -29,7 +29,12 @@ from controllers.ws_controller import WebSocketController
 from digi_server.logger import get_logger
 from digi_server.settings import get_version
 from models import models
-from models.script import Script
+from models.script import (
+    Script,
+    ScriptLine,
+    ScriptLineRevisionAssociation,
+    ScriptLineType,
+)
 from models.script_draft import ScriptDraft
 from models.session import Interval, Session, ShowSession
 from models.show import Act, Show
@@ -641,6 +646,35 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         self.assertEqual("NOOP", response_data["OP"])
         self.assertEqual("COLLAB_ERROR", response_data["ACTION"])
         self.assertIn("No active revision", response_data["DATA"]["error"])
+
+        ws.close()
+
+    @gen_test
+    async def test_join_script_room_broken_line_order_rejected(self):
+        """The client is told why a script with a broken line order won't open."""
+        with self._app.get_db().sessionmaker() as session:
+            for _ in range(2):
+                line = ScriptLine(page=1, line_type=ScriptLineType.DIALOGUE)
+                session.add(line)
+                session.flush()
+                session.add(
+                    ScriptLineRevisionAssociation(
+                        revision_id=self.revision_id, line_id=line.id
+                    )
+                )
+            session.commit()
+
+        ws, uuid = await self._connect_and_auth(self.admin_id)
+        await ws.write_message(json.dumps({"OP": "JOIN_SCRIPT_ROOM", "DATA": {}}))
+
+        response_data = json.loads(await ws.read_message())
+        self.assertEqual("COLLAB_ERROR", response_data["ACTION"])
+        self.assertEqual(
+            "The line order of this script is broken: 2 lines are marked as the "
+            "first line of the script (on pages: 1). Nothing has been changed, but "
+            "it can't be edited collaboratively until this is fixed.",
+            response_data["DATA"]["error"],
+        )
 
         ws.close()
 

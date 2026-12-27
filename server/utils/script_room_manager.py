@@ -31,6 +31,7 @@ from models.script_draft import ScriptDraft
 from models.session import Session
 from models.user import User
 from utils.database import DigiDBSession
+from utils.script.line_order import BrokenScriptError, check_revision
 from utils.script.line_to_ydoc import (
     backfill_uids,
     build_ydoc,
@@ -38,6 +39,7 @@ from utils.script.line_to_ydoc import (
     fetch_script_line_data,
     fold_unusable_pages,
     numeric_page_keys,
+    restore_missing_lines,
 )
 from utils.script.ydoc_to_lines import _save_script_page, extract_lines_from_ydoc
 from utils.script.yjs_debug import attach_trace_observers
@@ -451,18 +453,48 @@ class ScriptRoom:
                 f"deleted_line_ids={deleted_line_ids}"
             )
 
-            new_line_id_map, new_part_id_map, changed_pages = await self._save_pages(
-                session, revision, show, lines_by_page, deleted_line_ids
-            )
+            # The caller may handle the error and leave its session block normally,
+            # which commits, so whatever was written has to be undone here
+            try:
+                (
+                    new_line_id_map,
+                    new_part_id_map,
+                    changed_pages,
+                ) = await self._save_pages(
+                    session, revision, show, lines_by_page, deleted_line_ids
+                )
+                # Better to refuse the save than to store lines which can't be read back
+                session.flush()
+                try:
+                    check_revision(session, revision.id)
+                except BrokenScriptError as exc:
+                    # The stored script is fine; it is the result which would not be
+                    raise BrokenScriptError(
+                        f"Not saved: saving this draft would break the line order "
+                        f"({exc.problem}). Your changes are still in the draft.",
+                        exc.problem,
+                    ) from exc
 
-            log.info(
-                f"save_draft: revision={self.revision_id} commit starting. "
-                f"new_line_id_map={new_line_id_map} "
-                f"new_part_ids={list(new_part_id_map.keys())}"
-            )
-            # Sorted before the commit so bookkeeping can never fail after it.
-            saved_pages = sorted(changed_pages)
-            session.commit()
+                log.info(
+                    f"save_draft: revision={self.revision_id} commit starting. "
+                    f"new_line_id_map={new_line_id_map} "
+                    f"new_part_ids={list(new_part_id_map.keys())}"
+                )
+                # Sorted before the commit so bookkeeping can never fail after it.
+                saved_pages = sorted(changed_pages)
+                # The row goes with the save: a draft which outlived it names lines
+                # by ids the save replaced, and loading it would add them again
+                draft = session.scalar(
+                    select(ScriptDraft).where(
+                        ScriptDraft.revision_id == self.revision_id
+                    )
+                )
+                if draft:
+                    session.delete(draft)
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
             log.info(f"save_draft: revision={self.revision_id} commit successful")
             self._record_id_aliases(new_line_id_map)
 
@@ -563,6 +595,15 @@ class ScriptRoom:
     @property
     def is_empty(self) -> bool:
         return len(self.clients) == 0
+
+    @property
+    def is_in_use(self) -> bool:
+        """Whether the script must not be changed from outside the room.
+
+        Edits not yet checkpointed count even with no editor left: a save removes
+        the draft record, so until the next checkpoint nothing else shows them.
+        """
+        return self.has_editors or self._dirty
 
     @property
     def needs_checkpoint(self) -> bool:
@@ -702,7 +743,7 @@ class RoomManager:
         4. Broadcast ``SCRIPT_SAVED`` to all clients.
         5. Broadcast ``SCRIPT_PAGE_CHANGED`` for each changed page, so clients
            caching script pages reload them.
-        6. Delete the draft file + DB record.
+        6. Delete the draft file (step 2 deleted its DB record).
         Script compilation is scheduled fire-and-forget after the lock is
         released — it doesn't touch any state the lock protects.
 
@@ -774,11 +815,9 @@ class RoomManager:
                         f"revision {room.revision_id}"
                     )
 
-            # Remove draft file and DB record (no longer needed after DB save). The
-            # ScriptLine changes above already committed, so a failure here does not
-            # undo the save — but it leaves the ScriptDraft row in place, which keeps
-            # the revision reporting as locked (see `_revision_is_locked`). Surface
-            # that to the requester rather than letting it propagate silently.
+            # Remove the draft file; the save removed its DB record. A failure here
+            # does not undo the save, and a file with no record is never loaded, but
+            # surface it to the requester rather than letting it propagate silently.
             try:
                 await self._delete_draft(room.revision_id)
             except Exception:
@@ -793,8 +832,8 @@ class RoomManager:
                         "ACTION": "COLLAB_ERROR",
                         "DATA": {
                             "error": (
-                                "Save succeeded but draft cleanup failed; the "
-                                "revision may still show as locked"
+                                "Save succeeded, but the old draft file could not "
+                                "be removed"
                             )
                         },
                     },
@@ -1105,8 +1144,12 @@ class RoomManager:
 
         :param revision_id: The script revision ID.
         :returns: A pycrdt.Doc instance.
+        :raises BrokenScriptError: If the stored line order is broken. A draft
+            built from it would drop lines, so any stored draft is left alone.
         """
         with self._application.get_db().sessionmaker() as session:
+            check_revision(session, revision_id)
+
             draft: ScriptDraft | None = session.scalar(
                 select(ScriptDraft).where(ScriptDraft.revision_id == revision_id)
             )
@@ -1127,6 +1170,7 @@ class RoomManager:
                     doc.apply_update(data)
                     # Before the trailing page check, as this can fill page 1
                     fold_unusable_pages(doc, stored_lines, revision_id)
+                    restore_missing_lines(doc, stored_lines, revision_id)
                     # A draft checkpointed before the trailing-page rule existed may
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.

@@ -32,7 +32,10 @@ from utils.web.web_decorators import no_live_session, requires_show
 
 
 def _revision_is_locked(session, application, rev_id: int) -> bool:
-    """Return True if a revision has an active draft or an editor in its room.
+    """Return True if a revision has an active draft, or its room is in use.
+
+    A room is in use while it has an editor, or edits which aren't checkpointed.
+
 
     :param session: Active SQLAlchemy session.
     :param application: Tornado application instance.
@@ -45,13 +48,13 @@ def _revision_is_locked(session, application, rev_id: int) -> bool:
     room_manager = getattr(application, "room_manager", None)
     if room_manager:
         room = room_manager.get_active_room()
-        # has_editors, not "not room.is_empty": Phase 4 Step A made a mere
-        # viewer join the room too (to watch the live draft) — nobody is
-        # actually editing, so there's nothing a revision switch would
+        # is_in_use, not "not room.is_empty": Phase 4 Step A made a mere
+        # viewer join the room too (to watch the live draft) — with nobody
+        # editing and no unsaved edits, there's nothing a revision switch would
         # disrupt. Without this, the Revisions page would show every
         # revision as locked for as long as anyone merely has the script tab
         # open, not just while someone is actually editing.
-        if room and room.revision_id == rev_id and room.has_editors:
+        if room and room.revision_id == rev_id and room.is_in_use:
             return True
     return False
 

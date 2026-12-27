@@ -89,6 +89,12 @@ class TestNoActiveScriptDraftDecorator(DigiScriptTestCase):
             body = tornado.escape.json_decode(response.body)
             self.assertIn("collaborative edit in progress", body["message"])
 
+    def test_room_with_unsaved_edits_and_no_editor_blocks_with_409(self):
+        """Edits not yet checkpointed have no DB record, but still block."""
+        with mock_active_room(self._app, has_editors=False, is_in_use=True):
+            response = self._patch_script()
+            self.assertEqual(409, response.code)
+
     def test_room_with_no_editor_passes_through(self):
         """PATCH /show/script is not blocked when the in-memory room has no
         editor — including a room with only a viewer in it (Phase 4 Step A: a

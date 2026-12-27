@@ -579,10 +579,7 @@ def _save_existing_line(
 def _unlink_deleted_neighbours(
     ctx: _PageSaveContext, assoc: ScriptLineRevisionAssociation
 ) -> None:
-    """Update next/previous neighbour pointers around a line being deleted.
-
-    Mirrors script.py:491–540.
-    """
+    """Update next/previous neighbour pointers around a line being deleted."""
     session = ctx.session
     revision_id = ctx.revision.id
     next_assoc = (
@@ -599,8 +596,7 @@ def _unlink_deleted_neighbours(
     )
 
     # The next neighbour now follows our previous line (None if we had none); the
-    # previous neighbour now precedes our next line (None if we had none). The
-    # next side is updated first, as in the PATCH handler.
+    # previous neighbour now precedes our next line (None if we had none).
     # Only a neighbour still pointing here is bridged: pass 1 may already have
     # linked it past this line, and these pointers would then be out of date.
     if next_assoc and next_assoc.previous_line_id == assoc.line_id:
@@ -634,8 +630,7 @@ def _delete_line_association(
 
         session.delete(assoc)
 
-        # Orphan cleanup (mirrors the delete-path pointer/orphan cleanup in
-        # script.py's PATCH handler)
+        # Orphan cleanup
         ScriptLineRevisionAssociation.cleanup_orphaned_line(session, line_id_to_cleanup)
         for cue_id in cue_ids_to_cleanup:
             CueAssociation.cleanup_orphaned_cue(session, cue_id)
@@ -715,8 +710,7 @@ def _save_script_page(
 ) -> tuple[ScriptLineRevisionAssociation | None, dict[str, str], dict[str, str]]:
     """Persist one page of Y.Doc data to the database.
 
-    Uses a two-pass approach that mirrors the PATCH endpoint in
-    ``controllers/api/show/script/script.py``:
+    Uses a two-pass approach:
 
     **Pass 1** — Y.Doc lines in Y.Array order:
     - New lines (UUID ``_id``): validate, create ``ScriptLine`` + parts,
