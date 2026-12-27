@@ -4639,9 +4639,10 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
     second one: on a file database that second write blocks the IOLoop for the
     busy timeout and then fails with "database is locked" (review round 4).
 
-    A release that fails doesn't raise: it is logged and left to the client's
-    grace deadline. So these tests assert that no deadline was needed, rather
-    than timing the call, which depends on how fast the runner is.
+    A release that fails doesn't raise: it only logs, and usually leaves the
+    client to its grace deadline. So these tests assert that nothing was logged
+    as an error and no deadline was needed, rather than timing the call, which
+    depends on how fast the runner is.
     """
 
     def get_app(self):
@@ -4685,6 +4686,7 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
 
         with (
             self._spy_on_release_fallback() as fallback,
+            self.assertNoLogs("DigiScript", level="ERROR"),
             self._app.get_db().sessionmaker() as session,
         ):
             user = session.get(User, self.admin_id)
@@ -4713,7 +4715,10 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
             session.commit()
         observer, _ = await self._connect_and_auth(self.admin2_id)
 
-        with self._spy_on_release_fallback() as fallback:
+        with (
+            self._spy_on_release_fallback() as fallback,
+            self.assertNoLogs("DigiScript", level="ERROR"),
+        ):
             response = await self._post(
                 "/api/v1/auth/delete",
                 {"id": self.viewer_id},
