@@ -1205,7 +1205,10 @@ watch(earlierSaveRunning, (running) => {
   if (!running && loaded.value && !pageLoaded.value) void retryPageLoad();
 });
 watch(
-  () => userStore.userSettings,
+  [
+    () => autoSaveSettings(userStore.userSettings).enabled,
+    () => autoSaveSettings(userStore.userSettings).intervalMinutes,
+  ],
   () => setupAutoSave()
 );
 
