@@ -382,8 +382,9 @@ class ScriptController(BaseAPIController):
                         self.set_status(400)
                         await self.finish(
                             {
-                                "message": "Page lines do not match the stored "
-                                "script. Reload the page and try again."
+                                "message": "This page no longer matches the saved "
+                                "script. Note down any changes you want to keep, "
+                                "then reload"
                             }
                         )
                         return

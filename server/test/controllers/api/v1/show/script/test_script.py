@@ -2822,7 +2822,8 @@ class TestPatchKeepsOneLineOrder(_LineOrderTestSetup):
     def _assert_rejected(self, response):
         self.assertEqual(400, response.code)
         self.assertEqual(
-            "Page lines do not match the stored script. Reload the page and try again.",
+            "This page no longer matches the saved script. Note down any changes you "
+            "want to keep, then reload",
             tornado.escape.json_decode(response.body)["message"],
         )
         self._assert_script(p1=["A", "B"], p2=["C"])
