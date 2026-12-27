@@ -131,6 +131,14 @@ ERROR_CUT_LOCK_NOT_HELD = (
 ERROR_SCRIPT_DRAFT_ACTIVE = (
     "409 cannot modify script while collaborative edit in progress"
 )
+ERROR_SCRIPT_BEING_CUT = (
+    "The script is being cut, possibly in one of your own tabs. Stop cutting, then "
+    "try again"
+)
+ERROR_SCRIPT_IN_USE = (
+    "The script is being edited or has an unsaved draft. Save or discard the "
+    "changes and stop editing, then try again"
+)
 ERROR_EDIT_BLOCKED_BY_CUTTER = "Cannot edit: another user is in cuts mode"
 ERROR_CUTS_BLOCKED_BY_EDITOR = "Cannot enter cuts mode: another user is editing"
 ERROR_CUTS_BLOCKED_BY_CUTTER = "Cannot enter cuts mode: another user is already cutting"
