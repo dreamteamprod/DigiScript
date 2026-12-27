@@ -107,6 +107,18 @@ class ShowController(BaseAPIController):
             return
         show_name, start_date, end_date, script_mode = show_fields
 
+        # Checked before anything is created, so that trying again can't make a
+        # duplicate
+        should_load = self.get_query_argument("load", default="false").lower() == "true"
+        room_manager = getattr(self.application, "room_manager", None)
+        # Includes edits in the room which aren't checkpointed yet
+        if should_load and room_manager and await room_manager.has_unsaved_changes():
+            self.set_status(409)
+            await self.finish(
+                {"message": "Cannot change show while a script draft is active"}
+            )
+            return
+
         with self.make_session() as session:
             now_time = datetime.now(UTC)
             show = Show(
@@ -141,21 +153,7 @@ class ShowController(BaseAPIController):
 
             session.commit()
 
-            should_load = (
-                self.get_query_argument("load", default="false").lower() == "true"
-            )
             if should_load:
-                room_manager = getattr(self.application, "room_manager", None)
-                if room_manager:
-                    # Includes edits in the room which aren't checkpointed yet
-                    if await room_manager.has_unsaved_changes():
-                        self.set_status(409)
-                        await self.finish(
-                            {
-                                "message": "Cannot change show while a script draft is active"
-                            }
-                        )
-                        return
                 await self.application.digi_settings.set("current_show", show.id)
 
         self.set_status(200)
@@ -194,8 +192,6 @@ class ShowController(BaseAPIController):
                 self.requires_role(show, Role.WRITE)
                 data = escape.json_decode(self.request.body)
 
-                # Checked before anything is assigned, as leaving the session saves
-                # whatever has already changed
                 try:
                     first_act_id = parse_optional_id(data.get("first_act_id"))
                 except ValueError:
@@ -217,7 +213,6 @@ class ShowController(BaseAPIController):
                     self.set_status(400)
                     self.write({"message": "Show name missing"})
                     return
-                show.name = show_name
 
                 # Start date
                 start_date = data.get("start_date", None)
@@ -257,6 +252,9 @@ class ShowController(BaseAPIController):
                         }
                     )
                     return
+                # Nothing is assigned before this point, as leaving the session saves
+                # whatever has already changed
+                show.name = show_name
                 show.start_date = start_date
                 show.end_date = end_date
 

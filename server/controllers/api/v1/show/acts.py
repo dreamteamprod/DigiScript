@@ -62,16 +62,19 @@ class ActController(BaseAPIController):
         return None
 
     @staticmethod
-    def _make_first_if_unset(show: Show, act: Act):
+    def _make_first_if_unset(show: Show, act: Act) -> bool:
         """
         Make a new act the show's first act, if the show has none.
 
         :param show: The show
         :param act: The new act
+        :returns: True if it became the first act
         """
         # An act placed after another is not the start of the order
         if not show.first_act and act.previous_act_id is None:
             show.first_act = act
+            return True
+        return False
 
     @staticmethod
     def _relink_successors(
@@ -171,7 +174,7 @@ class ActController(BaseAPIController):
                 session.add(new_act)
                 session.flush()
 
-                self._make_first_if_unset(show, new_act)
+                sets_first_act = self._make_first_if_unset(show, new_act)
 
                 session.commit()
 
@@ -181,6 +184,10 @@ class ActController(BaseAPIController):
                 )
 
                 await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                if sets_first_act:
+                    await self.application.ws_send_to_all(
+                        "NOOP", "GET_SHOW_DETAILS", {}
+                    )
             else:
                 self.set_status(404)
                 await self.finish({"message": ERROR_SHOW_NOT_FOUND})
@@ -256,6 +263,22 @@ class ActController(BaseAPIController):
                         ):
                             self.set_status(400)
                             await self.finish({"message": ERROR_PREVIOUS_ACT_FOLLOWED})
+                            return
+
+                        # Walks from the first act would miss whatever came before
+                        # it. A stored link is left, so that the act can still be
+                        # edited
+                        if (
+                            previous_act_id != entry.previous_act_id
+                            and show.first_act_id == entry.id
+                        ):
+                            self.set_status(400)
+                            await self.finish(
+                                {
+                                    "message": "The show's first act cannot have a "
+                                    "previous act"
+                                }
+                            )
                             return
 
                     entry.name = name
@@ -352,6 +375,8 @@ class ActController(BaseAPIController):
                     await self.finish({"message": "Successfully deleted act"})
 
                     await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
+                    # Its scenes were deleted with it
+                    await self.application.ws_send_to_all("NOOP", "GET_SCENE_LIST", {})
                     if was_first:
                         await self.application.ws_send_to_all(
                             "NOOP", "GET_SHOW_DETAILS", {}

@@ -1,3 +1,4 @@
+import { walkChain } from './chainUtils';
 import type { Act, Character, Scene, Show } from '@/types/api/show';
 
 export interface SceneGraphNode {
@@ -87,15 +88,19 @@ export function buildSceneGraph(
   const graphById: Record<number, SceneGraphNode> = {};
   let globalPosition = 0;
 
-  let currentAct: Act | null = actById[currentShow.first_act_id];
   let previousActLastSceneId: number | null = null;
+  const orderedActs = walkChain(actById[currentShow.first_act_id], (act) =>
+    act.next_act ? actById[act.next_act] : null
+  );
 
-  while (currentAct != null) {
-    let scenePosition = 0;
+  for (const currentAct of orderedActs) {
     let previousSceneId: number | null = null;
-    let currentScene = currentAct.first_scene ? sceneById[currentAct.first_scene] : null;
+    const actScenes = walkChain(
+      currentAct.first_scene ? sceneById[currentAct.first_scene] : null,
+      (scene) => (scene.next_scene ? sceneById[scene.next_scene] : null)
+    );
 
-    while (currentScene != null) {
+    for (const [scenePosition, currentScene] of actScenes.entries()) {
       const node: SceneGraphNode = {
         sceneId: currentScene.id,
         actId: currentScene.act!,
@@ -121,13 +126,10 @@ export function buildSceneGraph(
       graphById[currentScene.id] = node;
 
       previousSceneId = currentScene.id;
-      currentScene = currentScene.next_scene ? sceneById[currentScene.next_scene] : null;
-      scenePosition++;
       globalPosition++;
     }
 
     previousActLastSceneId = previousSceneId;
-    currentAct = currentAct.next_act ? actById[currentAct.next_act] : null;
   }
 
   return graph;

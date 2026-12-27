@@ -538,12 +538,9 @@ test('can stop the show session', async () => {
 // A show's script mode is fixed when it is created, so the single-column COMPACT live view
 // needs a show of its own. Build a small one, run it live, then put the main show back.
 //
-// The COMPACT show is left in the database afterwards because deleting it currently fails
-// (#1561; see the fixme test at the end). That is safe for the specs after this one: spec 14
-// only touches user settings, and spec 15 works on whichever show is loaded (the main show,
-// reloaded below). The COMPACT show's session has ended, its script and cues belong to it
-// alone, and the edit lock taken while seeding its script is released before its session starts
-// (a leaked editor would make spec 15's edit/cut requests fail).
+// The edit lock taken while seeding its script is released before its session starts (a leaked
+// editor would make spec 15's edit/cut requests fail). The show is deleted once the main show
+// is loaded again.
 
 const COMPACT_SHOW = 'E2E Compact Show';
 
@@ -683,9 +680,8 @@ test('reloads the main show', async () => {
   await expect(mainRow.locator('button:has-text("Loaded")')).toBeVisible({ timeout: 10_000 });
 });
 
-// Deleting a show that has script lines and cues returns a 500 after ~5s, so the COMPACT show
-// above is left in the database. Remove this fixme and delete the show there once fixed.
-test.fixme('deletes the COMPACT show (#1561)', async () => {
+// Its script, cues and finished session go with it, as does the role granted on each cue type
+test('deletes the COMPACT show', async () => {
   const compactRow = leaderPage.locator('tr', {
     has: leaderPage.locator(`td:has-text("${COMPACT_SHOW}")`),
   });

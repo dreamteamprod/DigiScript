@@ -66,17 +66,20 @@ def revisions_with_lines(session: Session, condition: ColumnElement[bool]) -> li
     )
 
 
-def lines_in_use_error(entry_type: str, revisions: list[int]) -> str:
+def lines_in_use_error(
+    entry_type: str, revisions: list[int], action: str = "deleted"
+) -> str:
     """
-    Explain why an act or scene which has script lines can't be deleted.
+    Explain why an act or scene which has script lines can't be changed.
 
     :param entry_type: ``act`` or ``scene``
     :param revisions: Revision numbers which have lines in it
+    :param action: What was refused, completing "can't be ..."
     :returns: The message shown to the user
     """
     numbers = ", ".join(str(revision) for revision in revisions)
     plural = "s" if len(revisions) > 1 else ""
     return (
-        f"This {entry_type} can't be deleted, as it has lines in script "
+        f"This {entry_type} can't be {action}, as it has lines in script "
         f"revision{plural} {numbers}"
     )

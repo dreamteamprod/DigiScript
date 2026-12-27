@@ -1,6 +1,7 @@
 import { computed } from 'vue';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
+import { walkChain } from '@/js/chainUtils';
 import type { Act, Scene } from '@/types/api/show';
 
 function getHeaderName(sceneId: number): string {
@@ -16,32 +17,18 @@ export function useStatsTable() {
   const showStore = useShowStore();
 
   const sortedActs = computed((): Act[] => {
-    const show = systemStore.currentShow;
-    if (show?.first_act_id == null) return [];
-    let current = showStore.actById(show.first_act_id);
-    const acts: Act[] = [];
-    while (current != null) {
-      acts.push(current);
-      current = showStore.actById(current.next_act);
-    }
-    return acts;
+    const firstActId = systemStore.currentShow?.first_act_id;
+    if (firstActId == null) return [];
+    return walkChain(showStore.actById(firstActId), (act) => showStore.actById(act.next_act));
   });
 
   const sortedScenes = computed((): Scene[] => {
-    const show = systemStore.currentShow;
-    if (show?.first_act_id == null) return [];
-    let currentAct = showStore.actById(show.first_act_id);
-    if (currentAct?.first_scene == null) return [];
-    const scenes: Scene[] = [];
-    while (currentAct != null) {
-      let currentScene = showStore.sceneById(currentAct.first_scene);
-      while (currentScene != null) {
-        scenes.push(currentScene);
-        currentScene = showStore.sceneById(currentScene.next_scene);
-      }
-      currentAct = showStore.actById(currentAct.next_act);
-    }
-    return scenes;
+    if (sortedActs.value[0]?.first_scene == null) return [];
+    return sortedActs.value.flatMap((act) =>
+      walkChain(showStore.sceneById(act.first_scene), (scene) =>
+        showStore.sceneById(scene.next_scene)
+      )
+    );
   });
 
   function numScenesPerAct(actId: number): number {
