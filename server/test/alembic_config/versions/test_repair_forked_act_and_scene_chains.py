@@ -199,3 +199,7 @@ class TestRepairForkedChainsMigration(TestCase):
     def test_first_scene_is_placed_using_the_repaired_links(self):
         acts, _ = self._upgrade({1: (1, None, 2)}, {1: (1, 99), 2: (1, 1)})
         self.assertEqual(1, acts[1][2])
+
+    def test_first_act_is_placed_using_the_repaired_links(self):
+        self._upgrade({1: (1, 99, None), 2: (1, 1, None)}, first_act=2)
+        self.assertEqual(1, self.first_act)

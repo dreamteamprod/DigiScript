@@ -13,8 +13,9 @@ scenes) or the show (for acts) are removed, as are a first scene belonging to
 another act and a first act belonging to another show. Each forked chain is then
 joined into a single line: every branch is kept whole, and the branch starting
 with the lowest ID comes first. A first scene or act part way through a chain is
-moved to its start. Loops are left as they are, but a first scene or act in one is
-removed, as there is no start to move it to. Every change and loop is logged.
+moved to its start. Loops are left as they are, but a first scene or act in one, or
+leading off one, is removed, as there is no start to move it to. Every change and
+loop is logged.
 """
 
 import logging
@@ -167,7 +168,7 @@ def _repair_group(conn, table, column: str, rows: list, label: str) -> dict:
     if looped:
         logger.warning(
             "%s: the order loops back on itself, leaving out %s. Fix it on the Acts "
-            "& Scenes page.",
+            "& Scenes page, then check which entry is first.",
             label,
             ", ".join(looped),
         )
