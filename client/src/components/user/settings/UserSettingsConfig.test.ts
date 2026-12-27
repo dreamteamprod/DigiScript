@@ -275,4 +275,27 @@ describe('UserSettingsConfig', () => {
 
     expect(vm.state.script_auto_save_interval).toBe(15);
   });
+
+  // The server sends the websocket message before it answers the save
+  it('keeps an edit made while saving, when the refetch arrives first', async () => {
+    const { userStore, wrapper, submit, sentBodies } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    let answer!: () => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answer = () => resolve({ ok: true } as Response)))
+    );
+    vm.state.script_auto_save_interval = 20;
+    await submit();
+
+    vm.state.character_mru_sort = true;
+    await refetch({ script_auto_save_interval: 20 });
+    answer();
+    await flushPromises();
+
+    expect(userStore.userSettings.script_auto_save_interval).toBe(20);
+    expect(vm.state.script_auto_save_interval).toBe(20);
+    expect(vm.state.character_mru_sort).toBe(true);
+    await submit();
+    expect(sentBodies().at(-1)).toEqual({ character_mru_sort: true });
+  });
 });

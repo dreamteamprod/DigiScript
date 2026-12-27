@@ -403,13 +403,19 @@ test('can add a cue group from the live view', async () => {
 
 test('current cue footer is shown while the user settings cannot be loaded', async ({
   browser,
+  request,
 }) => {
+  // The login page can't be used: the app leaves it for /live while a session is running
+  const token = await apiLogin(request, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
   const context = await newContext(browser);
   try {
+    await context.addInitScript(
+      (value) => localStorage.setItem('digiscript_auth_token', value),
+      token
+    );
     const page = await context.newPage();
-    await loginAs(page, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
     await page.route('**/api/v1/user/settings', (route) => route.fulfill({ status: 500 }));
-    await page.reload();
+    await page.goto(`${UI_BASE}/`);
     await waitForAppReady(page);
     await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
     await expect(page.locator('.current-cue-footer')).toBeInViewport({ timeout: 15_000 });

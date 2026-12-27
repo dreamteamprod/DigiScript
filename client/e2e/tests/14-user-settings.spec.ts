@@ -132,14 +132,18 @@ test('unsaved changes survive the settings being saved elsewhere', async () => {
   const interval = page.locator('#autosave-interval-input');
   const logLevel = page.locator('#console-log-level-input');
   // As another tab or device would, which makes this page fetch the settings again
-  const saveElsewhere = (level: string) =>
-    page.evaluate(async (console_log_level) => {
-      await fetch('/api/v1/user/settings', {
+  const saveElsewhere = async (level: string) => {
+    const saved = await page.evaluate(async (console_log_level) => {
+      // Absolute, as only such a request is given the token
+      const response = await fetch(`${window.location.origin}/api/v1/user/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ console_log_level }),
       });
+      return response.ok;
     }, level);
+    expect(saved).toBe(true);
+  };
   const savedInterval = await interval.inputValue();
 
   await interval.fill('42');

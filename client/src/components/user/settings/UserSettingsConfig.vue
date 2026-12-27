@@ -280,7 +280,8 @@ async function handleSubmit(): Promise<void> {
     // Should the reload below fail, a later change back to the old value must still be sent
     savedSettings.value = { ...savedSettings.value, ...changes };
     await userStore.getUserSettings();
-    v$.value.$reset();
+    // An edit made while saving keeps its validation error
+    if (!formDirty.value) v$.value.$reset();
   } else {
     log.error('Unable to save settings');
     toast.error('Unable to save settings');
