@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     Table,
     TypeDecorator,
+    delete,
     inspect,
     select,
 )
@@ -168,13 +169,13 @@ class RBACDatabase:
             real_output[resource_table] = list(output[resource_table])
         return real_output
 
-    def check_object_deletion(self, _session: DigiDBSession, delete_object: db.Model):
+    def check_object_deletion(self, session: DigiDBSession, delete_object: db.Model):
         obj_inspect = inspect(delete_object)
         table_name = obj_inspect.mapper.persist_selectable.fullname
         if table_name in self._resource_mappings:
-            self.delete_actor(delete_object)
+            self.delete_actor(delete_object, session)
         if table_name in self.mapped_resource_tables:
-            self.delete_resource(delete_object)
+            self.delete_resource(delete_object, session)
 
     def _validate_mapping(self, actor: db.Model, resource: db.Model) -> str:
         if not isinstance(actor, db.Model):
@@ -249,18 +250,33 @@ class RBACDatabase:
                 )
         return roles
 
-    def _delete_from_rbac_db(self, table_name: str, cols: Dict[str, Any]):
+    def _delete_from_rbac_db(
+        self,
+        table_name: str,
+        cols: Dict[str, Any],
+        session: Optional[DigiDBSession] = None,
+    ):
+        """Delete the matching role assignments.
+
+        :param session: Session to delete with. The delete hook has to pass the one
+            it was called for: that session may already hold SQLite's write lock, and
+            a second connection would wait for it until the busy timeout.
+        """
         if table_name not in self._mappings:
             raise RBACException("Could not get table for actor/resource")
-        with self._db.sessionmaker() as session:
-            rbac_assignments = session.scalars(
-                select(self._mappings[table_name]).filter_by(**cols)
-            ).all()
-            for rbac_assignment in rbac_assignments:
-                session.delete(rbac_assignment)
-            session.commit()
+        statement = delete(self._mappings[table_name]).filter_by(**cols)
+        if session is not None:
+            # The hook runs in the middle of a delete cascade, so don't flush here
+            with session.no_autoflush:
+                session.execute(statement)
+            return
+        with self._db.sessionmaker() as own_session:
+            own_session.execute(statement)
+            own_session.commit()
 
-    def delete_actor(self, actor: db.Model) -> None:
+    def delete_actor(
+        self, actor: db.Model, session: Optional[DigiDBSession] = None
+    ) -> None:
         actor_inspect = inspect(actor)
         actor_cols = _get_mapping_columns(actor=actor, resource=None)
         resource_mappings = self._resource_mappings.get(
@@ -272,9 +288,11 @@ class RBACDatabase:
                 f"rbac_{actor_inspect.mapper.persist_selectable.fullname}_"
                 f"{resource_inspect.mapper.persist_selectable.fullname}"
             )
-            self._delete_from_rbac_db(table_name, actor_cols)
+            self._delete_from_rbac_db(table_name, actor_cols, session)
 
-    def delete_resource(self, resource: db.Model):
+    def delete_resource(
+        self, resource: db.Model, session: Optional[DigiDBSession] = None
+    ):
         resource_inspect = inspect(resource)
         resource_cols = _get_mapping_columns(actor=None, resource=resource)
         actor_mappings = self.resource_table_mappings.get(
@@ -284,7 +302,7 @@ class RBACDatabase:
             table_name = (
                 f"rbac_{actor}_{resource_inspect.mapper.persist_selectable.fullname}"
             )
-            self._delete_from_rbac_db(table_name, resource_cols)
+            self._delete_from_rbac_db(table_name, resource_cols, session)
 
     @functools.lru_cache()
     def _has_link_to_show(self, table: Table):

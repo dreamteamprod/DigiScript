@@ -1,3 +1,5 @@
+import os
+
 import tornado.escape
 from sqlalchemy import select, text
 
@@ -602,6 +604,67 @@ class TestShowDeletionController(DigiScriptTestCase):
 
         response = self._delete(show_b_id)
         self.assertEqual(409, response.code)
+
+
+class TestShowDeletionFileDatabase(DigiScriptTestCase):
+    """DELETE /api/v1/show against a database file.
+
+    All sessions share one connection with the default in-memory database, so a
+    write lock held by one session never blocks another one there.
+    """
+
+    def get_db_path(self):
+        db_path = os.path.join(self._test_dir, "digiscript.sqlite")
+        # An existing file keeps the app from stamping a migration head
+        with open(db_path, "wb"):
+            pass
+        return f"sqlite:///{db_path}"
+
+    def test_delete_show_with_script_and_cue_type_roles(self):
+        """Role assignments are removed by the session which deletes the show (#1561).
+
+        Clearing ``current_revision`` takes the write lock before the cascade reaches
+        the cue type, so removing its roles must not need a second connection.
+        """
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="admin", is_admin=True, password="test")
+            loaded_show = Show(name="Loaded Show", script_mode=ShowScriptType.FULL)
+            show = Show(name="Target Show", script_mode=ShowScriptType.FULL)
+            session.add_all([admin, loaded_show, show])
+            session.flush()
+
+            script = Script(show_id=show.id)
+            cue_type = CueType(show_id=show.id, prefix="LX", description="Lighting")
+            session.add_all([script, cue_type])
+            session.flush()
+
+            revision = ScriptRevision(
+                script_id=script.id, revision=1, description="Initial"
+            )
+            session.add(revision)
+            session.flush()
+            script.current_revision = revision.id
+            session.commit()
+
+        self._app.rbac.give_role(admin, cue_type, Role.READ | Role.WRITE)
+        self._app.digi_settings.settings["current_show"].set_value(loaded_show.id)
+        token = self._app.jwt_service.create_access_token({"user_id": admin.id})
+
+        response = self.fetch(
+            f"/api/v1/show?id={show.id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {token}"},
+            allow_nonstandard_methods=True,
+        )
+        self.assertEqual(200, response.code)
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Show, show.id))
+            self.assertIsNone(session.get(CueType, cue_type.id))
+            remaining = session.execute(
+                text("SELECT COUNT(*) FROM rbac_user_cuetypes")
+            ).scalar()
+            self.assertEqual(0, remaining)
 
 
 class TestShowPatchFirstAct(DigiScriptTestCase):

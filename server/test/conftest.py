@@ -41,20 +41,24 @@ class DigiScriptTestCase(AsyncHTTPTestCase):
             skip_migrations_check=True,
         )
 
+    def get_db_path(self):
+        """Database URL for the test app. In-memory unless a test overrides it."""
+        return "sqlite://"
+
     def setUp(self):
         # Every test gets its own scratch directory. Nothing the app writes may
         # resolve to a shared location (settings file, logs, draft/compiled
         # scripts), otherwise pytest-xdist workers would clobber each other:
         # e.g. RoomManager.cleanup_stale_drafts deletes any unreferenced .yjs
-        # file in draft_script_path. The database itself is in-memory, so it is
-        # private to the worker process.
+        # file in draft_script_path. The database itself is in-memory by default,
+        # so it is private to the worker process.
         self._test_dir = tempfile.mkdtemp(prefix="digiscript-test-")
         self.settings_path = os.path.join(self._test_dir, "digiscript.json")
 
         with open(self.settings_path, "w", encoding="UTF-8") as file_pointer:
             json.dump(
                 {
-                    "db_path": "sqlite://",
+                    "db_path": self.get_db_path(),
                     "log_path": os.path.join(self._test_dir, "digiscript.log"),
                     "db_log_path": os.path.join(self._test_dir, "digiscript_db.log"),
                     "client_log_path": os.path.join(
