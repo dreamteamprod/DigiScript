@@ -23,6 +23,11 @@ import type { BulkEditPayload, CharacterAssignee } from '@/types/bulkEdit';
 import { asLineUid } from '@/js/yjs/testUids';
 
 const sendObj = vi.fn((_data: object) => true);
+// These editors are mounted without a router
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  onBeforeRouteLeave: vi.fn(),
+}));
 vi.mock('@/composables/useWebSocket', () => ({
   useWebSocket: () => ({ sendObj, connect: vi.fn() }),
 }));

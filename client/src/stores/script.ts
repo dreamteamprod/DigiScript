@@ -2,8 +2,10 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
-import { sendWrite } from '@/js/sendWrite';
+import { errorMessage, sendWrite } from '@/js/sendWrite';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
+import { useWebSocketStore } from '@/stores/websocket';
+import { saveFailureFallback } from '@/js/scriptSaveFailure';
 import type {
   ScriptLine,
   StageDirectionStyle,
@@ -53,6 +55,14 @@ function followIdMap(map: Record<number, number>, id: number): number {
     current = map[current];
   }
   return current;
+}
+
+export type SavePageResult = { ok: true } | { ok: false; status: number; message: string };
+
+async function savePageResult(response: Response): Promise<SavePageResult> {
+  if (response.ok) return { ok: true };
+  const { status } = response;
+  return { ok: false, status, message: await errorMessage(response, saveFailureFallback(status)) };
 }
 
 /** Name of the numbered-event channel the cue endpoints and `LOAD_CUES` messages belong to. */
@@ -242,35 +252,48 @@ export const useScriptStore = defineStore('script', {
       if (this.cuesLoaded) await this.loadCues();
       const pageStr = String(data.page);
       if (Object.hasOwn(this.script, pageStr)) {
+        const before = JSON.stringify(this.getScriptPage(data.page));
         await this.loadScriptPage(data.page);
         const scriptConfigStore = useScriptConfigStore();
         if (Object.hasOwn(scriptConfigStore.tmpScript, pageStr)) {
-          scriptConfigStore.addPage(data.page, this.getScriptPage(data.page));
+          // The editor's own save sends this message too, and it can be handled after
+          // the page has been edited again. Never replace the editor's unsaved changes
+          const { currentEditor } = scriptConfigStore.editStatus;
+          const hasOwnChanges =
+            currentEditor !== null &&
+            currentEditor === useWebSocketStore().internalUUID &&
+            (scriptConfigStore.getDeletedLines(pageStr).length > 0 ||
+              scriptConfigStore.getInsertedLines(pageStr).length > 0 ||
+              JSON.stringify(scriptConfigStore.getTmpPage(pageStr)) !== before);
+          if (!hasOwnChanges) {
+            scriptConfigStore.addPage(data.page, this.getScriptPage(data.page));
+          }
         }
       }
     },
 
-    async saveNewPage(page: number, lines: ScriptLine[]): Promise<boolean> {
+    /** Rejects if the server cannot be reached, so the page may or may not have been saved. */
+    async saveNewPage(page: number, lines: ScriptLine[]): Promise<SavePageResult> {
       const params = new URLSearchParams({ page: String(page) });
       const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(lines),
       });
-      return response.ok;
+      return savePageResult(response);
     },
 
     async saveChangedPage(
       page: number,
       payload: { page: ScriptLine[]; status: unknown }
-    ): Promise<boolean> {
+    ): Promise<SavePageResult> {
       const params = new URLSearchParams({ page: String(page) });
       const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      return response.ok;
+      return savePageResult(response);
     },
 
     async getMaxPage(): Promise<boolean> {

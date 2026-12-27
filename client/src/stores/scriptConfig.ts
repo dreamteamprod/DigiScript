@@ -76,6 +76,10 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     lineKeys: {} as Record<string, string[]>,
     editStatus: { canRequestEdit: false, currentEditor: null } as EditStatus,
     cutMode: false,
+    // Progress of the classic editor's page save, or null when none is running. Held here
+    // because a save outlives the editor which started it, and a reopened editor must not
+    // change the pages it is still working through.
+    pageSave: null as { page: number; total: number } | null,
     // Collab model fields, kept alongside the old single-editor editStatus above
     // rather than in the newer scriptDraft store, since GET_SCRIPT_CONFIG_STATUS can
     // only be handled by one store's action (useWebSocket dispatches by camelCase

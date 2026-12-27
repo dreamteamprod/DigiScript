@@ -21,7 +21,7 @@
             <template v-if="!isEditor">
               <BButton
                 variant="warning"
-                :disabled="!scriptConfigStore.editStatus.canRequestEdit"
+                :disabled="!scriptConfigStore.editStatus.canRequestEdit || earlierSaveRunning"
                 @click="requestEdit"
               >
                 Edit
@@ -29,7 +29,10 @@
               <BButton
                 variant="warning"
                 :disabled="
-                  !scriptConfigStore.editStatus.canRequestEdit || savingInProgress || isAutoSaving
+                  !scriptConfigStore.editStatus.canRequestEdit ||
+                  savingInProgress ||
+                  isAutoSaving ||
+                  earlierSaveRunning
                 "
                 @click="requestCutEdit"
               >
@@ -39,14 +42,14 @@
             <template v-else>
               <BButton
                 variant="warning"
-                :disabled="savingInProgress || isAutoSaving"
+                :disabled="savingInProgress || isAutoSaving || earlierSaveRunning"
                 @click="stopEditing"
               >
                 Stop Editing
               </BButton>
               <BButton
                 variant="success"
-                :disabled="savingInProgress || (!canSave && !isAutoSaving)"
+                :disabled="savingInProgress || earlierSaveRunning || (!canSave && !isAutoSaving)"
                 :title="saveDisabledReason ?? undefined"
                 @click="saveScript"
               >
@@ -66,6 +69,13 @@
           <small class="text-muted save-disabled-reason">{{ saveDisabledReason }}</small>
         </BCol>
       </BRow>
+      <BRow v-if="autosavePaused && autosaveEnabled && isEditor" class="script-row">
+        <BCol cols="12" class="text-end">
+          <small class="text-warning" data-testid="autosave-paused">
+            Autosave is paused until the script is saved successfully
+          </small>
+        </BCol>
+      </BRow>
       <BRow class="script-row">
         <BCol cols="1" />
         <BCol cols="1">Act</BCol>
@@ -73,6 +83,15 @@
         <BCol>Line</BCol>
       </BRow>
     </div>
+
+    <BRow v-if="earlierSaveRunning" class="script-row">
+      <BCol cols="12">
+        <BAlert variant="info" :model-value="true" data-testid="earlier-save-running">
+          An earlier save is still running{{ earlierSaveProgress }}. You can edit again once it has
+          finished.
+        </BAlert>
+      </BCol>
+    </BRow>
 
     <SelectionBar
       v-if="selectionCount > 0"
@@ -184,7 +203,7 @@
       :in-progress="savingInProgress"
       :current-page="curSavePage"
       :total-pages="totalSavePages ?? 0"
-      :error="saveError ? 'Could not save script changes.' : null"
+      :error="saveError"
     />
 
     <SetCharacterOrGroupDialog
@@ -246,6 +265,8 @@ import { useWebSocketStore } from '@/stores/websocket';
 import { useConfirm } from '@/composables/useConfirm';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
 import { useCutEditing } from '@/composables/useCutEditing';
+import { useLeaveWarning } from '@/composables/useLeaveWarning';
+import { describeSaveFailure, isRejectedSave, type SaveFailure } from '@/js/scriptSaveFailure';
 import { toast } from '@/js/toast';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
@@ -277,7 +298,9 @@ const currentPage = ref(1);
 const navbarHeight = ref(56);
 const editingLines = ref(new Set<string>());
 const savingInProgress = ref(false);
-const saveError = ref(false);
+const saveError = ref<string | null>(null);
+/** Set when the server rejects a save, as autosave would only be rejected again. */
+const autosavePaused = ref(false);
 const curSavePage = ref(0);
 const totalSavePages = ref<number | null>(null);
 const changingPage = ref(false);
@@ -316,10 +339,21 @@ const {
   cutLinePart,
   resetCuts,
   saveCuts,
+  unsavedCutsWarning,
   loadForDisplay,
   checkLockOnMount,
 } = useCutEditing(() => scriptConfigStore.cutMode && isEditor.value, stopEditing);
-const canEdit = computed(() => isEditor.value);
+useLeaveWarning(unsavedCutsWarning);
+/** True while a save started by an editor which has since been closed is running. */
+const earlierSaveRunning = computed(
+  () => scriptConfigStore.pageSave !== null && !savingInProgress.value
+);
+const earlierSaveProgress = computed(() => {
+  const save = scriptConfigStore.pageSave;
+  return save && save.total > 0 ? ` (page ${save.page} of ${save.total})` : '';
+});
+const canEdit = computed(() => isEditor.value && !earlierSaveRunning.value);
+const autosaveEnabled = computed(() => autoSaveSettings(userStore.userSettings).enabled);
 
 const pagesWithOpenEdits = computed(() =>
   [...editingLines.value].map((x) => Number.parseInt(x.split('_')[1], 10))
@@ -740,43 +774,59 @@ async function saveCutsOnly(): Promise<boolean> {
   }
 }
 
+function pageStatus(pageNo: number) {
+  return computePageStatus(
+    scriptStore.getScriptPage(pageNo),
+    scriptConfigStore.getTmpPage(pageNo),
+    scriptConfigStore.getDeletedLines(pageNo),
+    scriptConfigStore.getInsertedLines(pageNo)
+  );
+}
+
+/** Whether `savePage` has anything to send for this page. */
+function pageHasChanges(pageNo: number): boolean {
+  if (scriptConfigStore.getTmpPage(pageNo).length === 0) return false;
+  if (scriptStore.getScriptPage(pageNo).length === 0) return true;
+  const status = pageStatus(pageNo);
+  return [status.added, status.updated, status.deleted, status.inserted].some((x) => x.length > 0);
+}
+
+/** A saved page no longer holds its deleted lines, so the lines below them move up. Keeps
+ * the same lines selected. Positions are the only option, as saving gives lines new ids. */
+function shiftSelection(pageNo: number, removed: number[]): void {
+  const shift = (point: { page: number; lineIndex: number } | null) => {
+    if (!point || point.page !== pageNo) return point;
+    const above = removed.filter((i) => i < point.lineIndex).length;
+    return above === 0 ? point : { page: pageNo, lineIndex: point.lineIndex - above };
+  };
+  bulkEditStart.value = shift(bulkEditStart.value);
+  bulkEditEnd.value = shift(bulkEditEnd.value);
+}
+
 /** Saves one page of `saveScript`'s page loop. `'skipped'` when the page is empty or has
  * nothing to send, `'ok'` once it is saved and its local copy refreshed (or dropped, if it
- * could not be reloaded), `'failed'` if the server rejected it (the caller reports that and
- * stops). */
-async function savePage(pageNo: number): Promise<'skipped' | 'ok' | 'failed'> {
+ * could not be reloaded), otherwise what the server said when it rejected the page (the
+ * caller reports that and stops). Rejects if the server cannot be reached. */
+async function savePage(
+  pageNo: number
+): Promise<'skipped' | 'ok' | { status: number; message: string }> {
+  if (!pageHasChanges(pageNo)) return 'skipped';
+
   const tmpPage = scriptConfigStore.getTmpPage(pageNo);
-  if (tmpPage.length === 0) return 'skipped';
+  const removed = [...scriptConfigStore.getDeletedLines(pageNo)];
+  const result =
+    scriptStore.getScriptPage(pageNo).length === 0
+      ? await scriptStore.saveNewPage(
+          pageNo,
+          tmpPage.filter((_, i) => !removed.includes(i))
+        )
+      : await scriptStore.saveChangedPage(pageNo, { page: tmpPage, status: pageStatus(pageNo) });
+  if (!result.ok) return result;
 
-  const actualPage = scriptStore.getScriptPage(pageNo);
-  let ok: boolean;
-
-  if (actualPage.length === 0) {
-    ok = await scriptStore.saveNewPage(
-      pageNo,
-      tmpPage.filter((_, i) => !scriptConfigStore.getDeletedLines(pageNo).includes(i))
-    );
-  } else {
-    const status = computePageStatus(
-      actualPage,
-      tmpPage,
-      scriptConfigStore.getDeletedLines(pageNo),
-      scriptConfigStore.getInsertedLines(pageNo)
-    );
-    const hasChanges =
-      status.added.length > 0 ||
-      status.updated.length > 0 ||
-      status.deleted.length > 0 ||
-      status.inserted.length > 0;
-    if (!hasChanges) return 'skipped';
-
-    ok = await scriptStore.saveChangedPage(pageNo, { page: tmpPage, status });
-  }
-
-  if (!ok) return 'failed';
   if (await scriptStore.loadScriptPage(pageNo)) {
     scriptConfigStore.addPage(pageNo, scriptStore.getScriptPage(pageNo));
     scriptConfigStore.resetTracking(pageNo);
+    shiftSelection(pageNo, removed);
   } else {
     // The local copy no longer matches what is stored, so it must not be edited or
     // saved again. It is fetched afresh when next needed
@@ -792,10 +842,51 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | 'failed'> {
   return 'ok';
 }
 
+function reportSaveFailure(failure: SaveFailure): void {
+  saveError.value = describeSaveFailure(failure);
+  toast.error(saveError.value);
+  if (isRejectedSave(failure.status)) autosavePaused.value = true;
+}
+
+/** Saves every changed page in turn, stopping at the first which fails. */
+async function savePages(maxPage: number): Promise<boolean> {
+  const saved: number[] = [];
+  for (let pageNo = 1; pageNo <= maxPage; pageNo++) {
+    curSavePage.value = pageNo;
+    scriptConfigStore.pageSave = { page: pageNo, total: maxPage };
+    let outcome: Awaited<ReturnType<typeof savePage>> | { status: null; message: string };
+    try {
+      outcome = await savePage(pageNo);
+    } catch (error) {
+      log.error(`Error saving page ${pageNo}:`, error);
+      outcome = { status: null, message: '' };
+    }
+    if (outcome === 'ok') {
+      saved.push(pageNo);
+    } else if (outcome !== 'skipped') {
+      const unsaved: number[] = [];
+      for (let later = pageNo + 1; later <= maxPage; later++) {
+        if (pageHasChanges(later)) unsaved.push(later);
+      }
+      reportSaveFailure({
+        page: pageNo,
+        status: outcome.status,
+        message: outcome.message,
+        saved,
+        unsaved,
+      });
+      return false;
+    }
+  }
+  autosavePaused.value = false;
+  return true;
+}
+
 async function saveScript(): Promise<boolean> {
   if (scriptConfigStore.cutMode) {
     return saveCutsOnly();
   }
+  if (earlierSaveRunning.value) return false;
 
   if (!scriptChanges.value) {
     toast.warning('No changes to save!');
@@ -808,8 +899,9 @@ async function saveScript(): Promise<boolean> {
   if (editingLines.value.size > 0 || firstInvalidLine.value !== null) return false;
 
   savingInProgress.value = true;
-  saveError.value = false;
-  let saved = true;
+  scriptConfigStore.pageSave = { page: 0, total: 0 };
+  saveError.value = null;
+  let saved: boolean;
   try {
     const maxPageOk = await scriptStore.getMaxPage();
     if (!maxPageOk) {
@@ -822,21 +914,14 @@ async function saveScript(): Promise<boolean> {
     curSavePage.value = 0;
     saveModal.value?.show();
 
-    for (let pageNo = 1; pageNo <= maxPage; pageNo++) {
-      curSavePage.value = pageNo;
-      if ((await savePage(pageNo)) === 'failed') {
-        toast.error('Unable to save script. Please try again.');
-        saveError.value = true;
-        saved = false;
-        break;
-      }
-    }
+    saved = await savePages(maxPage);
   } catch (error) {
     log.error('Error saving the script:', error);
-    toast.error('Unable to save script. Please try again.');
-    saveError.value = true;
+    saveError.value = 'Unable to save script. Please try again.';
+    toast.error(saveError.value);
     return false;
   } finally {
+    scriptConfigStore.pageSave = null;
     savingInProgress.value = false;
   }
   setupAutoSave();
@@ -858,6 +943,7 @@ async function autosave(): Promise<void> {
   // editor, an invalid line) stays silent instead of claiming success for
   // nothing. saveScript()'s own copy of this guard stays as a backstop.
   if (isAutoSaving.value || savingInProgress.value || !canSave.value) return;
+  if (autosavePaused.value || earlierSaveRunning.value) return;
   isAutoSaving.value = true;
   toast.info('Performing autosave...');
   try {
@@ -1075,7 +1161,14 @@ function onDeleteSelection(): void {
   clearSelection();
 }
 
-watch(isEditor, () => setupAutoSave());
+watch(isEditor, (now) => {
+  if (now) autosavePaused.value = false;
+  setupAutoSave();
+});
+// An earlier save drops a page which it could not reload
+watch(earlierSaveRunning, (running) => {
+  if (!running && loaded.value && !pageLoaded.value) void retryPageLoad();
+});
 watch(
   () => userStore.userSettings,
   () => setupAutoSave()

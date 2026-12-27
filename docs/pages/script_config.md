@@ -225,7 +225,7 @@ The script cannot be saved while any line is still open for editing.
 
 #### Selecting Several Lines
 
-While editing, every line shows a checkbox beside its number. Ticking it selects that line; ticking another line extends the selection to cover both. The selection is always one contiguous block, so while hovering or keyboard-focusing a checkbox, any line whose selected state would flip if you clicked now is outlined to preview the change. Ticking either end of the current selection shrinks it by one from that end, keeping the rest selected; ticking a line in the middle of the selection instead collapses the whole thing down to just that line, since removing a middle line can't keep the rest in one contiguous block either way. The selection is confined to the current page, and clears when you change page or complete any of the actions below. A bar appears above the script showing how many lines are selected, with:
+While editing, every line shows a checkbox beside its number. Ticking it selects that line; ticking another line extends the selection to cover both. The selection is always one contiguous block, so while hovering or keyboard-focusing a checkbox, any line whose selected state would flip if you clicked now is outlined to preview the change. Ticking either end of the current selection shrinks it by one from that end, keeping the rest selected; ticking a line in the middle of the selection instead collapses the whole thing down to just that line, since removing a middle line can't keep the rest in one contiguous block either way. The selection is confined to the current page, and clears when you change page or complete any of the actions below. Saving, including autosave, keeps the same lines selected. A bar appears above the script showing how many lines are selected, with:
 
 - **Set Character or Group** — reassign the speaker (or character group) across every selected line that has a part at the chosen position, with a preview of what will change before you confirm. Choose which **Part** (1-4) the new assignment targets.
 - **Move to Scene** — move every selected line into a different act and scene.
@@ -260,9 +260,15 @@ Instead of editing, you can click **Cuts** to mark line parts as cut for the liv
 
 Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded.
 
+In both editors, DigiScript asks before you leave the page, reload it or close the tab while there are unsaved cuts or a cut save is still running.
+
 #### Saving Your Work
 
 **Classic editing**: when you're ready to save, ensure no lines are in edit mode, then click the green **Save Script** button. Your changes will be saved to the currently loaded revision.
+
+If a page cannot be saved, the message says why, which pages were saved and which still have unsaved changes. Your changes stay in the editor. If the server rejected the page (for example, a live show has started, or you no longer have permission), autosave pauses until you save successfully or enter editing again. After a connection problem or a server error, autosave carries on trying.
+
+A save carries on if you leave the script page before it finishes. If you return while it is still running, editing is disabled until it completes.
 
 **Collaborative editing**: click **Save** at any time while editing (see [Collaborative Editing](#collaborative-editing) above) — there's no separate "finish editing first" step, since a draft can be saved while other editors keep working on it.
 

@@ -352,4 +352,30 @@ describe('useCutEditing', () => {
     expect(toast.error).toHaveBeenCalledWith('Could not load cuts — try refreshing the page');
     expect(cuts.cutsReady.value).toBe(false);
   });
+
+  it('warns about unsaved cuts, but not once they are discarded', async () => {
+    const editing = setup();
+    await grantLock();
+    expect(editing.unsavedCutsWarning()).toBeNull();
+
+    editing.cutLinePart(2);
+    expect(editing.unsavedCutsWarning()).toContain('unsaved script cuts');
+
+    editing.resetCuts();
+    expect(editing.unsavedCutsWarning()).toBeNull();
+  });
+
+  it('warns while a save is running, even once nothing differs from the stored cuts', async () => {
+    const editing = setup();
+    await grantLock();
+    const finishPut = holdPut();
+    editing.cutLinePart(2);
+    const saving = editing.saveCuts();
+    editing.cutLinePart(2);
+
+    expect(editing.unsavedCutsWarning()).toContain('still saving');
+
+    finishPut();
+    await saving;
+  });
 });
