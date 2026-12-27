@@ -231,4 +231,154 @@ describe('UserSettingsConfig', () => {
 
     expect(toast.error).toHaveBeenCalledWith('Unable to save settings');
   });
+
+  async function refetch(changes: Record<string, unknown>) {
+    const userStore = useUserStore();
+    userStore.userSettings = { ...userStore.userSettings, ...changes };
+    await flushPromises();
+  }
+
+  it('keeps unsubmitted edits, and updates the other fields, on a refetch', async () => {
+    const { wrapper, submit, sentBodies } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    vm.state.script_auto_save_interval = 20;
+
+    await refetch({ table_page_sizes: { config_cast: 10 }, console_log_level: 'DEBUG' });
+
+    expect(vm.state.script_auto_save_interval).toBe(20);
+    expect(vm.state.console_log_level).toBe('DEBUG');
+    await submit();
+    expect(sentBodies()).toEqual([{ script_auto_save_interval: 20 }]);
+  });
+
+  it('keeps an edit to a field changed elsewhere, and resets to the newer value', async () => {
+    const { wrapper } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    vm.state.script_auto_save_interval = 20;
+
+    await refetch({ script_auto_save_interval: 30 });
+    expect(vm.state.script_auto_save_interval).toBe(20);
+
+    await wrapper.find('bform').trigger('reset');
+    expect(vm.state.script_auto_save_interval).toBe(30);
+  });
+
+  it('discards unsubmitted edits when the settings are cleared', async () => {
+    const { userStore, wrapper } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    vm.state.script_auto_save_interval = 20;
+
+    userStore.userSettings = {};
+    await flushPromises();
+    userStore.userSettings = { ...stored };
+    await flushPromises();
+
+    expect(vm.state.script_auto_save_interval).toBe(15);
+  });
+
+  // The server sends the websocket message before it answers the save
+  it('keeps an edit made while saving, when the refetch arrives first', async () => {
+    const { userStore, wrapper, submit, sentBodies } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    let answer!: () => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answer = () => resolve({ ok: true } as Response)))
+    );
+    vm.state.script_auto_save_interval = 20;
+    await submit();
+
+    vm.state.character_mru_sort = true;
+    await refetch({ script_auto_save_interval: 20 });
+    answer();
+    await flushPromises();
+
+    expect(userStore.userSettings.script_auto_save_interval).toBe(20);
+    expect(vm.state.script_auto_save_interval).toBe(20);
+    expect(vm.state.character_mru_sort).toBe(true);
+    await submit();
+    expect(sentBodies().at(-1)).toEqual({ character_mru_sort: true });
+  });
+
+  /** Makes the next save wait to be answered. */
+  function holdNextSave() {
+    let answer!: (ok?: boolean) => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => (answer = (ok = true) => resolve({ ok } as Response)))
+    );
+    return async (ok?: boolean) => {
+      answer(ok);
+      await flushPromises();
+    };
+  }
+
+  it('keeps a change back to the old value made while saving', async () => {
+    const { wrapper, submit, sentBodies } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm;
+    const answer = holdNextSave();
+    vm.state.script_auto_save_interval = 20;
+    await submit();
+
+    vm.state.script_auto_save_interval = 15;
+    await refetch({ script_auto_save_interval: 20 });
+    await answer();
+
+    expect(vm.state.script_auto_save_interval).toBe(15);
+    await submit();
+    expect(sentBodies().at(-1)).toEqual({ script_auto_save_interval: 15 });
+  });
+
+  it('sends one save at a time', async () => {
+    const { wrapper, submit, sentBodies } = await mountWithSettings();
+    const answer = holdNextSave();
+    (wrapper.vm as unknown as Vm).state.script_auto_save_interval = 20;
+
+    await submit();
+    const disabled = () => wrapper.findAll('bbutton').map((b) => b.attributes('disabled'));
+    expect(disabled()).toEqual(['true', 'true']);
+    await submit();
+    await answer(false);
+    expect(disabled()).not.toContain('true');
+
+    expect(sentBodies()).toHaveLength(1);
+    await submit();
+    expect(sentBodies()).toHaveLength(2);
+  });
+
+  it('keeps the validation error of an edit made while saving', async () => {
+    const { wrapper, submit } = await mountWithSettings();
+    const vm = wrapper.vm as unknown as Vm & { v$: { $errors: unknown[] } };
+    const answer = holdNextSave();
+    vm.state.script_auto_save_interval = 20;
+    await submit();
+
+    vm.state.script_auto_save_interval = -1;
+    await flushPromises();
+    await answer();
+
+    expect(vm.v$.$errors).not.toEqual([]);
+  });
+
+  it.each([
+    { outcome: 'fails', ok: false, unsaved: true },
+    { outcome: 'succeeds', ok: true, unsaved: false },
+  ])(
+    'keeps the value being saved over an unrelated refetch, when the save $outcome',
+    async ({ ok, unsaved }) => {
+      const { wrapper, submit, sentBodies } = await mountWithSettings();
+      const vm = wrapper.vm as unknown as Vm;
+      const answer = holdNextSave();
+      vm.state.script_auto_save_interval = 20;
+      await submit();
+
+      await refetch({ table_page_sizes: { config_cast: 10 } });
+      expect(vm.state.script_auto_save_interval).toBe(20);
+      await answer(ok);
+
+      expect(vm.state.script_auto_save_interval).toBe(20);
+      // Only a save which failed leaves the form with something to send
+      const [reset] = wrapper.findAll('bbutton');
+      expect(reset.attributes('disabled')).toBe(String(!unsaved));
+    }
+  );
 });

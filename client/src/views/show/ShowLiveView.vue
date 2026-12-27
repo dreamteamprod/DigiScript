@@ -60,12 +60,12 @@
             :interval-active="showStore.currentInterval != null"
             :script-mode="systemStore.currentShow?.script_mode ?? 1"
             :stage-manager-mode="showStore.stageManagerMode"
-            :show-current-cue-footer="userStore.userSettings?.show_current_cue_footer ?? false"
+            :show-current-cue-footer="showCueFooter"
             @page-change="currentPage = $event"
             @current-line-change="currentLineOnPage = $event"
           />
           <CurrentCueFooter
-            v-if="userStore.userSettings?.show_current_cue_footer"
+            v-if="showCueFooter"
             :current-page="currentPage"
             :current-line-on-page="currentLineOnPage"
           />
@@ -89,6 +89,7 @@ import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useWebSocket } from '@/composables/useWebSocket';
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
 import { toast } from '@/js/toast';
 import ScriptViewPane from '@/components/show/live/ScriptViewPane.vue';
 import StageManagerPane from '@/components/show/live/StageManagerPane.vue';
@@ -98,6 +99,14 @@ const showStore = useShowStore();
 const systemStore = useSystemStore();
 const userStore = useUserStore();
 const wsStore = useWebSocketStore();
+
+// Guests have no settings, and are not shown the footer
+const showCueFooter = computed(
+  () =>
+    userStore.isAuthenticated &&
+    (userStore.userSettings.show_current_cue_footer ??
+      DEFAULT_USER_SETTINGS.show_current_cue_footer)
+);
 const { sendObj } = useWebSocket();
 
 // Session header state

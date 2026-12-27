@@ -91,7 +91,7 @@ describe('user store: failed override saves', () => {
     ],
     [
       'updateDefaultStageDirectionStyle',
-      (store) => store.updateDefaultStageDirectionStyle(null, null),
+      (store) => store.updateDefaultStageDirectionStyle({ default_sd_text_colour: null }),
       'Unable to update default stage direction style',
     ],
     [
@@ -720,5 +720,177 @@ describe('user store: updateTablePageSize', () => {
     await expect(useUserStore().updateTablePageSize('config_acts', 25)).resolves.toBeUndefined();
 
     expect(toast.warning).toHaveBeenCalledWith(warning);
+  });
+});
+
+describe('user store: settings which fail to load', () => {
+  const fetchMock = vi.fn();
+  const stored = { show_current_cue_footer: false };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', fetchMock);
+    useUserStore().authToken = 'token';
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.resetAllMocks();
+  });
+
+  it.each([
+    ['refuses', () => Promise.resolve(response(500, {}))],
+    ['cannot be reached', () => Promise.reject(new TypeError('offline'))],
+  ])('fetches them again while the server %s', async (_, failure) => {
+    fetchMock.mockImplementation(failure);
+    const store = useUserStore();
+    await expect(store.getUserSettings()).resolves.toBe(false);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Each wait is twice the last
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockResolvedValue(response(200, stored));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.userSettings).toEqual(stored);
+
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('never waits longer than a minute', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    await useUserStore().getUserSettings();
+    await vi.advanceTimersByTimeAsync(600_000);
+    fetchMock.mockClear();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one retry pending however often the fetch fails', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    await store.getUserSettings();
+    await store.getUserSettings();
+    fetchMock.mockClear();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops trying once the user logs out', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    await store.getUserSettings();
+    store._clearToken();
+    fetchMock.mockClear();
+
+    await vi.advanceTimersByTimeAsync(600_000);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores an answer which arrives after the session has ended', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const store = useUserStore();
+    const fetched = store.getUserSettings();
+
+    store._clearToken();
+    answer(response(200, stored));
+
+    await expect(fetched).resolves.toBe(false);
+    expect(store.userSettings).toEqual({});
+  });
+
+  it('drops the pending retry, and starts the waits again, once a fetch succeeds', async () => {
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    await store.getUserSettings();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    fetchMock.mockResolvedValue(response(200, stored));
+    await store.getUserSettings();
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValue(response(500, {}));
+    await store.getUserSettings();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps retrying when an older fetch succeeds after a newer one has failed', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fetchMock.mockResolvedValue(response(500, {}));
+    const store = useUserStore();
+    const older = store.getUserSettings();
+    await store.getUserSettings();
+
+    answer(response(200, stored));
+    await older;
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('schedules no retry for a fetch which fails after logout', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const store = useUserStore();
+    const fetched = store.getUserSettings();
+
+    store._clearToken();
+    // Signed in again by the time the answer arrives, so the token is no guard
+    store.authToken = 'another';
+    answer(response(500, {}));
+    await fetched;
+    fetchMock.mockClear();
+    await vi.advanceTimersByTimeAsync(600_000);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('logs in when only the settings cannot be fetched, and tries them again', async () => {
+    let settingsFail = true;
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/auth/login')) return Promise.resolve(response(200, {}));
+      if (url.includes('/user/settings') && settingsFail) {
+        return Promise.reject(new TypeError('offline'));
+      }
+      return Promise.resolve(response(200, stored));
+    });
+    const store = useUserStore();
+
+    await expect(store.login('admin', 'password')).resolves.toBe(true);
+
+    settingsFail = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.userSettings).toEqual(stored);
+    store._stopTokenRefresh();
+  });
+
+  it('ignores an older answer which arrives after a newer one', async () => {
+    let answer!: (value: unknown) => void;
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fetchMock.mockResolvedValue(response(200, stored));
+    const store = useUserStore();
+    const older = store.getUserSettings();
+    await store.getUserSettings();
+
+    answer(response(200, { show_current_cue_footer: true }));
+
+    await expect(older).resolves.toBe(true);
+    expect(store.userSettings).toEqual(stored);
   });
 });

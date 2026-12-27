@@ -8,7 +8,7 @@
       <p class="text-muted small mb-2">
         Applied to stage direction lines that have no specific style assigned.
       </p>
-      <div class="d-flex align-items-center gap-3 flex-wrap">
+      <div v-if="userStore.userSettingsLoaded" class="d-flex align-items-center gap-3 flex-wrap">
         <i class="example-stage-direction" :style="defaultExampleCss">
           {{ exampleText }}
         </i>
@@ -21,6 +21,7 @@
           Reset to Default
         </BButton>
       </div>
+      <SettingsNotLoaded v-else />
     </BCard>
 
     <!-- Default style edit modal -->
@@ -310,12 +311,14 @@ import type { BModal } from 'bootstrap-vue-next';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
 import log from 'loglevel';
+import { isEmpty, pickBy } from 'lodash';
 import { toast } from '@/js/toast';
 import { makeURL } from '@/js/utils';
 import { useUserStore } from '@/stores/user';
 import { useSystemStore } from '@/stores/system';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { usePagination } from '@/composables/usePagination';
+import SettingsNotLoaded from '@/components/user/settings/SettingsNotLoaded.vue';
 import type { StageDirectionStyle } from '@/types/api/script';
 import type {
   StageDirectionStyleOverride,
@@ -473,21 +476,40 @@ const editFormExampleCss = computed((): Record<string, string> => {
   return style;
 });
 
+function formColours() {
+  const { backgroundColour, enableTextColour, textColour } = defaultFormState.value;
+  return {
+    default_sd_background_colour: backgroundColour,
+    default_sd_text_colour: enableTextColour ? textColour : null,
+  };
+}
+
+/** What the modal held when it was opened, or null if it had no settings to show. */
+let openedColours: ReturnType<typeof formColours> | null = null;
+
 function openDefaultModal(): void {
   const s = settings.value;
   defaultFormState.value.backgroundColour = s.default_sd_background_colour ?? '#483d8b';
   defaultFormState.value.enableTextColour = s.default_sd_text_colour != null;
   defaultFormState.value.textColour = s.default_sd_text_colour ?? '#FFFFFF';
+  openedColours = userStore.userSettingsLoaded ? formColours() : null;
 }
 
 async function onSubmitDefaultStyle(): Promise<void> {
-  if (isSubmittingDefault.value) return;
+  if (isSubmittingDefault.value || !openedColours) return;
+  // Only what was changed, so that an untouched colour is not overwritten
+  const opened = openedColours;
+  const changes = pickBy(
+    formColours(),
+    (value, key) => value !== opened[key as keyof typeof opened]
+  );
+  if (isEmpty(changes)) {
+    defaultModal.value?.hide();
+    return;
+  }
   isSubmittingDefault.value = true;
   try {
-    const saved = await userStore.updateDefaultStageDirectionStyle(
-      defaultFormState.value.backgroundColour,
-      defaultFormState.value.enableTextColour ? defaultFormState.value.textColour : null
-    );
+    const saved = await userStore.updateDefaultStageDirectionStyle(changes);
     if (saved) defaultModal.value?.hide();
   } catch (e) {
     log.error('Error updating default stage direction style:', e);
@@ -501,7 +523,10 @@ async function resetDefaultStyle(): Promise<void> {
   if (isSubmittingDefault.value) return;
   isSubmittingDefault.value = true;
   try {
-    await userStore.updateDefaultStageDirectionStyle(null, null);
+    await userStore.updateDefaultStageDirectionStyle({
+      default_sd_background_colour: null,
+      default_sd_text_colour: null,
+    });
   } catch (e) {
     log.error('Error resetting default stage direction style:', e);
     toast.error('Unable to reset default stage direction style');

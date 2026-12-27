@@ -108,7 +108,8 @@ test('current cue footer setting defaults on and persists after being toggled of
   await checkbox.click();
   await expect(checkbox).not.toBeChecked();
   await page.click('button:has-text("Submit")');
-  await expect(page.locator('button:has-text("Submit")')).toBeDisabled({ timeout: 5_000 });
+  // Not the button, which is also disabled while the save is in flight
+  await expect(page.locator('.v-toast__item', { hasText: 'Saved settings' })).toBeVisible();
 
   await page.reload();
   await waitForAppReady(page);
@@ -128,26 +129,65 @@ test('Settings tab no longer offers a Preferred UI Version field', async () => {
   await expect(page.locator('#preferred-ui-input')).toHaveCount(0);
 });
 
-test('Settings tab offers a retry, not a form, when the settings cannot be loaded', async () => {
+test('unsaved changes survive the settings being saved elsewhere', async () => {
+  const interval = page.locator('#autosave-interval-input');
+  const logLevel = page.locator('#console-log-level-input');
+  // As another tab or device would, which makes this page fetch the settings again
+  const saveElsewhere = async (level: string) => {
+    const saved = await page.evaluate(async (console_log_level) => {
+      // Absolute, as only such a request is given the token
+      const response = await fetch(`${window.location.origin}/api/v1/user/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ console_log_level }),
+      });
+      return response.ok;
+    }, level);
+    expect(saved).toBe(true);
+  };
+  const savedInterval = await interval.inputValue();
+
+  await interval.fill('42');
+  await saveElsewhere('DEBUG');
+  await expect(logLevel).toHaveValue('DEBUG', { timeout: 5_000 });
+  await expect(interval).toHaveValue('42');
+
+  await page.click('button:has-text("Reset")');
+  await expect(interval).toHaveValue(savedInterval);
+  await saveElsewhere('WARN');
+  await expect(logLevel).toHaveValue('WARN', { timeout: 5_000 });
+});
+
+test('settings which cannot be loaded are not offered for editing, and are retried', async () => {
+  // Long enough to see the background retry, whose waits double from 5 seconds
+  test.setTimeout(90_000);
   const settingsUrl = '**/api/v1/user/settings';
-  const settingsTab = '.nav-link:has-text("Settings"), button[role="tab"]:has-text("Settings")';
-  const error = page.getByText('Your settings could not be loaded');
+  const activeTab = page.locator('.tab-pane.active');
+  const error = activeTab.getByText('Your settings could not be loaded');
   await page.route(settingsUrl, (route) =>
     route.request().method() === 'GET' ? route.fulfill({ status: 500 }) : route.continue()
   );
   try {
     await page.reload();
     await waitForAppReady(page);
-    await page.click(settingsTab);
+    await page.click('.nav-link:has-text("Stage Direction")');
+    await expect(error).toBeVisible({ timeout: 5_000 });
+    await expect(activeTab.locator('button:has-text("Customise")')).toHaveCount(0);
+
+    await page.click('.nav-link:has-text("Settings"), button[role="tab"]:has-text("Settings")');
     await expect(error).toBeVisible({ timeout: 5_000 });
     await expect(page.locator('#autosave-interval-input')).toHaveCount(0);
+    await activeTab.locator('button:has-text("Retry")').click();
+    await expect(
+      page.locator('.v-toast__item', { hasText: 'Unable to load your settings' })
+    ).toBeVisible();
   } finally {
     await page.unroute(settingsUrl);
   }
 
-  await page.click('button:has-text("Retry")');
-  await expect(page.locator('#autosave-interval-input')).toBeVisible({ timeout: 5_000 });
-  await expect(error).toHaveCount(0);
+  // Nothing is clicked: the background retry brings the form back
+  await expect(page.locator('#autosave-interval-input')).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByText('Your settings could not be loaded')).toHaveCount(0);
 });
 
 // ── Stage Direction Styles ────────────────────────────────────────────────
@@ -186,6 +226,21 @@ test('default preview uses darkslateblue before any override', async () => {
     .locator('.card:has-text("Default Stage Direction Style")')
     .locator('.example-stage-direction');
   await expect(preview).toHaveCSS('background-color', 'rgb(72, 61, 139)'); // darkslateblue
+});
+
+test('accepting the default style unchanged saves nothing', async () => {
+  const card = page.locator('.card:has-text("Default Stage Direction Style")');
+  await card.locator('button:has-text("Customise")').click();
+  await waitForModal(page, 'Customise Default Stage Direction Style');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  // The fallback colour has not been stored as an override
+  await page.reload();
+  await waitForAppReady(page);
+  await page.click('.nav-link:has-text("Stage Direction")');
+  await expect(card.locator('button:has-text("Reset to Default")')).toBeDisabled({
+    timeout: 5_000,
+  });
 });
 
 test('"Customise" button opens the default style modal', async () => {
