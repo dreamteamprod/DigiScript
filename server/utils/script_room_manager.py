@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 
 # How often to checkpoint the Y.Doc to disk (seconds)
 CHECKPOINT_INTERVAL = 30
+# Most writes made while closing a room which clients are still editing
+CLOSE_CHECKPOINT_ATTEMPTS = 5
 
 
 def _write_checkpoint_sync(state: bytes, draft_path: str, draft_dir: str) -> None:
@@ -138,6 +140,8 @@ class ScriptRoom:
         self.last_activity = time.monotonic()
         self._last_checkpoint = time.monotonic()
         self._dirty = False
+        # Counts doc updates, so a checkpoint can tell whether one arrived mid-write
+        self._update_count = 0
         # Ids that saves have rewritten, {old: new}, so a deletion a lagging client
         # recorded against a stale id can be resolved (see save_draft). In memory only:
         # after the room closes a pending stale-id deletion resolves to itself and is
@@ -166,6 +170,7 @@ class ScriptRoom:
 
     def _on_doc_update(self, event):
         self._dirty = True
+        self._update_count += 1
         self.last_activity = time.monotonic()
 
     def add_client(self, ws: WebSocketHandler, role: str = "editor"):
@@ -611,8 +616,15 @@ class ScriptRoom:
             time.monotonic() - self._last_checkpoint > CHECKPOINT_INTERVAL
         )
 
-    def mark_checkpointed(self):
-        self._dirty = False
+    def mark_checkpointed(self, update_count: int | None = None):
+        """Record that the doc's state has been written out, or is to be dropped.
+
+        :param update_count: ``_update_count`` when the written state was taken. The
+            room stays dirty if the doc has been updated since. None marks it clean
+            regardless.
+        """
+        if update_count is None or update_count == self._update_count:
+            self._dirty = False
         self._last_checkpoint = time.monotonic()
 
 
@@ -988,8 +1000,20 @@ class RoomManager:
         if room is None:
             return
 
+        # Clients can go on editing during a write, so write until nothing is new.
+        # No await may come between the last check and detaching the room below.
+        for _ in range(CLOSE_CHECKPOINT_ATTEMPTS):
+            if not room._dirty or not await self._checkpoint_room(room):
+                break
         if room._dirty:
-            await self._checkpoint_room(room)
+            get_logger().error(
+                f"Closing the room for revision {room.revision_id} with edits "
+                f"which are not in its draft"
+            )
+        # Detached before anything else is awaited, so that no further update is
+        # applied to a doc which will not be written again
+        room.stop_observing()
+        self._room = None
 
         try:
             with self._application.get_db().sessionmaker() as session:
@@ -1028,8 +1052,6 @@ class RoomManager:
                     exc_info=True,
                 )
 
-        room.stop_observing()
-        self._room = None
         get_logger().info(f"Closed active room for revision {room.revision_id}")
 
     async def checkpoint_if_dirty(self, room: ScriptRoom) -> bool:
@@ -1224,18 +1246,21 @@ class RoomManager:
         )
         return doc
 
-    async def _checkpoint_room(self, room: ScriptRoom):
+    async def _checkpoint_room(self, room: ScriptRoom) -> bool:
         """Checkpoint a room's Y.Doc to disk using atomic write.
 
         Uses the pattern: write to tmp → fsync → rename for crash safety.
 
         :param room: The ScriptRoom to checkpoint.
+        :returns: Whether the draft was written. The room is still dirty if the doc
+            was updated during the write.
         """
         draft_path = self._get_draft_path(room.revision_id)
         draft_dir = os.path.dirname(draft_path)
 
         try:
             # Get the full doc state
+            update_count = room._update_count
             state = room.get_sync_state()
 
             # Atomic write: tmp → fsync → rename (blocking I/O in thread pool)
@@ -1265,8 +1290,9 @@ class RoomManager:
                     )
                 session.commit()
 
-            room.mark_checkpointed()
+            room.mark_checkpointed(update_count)
             get_logger().debug(f"Checkpointed room {room.revision_id} to {draft_path}")
+            return True
         except Exception:
             # Advance the checkpoint clock (but NOT _dirty — the write failed, so
             # changes are still unsaved) so a persistent error (e.g. disk full)
@@ -1274,6 +1300,7 @@ class RoomManager:
             # the logs — on every maintenance tick.
             room._last_checkpoint = time.monotonic()
             get_logger().exception(f"Failed to checkpoint room {room.revision_id}")
+            return False
 
     def _get_draft_path(self, revision_id: int) -> str:
         """Get the filesystem path for a draft file.

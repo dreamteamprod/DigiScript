@@ -5,6 +5,7 @@ Uses mock WebSocket handlers since we don't need a real server.
 """
 
 import asyncio
+import contextlib
 import datetime
 import os
 import tempfile
@@ -51,6 +52,15 @@ from utils.script_room_manager import (
 )
 from utils.web import app_metrics
 from utils.web.ws_session_lifecycle import _downgrade_room_editor
+
+
+def _marker_update(doc, marker):
+    """A client's update to *doc* which sets ``meta[marker]``."""
+    client = pycrdt.Doc()
+    client.apply_update(doc.get_update())
+    before = client.get_state()
+    client.get("meta", type=pycrdt.Map)[marker] = True
+    return client.get_update(before)
 
 
 def _remove_from_draft(doc, line_id):
@@ -1599,6 +1609,92 @@ class TestRoomManagerCheckpointIfDirty:
 
         assert checkpointed is False
         manager._checkpoint_room.assert_not_awaited()
+
+
+class TestRoomManagerEditsDuringCheckpoint(_ScriptTestSetup):
+    """An edit which arrives while the draft is being written must not be lost (#1735)."""
+
+    @contextlib.contextmanager
+    def _during_writes(self, room, *markers):
+        """Edit *room* during each of its next checkpoint writes, one marker per write."""
+        pending = list(markers)
+        loop = asyncio.get_running_loop()
+
+        async def _edit(marker):
+            update = _marker_update(room.doc, marker)
+            await room.apply_update(update)
+
+        def _write(state, draft_path, draft_dir):
+            if pending:
+                asyncio.run_coroutine_threadsafe(_edit(pending.pop(0)), loop).result(5)
+            _write_checkpoint_sync(state, draft_path, draft_dir)
+
+        with patch("utils.script_room_manager._write_checkpoint_sync", _write):
+            yield
+
+    async def _open_dirty_room(self):
+        manager = RoomManager(self._app)
+        room = await manager.get_or_create_room(self.revision_id)
+        await room.apply_update(_marker_update(room.doc, "before"))
+        return manager, room
+
+    async def _reopened_markers(self):
+        room = await RoomManager(self._app).get_or_create_room(self.revision_id)
+        return set(room.doc.get("meta", type=pycrdt.Map).keys())
+
+    @gen_test
+    async def test_edit_during_a_checkpoint_leaves_the_room_dirty(self):
+        manager, room = await self._open_dirty_room()
+
+        with self._during_writes(room, "during"):
+            await manager.checkpoint_if_dirty(room)
+
+        self.assertTrue(room._dirty)
+        await manager.close_active_room()
+        self.assertIn("during", await self._reopened_markers())
+
+    @gen_test
+    async def test_edit_during_the_closing_checkpoint_is_written(self):
+        manager, room = await self._open_dirty_room()
+
+        with self._during_writes(room, "during", "later"):
+            await manager.close_active_room()
+
+        self.assertIsNone(manager.get_active_room())
+        self.assertLessEqual(
+            {"before", "during", "later"}, await self._reopened_markers()
+        )
+
+    @gen_test
+    async def test_close_finishes_when_the_write_keeps_failing(self):
+        manager, room = await self._open_dirty_room()
+
+        with patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        ) as write:
+            await manager.close_active_room()
+
+        self.assertIsNone(manager.get_active_room())
+        self.assertTrue(room._dirty)
+        write.assert_called_once()
+
+    @gen_test
+    async def test_room_is_detached_before_clients_are_told_it_closed(self):
+        """An update applied after the last checkpoint would be silently dropped."""
+        manager, room = await self._open_dirty_room()
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        room.add_client(ws, "editor")
+        seen = []
+
+        async def _write_message(message):
+            seen.append(manager.get_room_for_client(ws))
+
+        ws.write_message = _write_message
+        await manager.close_active_room()
+
+        self.assertEqual([None], seen)
 
 
 class TestRoomManagerCloseRoomIfEmpty:
