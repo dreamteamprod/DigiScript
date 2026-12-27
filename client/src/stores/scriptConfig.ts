@@ -100,8 +100,12 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     statusRequests: 0,
     statusApplied: 0,
     statusFailed: 0,
-    // Set when a lock was given up without knowing whether the server had it
+    // Set when the cut lock (in the classic editor, the edit lock) was given up without
+    // knowing whether the server had it
     releaseUnconfirmed: false,
+    // The same for a request to edit. Kept apart, as in collaborative mode asking to edit
+    // again must not forget a cut lock which is still to be released
+    editReleaseUnconfirmed: false,
     // Set from asking to edit until a status shows the lock was granted. Cut mode itself
     // shows that the cut lock is wanted
     editRequested: false,
@@ -284,8 +288,9 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       // live show, a cutter/editor in the way, missing permission); show it.
       toast.error(data?.reason ? `Unable to edit script: ${data.reason}` : 'Unable to edit script');
       this.editRequested = false;
-      await this.getScriptConfigStatus();
+      // Before the refresh, which may find that a reload left this tab holding the cut lock
       this.cutMode = false;
+      await this.getScriptConfigStatus();
     },
   },
 });

@@ -809,7 +809,7 @@ describe('CollabScriptEditor', () => {
 
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('editing has been stopped'));
     expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
-    expect(useScriptConfigStore().releaseUnconfirmed).toBe(true);
+    expect(useScriptConfigStore().editReleaseUnconfirmed).toBe(true);
   });
 
   it('releases an edit lock still held after giving up', async () => {
@@ -833,6 +833,39 @@ describe('CollabScriptEditor', () => {
     await flushPromises();
 
     expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('still releases a cut lock given up earlier after Edit is pressed', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    useScriptConfigStore().releaseUnconfirmed = true;
+    // The frame is written, but the server never acts on it or the STOP before it
+    sendObj.mockImplementation(() => true);
+    await button(w, 'Edit')!.trigger('click');
+    sendObj.mockClear();
+
+    useScriptConfigStore().cutters = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('checks an edit request again on reconnecting, as its status may be lost', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    const fetchMock = vi.fn().mockImplementation(async () => listsMeAsEditor());
+    vi.stubGlobal('fetch', fetchMock);
+    sendObj.mockImplementation(() => true);
+    await button(w, 'Edit')!.trigger('click');
+
+    useWebSocketStore().authenticated = false;
+    await flushPromises();
+    useWebSocketStore().authenticated = true;
+    await flushPromises();
+
+    expect(button(w, 'Stop Editing')).toBeDefined();
   });
 
   it.each([

@@ -481,6 +481,7 @@ function requestEdit(): void {
   // same lock, but cut mode itself shows that it is wanted
   if (sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} })) {
     scriptConfigStore.releaseUnconfirmed = false;
+    scriptConfigStore.editReleaseUnconfirmed = false;
     scriptConfigStore.editRequested = true;
   }
 }

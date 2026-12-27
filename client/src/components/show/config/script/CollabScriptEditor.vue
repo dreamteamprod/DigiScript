@@ -1104,7 +1104,7 @@ function requestEdit(): void {
     return;
   }
   // A lock asked for again must not be released as one given up earlier
-  scriptConfigStore.releaseUnconfirmed = false;
+  scriptConfigStore.editReleaseUnconfirmed = false;
   scriptConfigStore.editRequested = true;
 }
 

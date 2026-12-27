@@ -456,6 +456,13 @@ describe('scriptConfig store: a cut lock kept across a reload (#1749)', () => {
     expect(store.cutMode).toBe(false);
   });
 
+  it('is not undone by a refused Edit whose refresh is the first status', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(mine));
+    await store.requestEditFailure({ reason: 'Someone is cutting' });
+    expect(store.cutMode).toBe(true);
+  });
+
   it('leaves alone a lock which is being released', async () => {
     const store = useScriptConfigStore();
     store.releaseUnconfirmed = true;
