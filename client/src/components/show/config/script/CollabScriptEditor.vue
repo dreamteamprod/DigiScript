@@ -1190,7 +1190,11 @@ function discardAndStop(): void {
 // role (editor vs viewer) from the current is_editor flag, without tearing down the
 // already-synced Y.Doc — used both for the first join (any role) and for every later
 // isEditor transition while we stay on the page (Phase 4 Step A).
+// Set on unmount, as a mount still loading carries on afterwards and nothing would
+// then make it leave a room it joined (#1680).
+let closed = false;
 function retryJoin(): void {
+  if (closed) return;
   if (draftStore.isDraftActive) {
     draftStore.refreshRoomRole();
   } else {
@@ -1528,6 +1532,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  closed = true;
   window.removeEventListener('resize', calculateNavbarHeight);
   clearViewerRecoveryTimer();
   clearRoomClosedGrace();

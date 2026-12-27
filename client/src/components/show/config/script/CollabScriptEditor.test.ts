@@ -694,6 +694,34 @@ describe('CollabScriptEditor', () => {
     expect(useScriptDraftStore().isDraftActive).toBe(false);
   });
 
+  it.each([
+    ['before the join', false],
+    ['after an earlier join', true],
+  ])('does not join the room once closed while loading, %s', async (_when, joinedEarly) => {
+    let finishLoading = (): void => {};
+    vi.mocked(useScriptStore().getCuts).mockReturnValue(
+      new Promise((resolve) => {
+        finishLoading = () => resolve(true);
+      })
+    );
+    await mountEditor();
+    // Becoming an editor joins without waiting for the load
+    if (joinedEarly) {
+      becomeEditor();
+      await flushPromises();
+      expect(sentOps()).toContain('JOIN_SCRIPT_ROOM');
+    }
+
+    wrapper!.unmount();
+    wrapper = null;
+    sendObj.mockClear();
+    finishLoading();
+    await flushPromises();
+
+    expect(sentOps()).not.toContain('JOIN_SCRIPT_ROOM');
+    expect(useScriptDraftStore().isDraftActive).toBe(false);
+  });
+
   it('is chosen by the server setting', () => {
     const system = useSystemStore();
     expect(system.isCollabScriptEditing).toBe(true);
