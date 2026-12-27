@@ -202,6 +202,7 @@ import { toast } from '@/js/toast';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
+import { walkChain } from '@/js/chainUtils';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePagination } from '@/composables/usePagination';
 import type { Scene } from '@/types/api/show';
@@ -316,15 +317,13 @@ const newV$ = useVuelidate(newRules, { newFormState });
 const editV$ = useVuelidate(editRules, { editFormState });
 
 function getActOrder(): number[] {
-  const show = systemStore.currentShow;
-  const actOrder: number[] = [];
-  if (show?.first_act_id != null && showStore.actList.length > 0) {
-    let act = showStore.actById(show.first_act_id);
-    while (act != null) {
-      actOrder.push(act.id);
-      act = showStore.actById(act.next_act);
-    }
-  }
+  const firstActId = systemStore.currentShow?.first_act_id;
+  const actOrder: number[] =
+    firstActId != null && showStore.actList.length > 0
+      ? walkChain(showStore.actById(firstActId), (act) => showStore.actById(act.next_act)).map(
+          (act) => act.id
+        )
+      : [];
   for (const act of showStore.actList) {
     if (!actOrder.includes(act.id)) actOrder.push(act.id);
   }
@@ -334,13 +333,11 @@ function getActOrder(): number[] {
 /** The act's chain in order, followed by any of its scenes which are not part of the chain. */
 function getScenesForAct(actId: number): Scene[] {
   // Keyed by scene, so each is listed once. A Set of them keeps the order they were added in.
-  const scenes = new Set<Scene>();
-  let scene = showStore.sceneById(showStore.actById(actId)?.first_scene ?? null);
-  // Stopping at a scene already seen means a looped chain can't hang this walk.
-  while (scene != null && !scenes.has(scene)) {
-    scenes.add(scene);
-    scene = showStore.sceneById(scene.next_scene);
-  }
+  const scenes = new Set<Scene>(
+    walkChain(showStore.sceneById(showStore.actById(actId)?.first_scene ?? null), (scene) =>
+      showStore.sceneById(scene.next_scene)
+    )
+  );
   for (const unlinked of showStore.sceneList.filter((s) => s.act === actId)) {
     scenes.add(unlinked);
   }

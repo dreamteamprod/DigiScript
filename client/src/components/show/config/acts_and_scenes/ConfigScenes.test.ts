@@ -6,6 +6,7 @@ import ConfigScenes from './ConfigScenes.vue';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import type { Act, Scene } from '@/types/api/show';
+import { loopedActs } from '@/js/chainTestUtils';
 
 enableAutoUnmount(afterEach);
 
@@ -92,6 +93,18 @@ describe('ConfigScenes scene table', () => {
     const names = await listedScenes([act(1, 11)], looped);
 
     expect(names).toEqual(['Scene 11', 'Scene 12']);
+  });
+});
+
+describe('ConfigScenes act order', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('stops when the act chain loops back on itself', async () => {
+    const names = await listedScenes(loopedActs(), [scene(21, 2), scene(31, 3)]);
+
+    expect(names).toEqual(['Scene 21', 'Scene 31']);
   });
 });
 

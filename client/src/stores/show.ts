@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import log from 'loglevel';
+import { walkChain } from '@/js/chainUtils';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
 import { sendWrite } from '@/js/sendWrite';
@@ -152,19 +153,14 @@ export const useShowStore = defineStore('show', {
       const sceneById: Record<number, Scene> = Object.fromEntries(
         state.sceneList.map((s) => [s.id, s])
       );
-      const scenes: Scene[] = [];
-      let currentAct: Act | null = actById[currentShow.first_act_id] ?? null;
-      while (currentAct != null) {
-        let currentScene: Scene | null =
-          currentAct.first_scene == null ? null : (sceneById[currentAct.first_scene] ?? null);
-        while (currentScene != null) {
-          scenes.push(currentScene);
-          currentScene =
-            currentScene.next_scene == null ? null : (sceneById[currentScene.next_scene] ?? null);
-        }
-        currentAct = currentAct.next_act == null ? null : (actById[currentAct.next_act] ?? null);
-      }
-      return scenes;
+      const acts = walkChain(actById[currentShow.first_act_id], (act) =>
+        act.next_act == null ? null : actById[act.next_act]
+      );
+      return acts.flatMap((act) =>
+        walkChain(act.first_scene == null ? null : sceneById[act.first_scene], (scene) =>
+          scene.next_scene == null ? null : sceneById[scene.next_scene]
+        )
+      );
     },
 
     micConflicts(state): MicConflictResult {
