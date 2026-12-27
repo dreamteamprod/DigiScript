@@ -115,6 +115,17 @@ test('can navigate to page via Go to Page dialog', async () => {
   await waitForModalClosed(page);
 });
 
+test('Go to Page refuses a fractional page number', async () => {
+  await page.click('button:has-text("Go to Page")');
+  await waitForModal(page, 'Go to Page');
+  await page.fill('.modal.show input[type="number"]', '1.5');
+  await confirmModal(page);
+  await expect(page.locator('.modal.show [data-testid="page-error"]')).toBeVisible();
+  await expect(page.getByText('Current Page: 1')).toBeVisible();
+  await page.locator('.modal.show .btn-close').click();
+  await waitForModalClosed(page);
+});
+
 // ── Save script ────────────────────────────────────────────────────────────
 
 test('saves a dialogue line to the script', async () => {

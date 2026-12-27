@@ -23,7 +23,7 @@ from models.script import (
     ScriptLineRevisionAssociation,
 )
 from utils.script.line_helpers import create_new_line, validate_line
-from utils.script.line_to_ydoc import numeric_page_keys
+from utils.script.line_to_ydoc import is_usable_page, numeric_page_keys
 
 
 if TYPE_CHECKING:
@@ -468,9 +468,9 @@ def _save_changed_line(
     curr_line = curr_assoc.line
     old_line_id = curr_line.id
     ctx.changed_pages.add(ctx.page_number)
-    # A line moved between pages leaves its old page too. `page` is
-    # nullable on legacy rows; a NULL is not a page anyone can be told about.
-    if curr_line.page is not None:
+    # A line moved between pages leaves its old page too. Legacy rows can hold
+    # NULL or a number below 1, which is not a page anyone can be told about.
+    if is_usable_page(curr_line.page):
         ctx.changed_pages.add(curr_line.page)
     _, line_object = create_new_line(
         session, ctx.revision, line_dict, previous_line, with_association=False
@@ -480,6 +480,16 @@ def _save_changed_line(
         f"Y.Doc _id is still {ydoc_id_str!r} — needs patching."
     )
     curr_assoc.line = line_object
+    # The line before this one in the draft is not always the one before it in the
+    # DB (it may be about to be deleted), and that one must stop pointing at the old
+    # line too. Other revisions can share the old line, so theirs are left alone.
+    for assoc in session.scalars(
+        select(ScriptLineRevisionAssociation).where(
+            ScriptLineRevisionAssociation.revision_id == ctx.revision.id,
+            ScriptLineRevisionAssociation.next_line_id == old_line_id,
+        )
+    ).all():
+        assoc.next_line = line_object
     if previous_line:
         previous_line.next_line = line_object
         curr_assoc.previous_line = previous_line.line
@@ -591,10 +601,12 @@ def _unlink_deleted_neighbours(
     # The next neighbour now follows our previous line (None if we had none); the
     # previous neighbour now precedes our next line (None if we had none). The
     # next side is updated first, as in the PATCH handler.
-    if next_assoc:
+    # Only a neighbour still pointing here is bridged: pass 1 may already have
+    # linked it past this line, and these pointers would then be out of date.
+    if next_assoc and next_assoc.previous_line_id == assoc.line_id:
         next_assoc.previous_line = assoc.previous_line
         session.flush()
-    if prev_assoc:
+    if prev_assoc and prev_assoc.next_line_id == assoc.line_id:
         prev_assoc.next_line = next_assoc.line if next_assoc else None
         session.flush()
 
@@ -629,8 +641,28 @@ def _delete_line_association(
             CueAssociation.cleanup_orphaned_cue(session, cue_id)
 
 
+def _displayed_page(ctx: _PageSaveContext, assoc: ScriptLineRevisionAssociation) -> int:
+    """The page a stored line belongs to, as ``build_ydoc`` would place it.
+
+    That is its own page if usable, otherwise the page of the nearest line before it
+    which has one, otherwise page 1.
+    """
+    seen: set[int] = set()
+    while assoc is not None and assoc.line_id not in seen:
+        seen.add(assoc.line_id)
+        if is_usable_page(assoc.line.page):
+            return assoc.line.page
+        assoc = ctx.session.get(
+            ScriptLineRevisionAssociation, (ctx.revision.id, assoc.previous_line_id)
+        )
+    return 1
+
+
 def _delete_marked_lines(ctx: _PageSaveContext, deleted_line_ids: list[int]) -> None:
-    """Pass 2: delete lines marked as deleted that belong to this page."""
+    """Pass 2: delete lines marked as deleted that belong to this page.
+
+    A marked line with no usable page belongs to none, so is deleted here too.
+    """
     session = ctx.session
     log = get_logger()
     page_number = ctx.page_number
@@ -646,7 +678,9 @@ def _delete_marked_lines(ctx: _PageSaveContext, deleted_line_ids: list[int]) -> 
             )
             continue
         line = session.get(ScriptLine, deleted_id)
-        if not line or line.page != page_number:
+        # A line with no usable page is on no page of its own, so whichever page
+        # is saved first deletes it
+        if not line or (is_usable_page(line.page) and line.page != page_number):
             log.debug(
                 f"  [del] Skipping deleted_id={deleted_id}: "
                 f"line={'not found' if not line else f'page={line.page} != {page_number}'}"
@@ -662,7 +696,8 @@ def _delete_marked_lines(ctx: _PageSaveContext, deleted_line_ids: list[int]) -> 
             )
             continue
         log.debug(f"  [del] Deleting line id={deleted_id} from page {page_number}")
-        ctx.changed_pages.add(page_number)
+        # Not always page_number; read before unlinking changes the neighbours
+        ctx.changed_pages.add(_displayed_page(ctx, assoc))
 
         _unlink_deleted_neighbours(ctx, assoc)
         _delete_line_association(ctx, assoc)
@@ -691,7 +726,7 @@ def _save_script_page(
     - Unchanged existing lines: update linked-list pointers only (bridges
       over gaps left by deleted lines).
 
-    **Pass 2** — deleted lines that belong to this page:
+    **Pass 2** — deleted lines that belong to this page, or have no usable page:
     - Update neighbour pointers, delete ``CueAssociation`` records, delete
       the ``ScriptLineRevisionAssociation``, run orphan cleanup.
 
