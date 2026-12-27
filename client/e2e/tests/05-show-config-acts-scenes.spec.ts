@@ -66,12 +66,22 @@ test('Acts tab is visible', async () => {
 });
 
 test('creates Act 1', async () => {
+  // Another client on the show page is told that the show now has a first act (#1716)
+  const watcher = await ctx.newPage();
+  await watcher.goto(`${UI_BASE}/show-config`);
+  await waitForAppReady(watcher);
+  const firstAct = watcher.locator('tr', { has: watcher.locator('th:text-is("First Act Id")') });
+  await expect(firstAct).toBeVisible();
+  const before = await firstAct.locator('td').innerText();
+
   await page.click('button:has-text("New Act")');
   await waitForModal(page, 'New Act');
   await page.fill('.modal.show input[type="text"]', 'Act 1');
   await confirmModal(page);
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("Act 1")').first()).toBeVisible();
+  await expect(firstAct.locator('td')).not.toHaveText(before);
+  await watcher.close();
 });
 
 test('creates Act 2', async () => {
@@ -318,12 +328,18 @@ test("deleting the show's first act promotes the next one", async () => {
   });
   const firstAct = page.locator('tr', { has: page.locator('th:text-is("First Act Id")') });
 
-  // Put a temporary act in front of Act 1 and make it the show's first act
+  // Put a temporary act in front of Act 1. While Act 1 is the show's first act it can't be
+  // given a previous act (#1717), so the new act has to be made the first act beforehand.
   await createTempAct();
+  await waitForToastsToClear(page);
   await actRow.locator('button:has-text("Edit")').click();
   await waitForModal(page, 'Edit Act');
   await page.selectOption('#edit-previous-act-input', { label: 'Temp Act' });
   await confirmModal(page);
+  await expect(
+    page.locator('.v-toast__item', { hasText: "The show's first act cannot have a previous act" })
+  ).toBeVisible();
+  await page.locator('.modal.show .modal-header .btn-close').click();
   await waitForModalClosed(page);
 
   await page.goto(`${UI_BASE}/show-config`);
@@ -338,10 +354,62 @@ test("deleting the show's first act promotes the next one", async () => {
 
   await page.goto(`${UI_BASE}/show-config/acts`);
   await waitForAppReady(page);
+  await actRow.locator('button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit Act');
+  await page.selectOption('#edit-previous-act-input', { label: 'Temp Act' });
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  await waitForToastsToClear(page);
   await deleteTempAct();
   await expect(actRow.locator('td').nth(2)).toHaveText('N/A');
 
   await page.goto(`${UI_BASE}/show-config`);
   await waitForAppReady(page);
   await expect(firstAct.locator('td')).toHaveText(originalFirstAct);
+});
+
+test("an act's first scene cannot be given a previous scene", async () => {
+  const sceneRow = (name: string) =>
+    page.locator('#scene-table tbody tr', {
+      has: page.locator(`td:first-child:text-is("${name}")`),
+    });
+
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  await createTempAct();
+  await page.getByRole('tab', { name: 'Scenes' }).click();
+  for (const name of ['Temp Scene 1', 'Temp Scene 2']) {
+    await page.click('button:has-text("New Scene")');
+    await waitForModal(page, 'New Scene');
+    await page.selectOption('#new-act-input', { label: 'Temp Act' });
+    await page.fill('.modal.show input[type="text"]', name);
+    await confirmModal(page);
+    await waitForModalClosed(page);
+    await expect(sceneRow(name)).toHaveCount(1);
+  }
+  await waitForToastsToClear(page);
+
+  await sceneRow('Temp Scene 1').locator('button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit Scene');
+  await page.selectOption('#edit-previous-scene-input', { label: 'Temp Act: Temp Scene 2' });
+  await confirmModal(page);
+  await expect(
+    page.locator('.v-toast__item', {
+      hasText: "The act's first scene cannot have a previous scene",
+    })
+  ).toBeVisible();
+  await page.locator('.modal.show .modal-header .btn-close').click();
+  await waitForModalClosed(page);
+
+  // Deleting the act takes its scenes with it, and another client's list follows (#1718)
+  const watcher = await ctx.newPage();
+  await watcher.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(watcher);
+  await watcher.getByRole('tab', { name: 'Scenes' }).click();
+  const watched = watcher.locator('#scene-table tbody tr', { hasText: 'Temp Scene' });
+  await expect(watched).toHaveCount(2);
+
+  await deleteTempAct();
+  await expect(watched).toHaveCount(0);
+  await watcher.close();
 });
