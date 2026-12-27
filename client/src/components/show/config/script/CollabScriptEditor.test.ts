@@ -722,6 +722,44 @@ describe('CollabScriptEditor', () => {
     expect(useScriptDraftStore().isDraftActive).toBe(false);
   });
 
+  it('reports an editor status which could not be loaded from an unreachable server', async () => {
+    const { toast } = await import('@/js/toast');
+    vi.mocked(toast.error).mockClear();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+
+    await mountEditor();
+    vi.unstubAllGlobals();
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('editor status'));
+  });
+
+  it('gives up the cut lock when the status refresh keeps failing', async () => {
+    const { toast } = await import('@/js/toast');
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+    // The server grants the lock, but this client cannot find that out
+    sendObj.mockImplementation(() => true);
+    sendObj.mockClear();
+    vi.useFakeTimers();
+
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Cuts')!
+      .trigger('click');
+    // As the server's GET_SCRIPT_CONFIG_STATUS message does
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('cutting has been stopped'));
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+    expect(useScriptConfigStore().cutMode).toBe(false);
+  });
+
   it('is chosen by the server setting', () => {
     const system = useSystemStore();
     expect(system.isCollabScriptEditing).toBe(true);

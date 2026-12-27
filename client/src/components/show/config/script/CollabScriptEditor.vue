@@ -1190,13 +1190,14 @@ function discardAndStop(): void {
   }
 }
 
+// Set on unmount, as a mount still loading carries on afterwards and nothing would
+// then make it leave a room it joined (#1680).
+let closed = false;
+
 // Join if not already in the room; otherwise just ask the server to re-evaluate our
 // role (editor vs viewer) from the current is_editor flag, without tearing down the
 // already-synced Y.Doc — used both for the first join (any role) and for every later
 // isEditor transition while we stay on the page (Phase 4 Step A).
-// Set on unmount, as a mount still loading carries on afterwards and nothing would
-// then make it leave a room it joined (#1680).
-let closed = false;
 function retryJoin(): void {
   if (closed) return;
   if (draftStore.isDraftActive) {
@@ -1487,7 +1488,12 @@ onMounted(async () => {
     ['characters', showStore.getCharacterList()],
     ['character groups', showStore.getCharacterGroupList()],
     ['stage direction styles', scriptStore.getStageDirectionStyles()],
-    ['editor status', scriptConfigStore.getScriptConfigStatus()],
+    [
+      'editor status',
+      scriptConfigStore.getScriptConfigStatus().then((ok) => {
+        if (!ok) throw new Error('No script config status');
+      }),
+    ],
   ];
   const [results] = await Promise.all([
     Promise.allSettled(referenceLoads.map(([, load]) => load)),

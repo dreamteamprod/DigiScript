@@ -1225,7 +1225,9 @@ onMounted(async () => {
     showStore.getCharacterList(),
     showStore.getCharacterGroupList(),
     scriptStore.getStageDirectionStyles(),
-    scriptConfigStore.getScriptConfigStatus(),
+    scriptConfigStore.getScriptConfigStatus().then((ok) => {
+      if (!ok) toast.error('Could not load editor status — try refreshing the page');
+    }),
     loadForDisplay(),
   ]);
 

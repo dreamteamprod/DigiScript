@@ -6,6 +6,8 @@ import { useScriptStore } from '@/stores/script';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
 import { useWebSocket } from '@/composables/useWebSocket';
 
+const STATUS_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
+
 /**
  * The working list of cuts, shared by both script editors.
  *
@@ -20,8 +22,6 @@ import { useWebSocket } from '@/composables/useWebSocket';
  * :param leaveCutMode: gives up a held lock and leaves cut mode. Resolves to false if it
  *     could not.
  */
-const STATUS_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
-
 export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promise<boolean>) {
   const scriptStore = useScriptStore();
   const scriptConfigStore = useScriptConfigStore();

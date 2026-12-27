@@ -586,6 +586,30 @@ describe('ScriptEditor', () => {
       expect(useScriptConfigStore().cutMode).toBe(false);
     });
 
+    it('gives up the cut lock when the status refresh keeps failing', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+      vi.useFakeTimers();
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Cuts')!
+        .trigger('click');
+      // As the server's GET_SCRIPT_CONFIG_STATUS message does
+      await useScriptConfigStore().getScriptConfigStatus();
+      await vi.advanceTimersByTimeAsync(10_000);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('cutting has been stopped'));
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+      expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
     it('keeps the lock while an earlier editor is still saving cuts', async () => {
       vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
       const w = await mountInCutMode('me');
