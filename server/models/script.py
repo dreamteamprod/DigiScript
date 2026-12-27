@@ -410,7 +410,10 @@ class CompiledScript(db.Model):
                 try:
                     associations = load_page(session, revision.id, current_page)
                 except LineOrderError as exc:
-                    get_logger().error(str(exc))
+                    get_logger().error(
+                        f"Not compiling revision {revision.id}, page {current_page}: "
+                        f"{exc}"
+                    )
                     return
                 lines = [line_schema.dump(a.line) for a in associations]
                 page_info[current_page] = lines

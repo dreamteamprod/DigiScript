@@ -671,7 +671,8 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         self.assertEqual("COLLAB_ERROR", response_data["ACTION"])
         self.assertEqual(
             "The line order of this script is broken: 2 lines are marked as the "
-            "first line of the script (on pages: 1).",
+            "first line of the script (on pages: 1). Nothing has been changed, but "
+            "it can't be edited collaboratively until this is fixed.",
             response_data["DATA"]["error"],
         )
 

@@ -18,12 +18,23 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 
+PAGE_ORDER_ERROR = "Failed to establish page line order"
+
+
 class LineOrderError(ValueError):
     """The stored line order is too broken to be read or changed."""
 
 
 class BrokenScriptError(LineOrderError):
-    """A revision's whole line order is broken. The message is shown to the user."""
+    """A revision's whole line order is broken. The message is shown to the user.
+
+    :param message: What the user is told.
+    :param problem: What is wrong with the order.
+    """
+
+    def __init__(self, message: str, problem: str):
+        super().__init__(message)
+        self.problem = problem
 
 
 def _association(
@@ -55,7 +66,8 @@ def load_page(
     """The lines of one page, in order.
 
     A page's first line is one with no line before it, or whose line before is on
-    another page. Lines without a usable page number are looked past.
+    another page. Lines without a usable page number are looked past when finding
+    it, but the page is only read up to the next of them.
 
     :raises LineOrderError: If the page has more than one first line.
     """
@@ -67,7 +79,7 @@ def load_page(
     ).all()
     firsts = [a for a in associations if _page_before(session, revision_id, a) != page]
     if len(firsts) > 1:
-        raise LineOrderError("Failed to establish page line order")
+        raise LineOrderError(PAGE_ORDER_ERROR)
 
     lines = []
     seen = set()
@@ -111,7 +123,7 @@ def page_neighbours(
             return None
         found = load_page(session, revision_id, number)
         if not found:
-            raise LineOrderError("Failed to establish page line order")
+            raise LineOrderError(PAGE_ORDER_ERROR)
         return found
 
     if earlier := nearest(func.max, ScriptLine.page < page):
@@ -135,7 +147,7 @@ def link_lines(
     before = _association(session, revision_id, before_id)
     after = _association(session, revision_id, after_id)
     if (before_id and not before) or (after_id and not after):
-        raise LineOrderError("Failed to establish page line order")
+        raise LineOrderError(PAGE_ORDER_ERROR)
 
     chain = [a for a in (before, *lines, after) if a is not None]
     if not chain:
@@ -165,27 +177,41 @@ def find_order_problem(
     if not by_id:
         return None
 
-    def pages_of(line_ids) -> str:
-        pages = sorted({by_id[i][2] for i in line_ids if by_id[i][2] is not None})
-        return ", ".join(str(page) for page in pages) or "unknown"
-
     firsts = [line_id for line_id, line in by_id.items() if line[0] is None]
     if len(firsts) != 1:
         return (
             f"{len(firsts)} lines are marked as the first line of the script "
-            f"(on pages: {pages_of(firsts)})"
+            f"(on pages: {_pages_of(by_id, firsts)})"
         )
+    return _walk_problem(by_id, firsts[0])
 
+
+def _pages_of(by_id: dict, line_ids) -> str:
+    """The page numbers of some lines, for a message."""
+    pages = sorted({by_id[i][2] for i in line_ids if by_id[i][2] is not None})
+    return ", ".join(str(page) for page in pages) or "unknown"
+
+
+def _walk_problem(by_id: dict, first: int) -> str | None:
+    """Follow the chain from its first line, and explain what is wrong with it.
+
+    :param by_id: ``{line_id: (previous_line_id, next_line_id, page)}``
+    """
     seen: set[int] = set()
     previous = None
     highest = 0
-    current = firsts[0]
+    current = first
     while current is not None:
         if current in seen or current not in by_id:
-            return f"the line order loops or breaks on page {pages_of([previous])}"
+            return (
+                f"the line order loops or breaks on page {_pages_of(by_id, [previous])}"
+            )
         previous_id, next_id, page = by_id[current]
         if previous_id != previous:
-            return f"the lines on page {pages_of([current])} are not linked both ways"
+            return (
+                f"the lines on page {_pages_of(by_id, [current])} are not linked "
+                "both ways"
+            )
         if page is not None and page >= 1:
             if page < highest:
                 return f"a line on page {page} comes after a line on page {highest}"
@@ -197,7 +223,7 @@ def find_order_problem(
         missed = by_id.keys() - seen
         return (
             f"{len(missed)} lines are cut off from the rest of the script "
-            f"(on pages: {pages_of(missed)})"
+            f"(on pages: {_pages_of(by_id, missed)})"
         )
     return None
 
@@ -220,4 +246,8 @@ def check_revision(session: Session, revision_id: int) -> None:
         ).all()
     )
     if problem:
-        raise BrokenScriptError(f"The line order of this script is broken: {problem}.")
+        raise BrokenScriptError(
+            f"The line order of this script is broken: {problem}. Nothing has been "
+            "changed, but it can't be edited collaboratively until this is fixed.",
+            problem,
+        )

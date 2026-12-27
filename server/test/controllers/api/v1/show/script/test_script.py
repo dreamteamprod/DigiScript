@@ -2965,3 +2965,102 @@ class TestPagesAroundLinesWithoutAPage(_LineOrderTestSetup):
                         for page, lines in compiled.items()
                     },
                 )
+
+
+class TestRejectedRequestsChangeNothing(_LineOrderTestSetup):
+    """A request is applied in one go or not at all."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(200, self._post(1, "A", "B", "C").code)
+
+    def _rows(self):
+        with self._app.get_db().sessionmaker() as session:
+            return (
+                set(session.scalars(select(ScriptLine.id))),
+                {
+                    (c.line_id, c.cue_id)
+                    for c in session.scalars(select(CueAssociation))
+                },
+                set(session.scalars(select(ScriptCuts.line_part_id))),
+            )
+
+    def _add_cue_and_cut(self, line_id):
+        with self._app.get_db().sessionmaker() as session:
+            cue_type = CueType(show_id=self.show_id, prefix="LX", description="")
+            session.add(cue_type)
+            session.flush()
+            cue = Cue(cue_type_id=cue_type.id, ident="1")
+            session.add(cue)
+            session.flush()
+            session.add(
+                CueAssociation(
+                    revision_id=self.revision_id, line_id=line_id, cue_id=cue.id
+                )
+            )
+            part = session.scalars(
+                select(ScriptLinePart).where(ScriptLinePart.line_id == line_id)
+            ).one()
+            session.add(ScriptCuts(revision_id=self.revision_id, line_part_id=part.id))
+
+    def test_invalid_line_after_a_new_one(self):
+        """With nothing else changed, a partial save would commit cleanly and
+        leave page 1 with two first lines."""
+        lines = [
+            *self._page(1),
+            self._make_line(1, None, text="New"),
+            self._make_line(1, None, parts=0),
+        ]
+        before = self._rows()
+
+        response = self._patch(1, lines, added=[3, 4])
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(before, self._rows())
+        self._assert_script(p1=["A", "B", "C"])
+
+    def test_invalid_line_after_other_changes(self):
+        a, b, c = self._page(1)
+        self._add_cue_and_cut(a["id"])
+        self._add_cue_and_cut(b["id"])
+        before = self._rows()
+        a["line_parts"][0]["line_text"] = "Edited"
+        invalid = self._make_line(1, None, parts=0)
+
+        response = self._patch(
+            1,
+            [a, b, c, self._make_line(1, None, text="New"), invalid],
+            updated=[0],
+            deleted=[1],
+            added=[3, 4],
+        )
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(before, self._rows())
+        self._assert_script(p1=["A", "B", "C"])
+
+    def test_page_which_can_only_be_partly_read(self):
+        """A line the page's order doesn't reach must not be relinked around."""
+        lines = self._page(1)
+        with self._app.get_db().sessionmaker() as session:
+            session.get(
+                ScriptLineRevisionAssociation, (self.revision_id, lines[0]["id"])
+            ).next_line_id = None
+
+        response = self._patch(1, lines[:1])
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(
+            "Failed to establish page line order",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+
+    def test_posting_a_page_after_an_empty_one(self):
+        response = self._post(3, "Too far")
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(
+            "Previous page does not contain any lines",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self._assert_script(p1=["A", "B", "C"])

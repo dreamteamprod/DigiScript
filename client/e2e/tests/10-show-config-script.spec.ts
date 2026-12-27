@@ -15,6 +15,7 @@ import {
   selectLines,
   expectCardLineKeyboardNavigation,
   expectUnreachableToast,
+  saveClassicScript,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -168,15 +169,7 @@ test('saves a dialogue line to the script', async () => {
   await page.locator('button:has-text("Done")').first().click();
   await expect(page.locator('button:has-text("Done")')).not.toBeVisible({ timeout: 5_000 });
 
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await waitForModal(page, 'Saving Script');
-  // The "Saving Script" modal is ok-only and stays open until the user clicks OK.
-  // Wait for save to finish (footer OK button appears when savingInProgress = false).
-  await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
-    timeout: 15_000,
-  });
-  await confirmModal(page);
-  await waitForModalClosed(page);
+  await saveClassicScript(page);
 
   await expect(
     page.locator('.viewable-line').filter({ hasText: 'To be or not to be' })
@@ -1195,13 +1188,7 @@ test('dialogue line with removed part saves correctly', async () => {
   await lineEditor.locator('button:has-text("Done")').click();
   await expect(page.locator('button:has-text("Done")')).not.toBeVisible({ timeout: 5_000 });
 
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await waitForModal(page, 'Saving Script');
-  await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
-    timeout: 15_000,
-  });
-  await confirmModal(page);
-  await waitForModalClosed(page);
+  await saveClassicScript(page);
 
   await expect(
     page.locator('.viewable-line').filter({ hasText: 'Surviving part text' })

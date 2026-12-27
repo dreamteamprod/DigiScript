@@ -31,7 +31,7 @@ from models.script_draft import ScriptDraft
 from models.session import Session
 from models.user import User
 from utils.database import DigiDBSession
-from utils.script.line_order import check_revision
+from utils.script.line_order import BrokenScriptError, check_revision
 from utils.script.line_to_ydoc import (
     backfill_uids,
     build_ydoc,
@@ -465,7 +465,15 @@ class ScriptRoom:
                 )
                 # Better to refuse the save than to store lines which can't be read back
                 session.flush()
-                check_revision(session, revision.id)
+                try:
+                    check_revision(session, revision.id)
+                except BrokenScriptError as exc:
+                    # The stored script is fine; it is the result which would not be
+                    raise BrokenScriptError(
+                        f"Not saved: saving this draft would break the line order "
+                        f"({exc.problem}). Your changes are still in the draft.",
+                        exc.problem,
+                    ) from exc
 
                 log.info(
                     f"save_draft: revision={self.revision_id} commit starting. "
@@ -474,6 +482,15 @@ class ScriptRoom:
                 )
                 # Sorted before the commit so bookkeeping can never fail after it.
                 saved_pages = sorted(changed_pages)
+                # The row goes with the save: a draft which outlived it names lines
+                # by ids the save replaced, and loading it would add them again
+                draft = session.scalar(
+                    select(ScriptDraft).where(
+                        ScriptDraft.revision_id == self.revision_id
+                    )
+                )
+                if draft:
+                    session.delete(draft)
                 session.commit()
             except BaseException:
                 session.rollback()
@@ -717,7 +734,7 @@ class RoomManager:
         4. Broadcast ``SCRIPT_SAVED`` to all clients.
         5. Broadcast ``SCRIPT_PAGE_CHANGED`` for each changed page, so clients
            caching script pages reload them.
-        6. Delete the draft file + DB record.
+        6. Delete the draft file (step 2 deleted its DB record).
         Script compilation is scheduled fire-and-forget after the lock is
         released — it doesn't touch any state the lock protects.
 
@@ -789,11 +806,9 @@ class RoomManager:
                         f"revision {room.revision_id}"
                     )
 
-            # Remove draft file and DB record (no longer needed after DB save). The
-            # ScriptLine changes above already committed, so a failure here does not
-            # undo the save — but it leaves the ScriptDraft row in place, which keeps
-            # the revision reporting as locked (see `_revision_is_locked`). Surface
-            # that to the requester rather than letting it propagate silently.
+            # Remove the draft file; the save removed its DB record. A failure here
+            # does not undo the save, and a file with no record is never loaded, but
+            # surface it to the requester rather than letting it propagate silently.
             try:
                 await self._delete_draft(room.revision_id)
             except Exception:
@@ -808,8 +823,8 @@ class RoomManager:
                         "ACTION": "COLLAB_ERROR",
                         "DATA": {
                             "error": (
-                                "Save succeeded but draft cleanup failed; the "
-                                "revision may still show as locked"
+                                "Save succeeded, but the old draft file could not "
+                                "be removed"
                             )
                         },
                     },

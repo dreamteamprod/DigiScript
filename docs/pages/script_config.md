@@ -270,7 +270,7 @@ Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts eac
 
 DigiScript stores which line follows which across the whole script. Older versions could, in some cases, leave this order broken. When DigiScript is upgraded it repairs the revisions where the correct order can be worked out. Any it cannot work out are left unchanged, and each is named in the server log with its show, revision number and page numbers.
 
-A revision which is still broken cannot be edited collaboratively: clicking **Edit** shows **The line order of this script is broken**, with what is wrong and on which pages. In the classic editor, an affected page may fail to load or to save. If the revision has a saved draft, you can discard it on the Revisions tab.
+A revision which is still broken cannot be edited collaboratively: clicking **Edit** shows **The line order of this script is broken**, with what is wrong and on which pages. In the classic editor, an affected page may fail to load or to save. With collaborative editing enabled, a saved draft can be discarded on the Revisions tab.
 
 The classic editor also refuses to save a page which was changed since you loaded it, and shows **Unable to save script**. Reload the page and make your changes again.
 

@@ -8,8 +8,11 @@ save which replaced the first line (#1707), by PATCH (#1684), or by posting an
 emptied page 1 again (#1677).
 
 Lines joined by their next pointers are kept together. Separate runs of lines are
-ordered by page number, if no two share a page. Otherwise the order is unknown:
-the revision is left as it is, and reported. No line is ever removed.
+ordered by page number, if their page ranges don't overlap. Otherwise the order is
+unknown: the revision is left as it is, and reported. No line is ever removed.
+
+Compiled scripts which are stale, after a repair or because a page is missing,
+are dropped.
 """
 
 import logging

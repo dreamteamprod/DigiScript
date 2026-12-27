@@ -7,6 +7,8 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
+from utils.script.line_order import find_order_problem
+
 
 VERSIONS_DIR = os.path.join(
     os.path.dirname(__file__), "..", "..", "..", "alembic_config", "versions"
@@ -24,9 +26,11 @@ def _load_migration():
 
 
 class TestRepairScriptLineOrderMigration(TestCase):
-    def _upgrade(self, lines):
+    def _upgrade(self, lines, second_revision=None):
         """
         :param lines: ``{line_id: (page, previous_line_id, next_line_id)}``
+        :param second_revision: The same for a second revision sharing those lines.
+            The results are still those of the first.
         :returns: The same mapping after the migration, and whether the revision
             still has a compiled script
         """
@@ -62,17 +66,33 @@ class TestRepairScriptLineOrderMigration(TestCase):
                         ),
                         {"i": line_id, "n": next_, "p": previous},
                     )
+                if second_revision:
+                    conn.execute(
+                        sa.text("INSERT INTO script_revisions VALUES (2, 1, 4)")
+                    )
+                    conn.execute(sa.text("INSERT INTO compiled_scripts VALUES (2)"))
+                    for line_id, (_, previous, next_) in second_revision.items():
+                        conn.execute(
+                            sa.text(
+                                "INSERT INTO script_line_revision_association "
+                                "VALUES (2, :i, :n, :p)"
+                            ),
+                            {"i": line_id, "n": next_, "p": previous},
+                        )
                 with Operations.context(MigrationContext.configure(conn)):
                     module.upgrade()
                 rows = conn.execute(
                     sa.text(
                         "SELECT a.line_id, l.page, a.previous_line_id, a.next_line_id "
                         "FROM script_line_revision_association a "
-                        "JOIN script_lines l ON l.id = a.line_id"
+                        "JOIN script_lines l ON l.id = a.line_id "
+                        "WHERE a.revision_id = 1"
                     )
                 ).all()
                 compiled = conn.execute(
-                    sa.text("SELECT COUNT(*) FROM compiled_scripts")
+                    sa.text(
+                        "SELECT COUNT(*) FROM compiled_scripts WHERE revision_id = 1"
+                    )
                 ).scalar()
             engine.dispose()
         return {r[0]: (r[1], r[2], r[3]) for r in rows}, bool(compiled)
@@ -89,6 +109,13 @@ class TestRepairScriptLineOrderMigration(TestCase):
             for i, line_id in enumerate(order)
         }
         self.assertEqual(expected, repaired)
+        # The migration and the runtime check have to agree on what is sound
+        self.assertIsNone(
+            find_order_problem(
+                (line_id, previous, next_, page)
+                for line_id, (page, previous, next_) in repaired.items()
+            )
+        )
         self.assertFalse(compiled, "A compiled copy of the old order is stale")
 
     def _assert_reported(self, lines, pages):
@@ -157,3 +184,30 @@ class TestRepairScriptLineOrderMigration(TestCase):
 
     def test_unlinked_line_with_no_page(self):
         self._assert_reported({1: (None, None, None), 2: (1, None, None)}, "1")
+
+    def test_overlapping_runs(self):
+        for name, lines in {
+            "one inside another": {
+                1: (1, None, 2),
+                2: (3, 1, None),
+                3: (2, None, None),
+            },
+            "sharing a boundary page": {
+                1: (1, None, 2),
+                2: (2, 1, None),
+                3: (2, None, None),
+            },
+        }.items():
+            with self.subTest(name):
+                pages = "1, 2, 3" if name == "one inside another" else "1, 2"
+                self._assert_reported(lines, pages)
+
+    def test_another_revision_sharing_the_lines_is_untouched(self):
+        # Revision 1 is sound; revision 2 shares its lines and has two first lines
+        other = {1: (1, None, None), 3: (2, None, None)}
+        sound = {1: (1, None, 2), 2: (1, 1, 3), 3: (2, 2, None)}
+
+        repaired, compiled = self._upgrade(sound, other)
+
+        self.assertEqual(sound, repaired)
+        self.assertTrue(compiled)

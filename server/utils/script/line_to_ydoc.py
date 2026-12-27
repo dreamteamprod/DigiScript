@@ -346,8 +346,9 @@ def _restore_stored_lines(
     """Put the revision's lines back into the draft, in their stored order.
 
     Takes the ones filed under a stray page out of *stray*. Lines the draft holds
-    nowhere were lost when the old builder replaced a page array, and are rebuilt
-    from the database unless the draft records them as deleted.
+    nowhere were lost when it was built (by the old builder replacing a page array,
+    or from a broken line order), and are rebuilt from the database unless the
+    draft records them as deleted.
     """
     previous: str | None = None
     for entry in _walk_linked_list(script_data, revision_id):

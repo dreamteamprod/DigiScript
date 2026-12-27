@@ -36,6 +36,7 @@ import {
   expectUnreachableToast,
   waitForToastsToClear,
   expectRejectedToast,
+  saveClassicScript,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -573,13 +574,7 @@ test('seeds the compact show with a script and cues', async ({ request }) => {
   await leaderPage.getByTestId('bulk-scene-select').selectOption({ label: 'Scene 2' });
   await confirmModal(leaderPage);
   await waitForModalClosed(leaderPage);
-  await leaderPage.getByRole('button', { name: 'Save', exact: true }).click();
-  await waitForModal(leaderPage, 'Saving Script');
-  await expect(leaderPage.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
-    timeout: 15_000,
-  });
-  await confirmModal(leaderPage);
-  await waitForModalClosed(leaderPage);
+  await saveClassicScript(leaderPage);
 
   await leaderPage.goto(`${UI_BASE}/show-config/cues`);
   await waitForAppReady(leaderPage);

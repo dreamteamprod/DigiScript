@@ -7,6 +7,7 @@ from tornado import escape
 from tornado.ioloop import IOLoop
 
 from controllers.api.constants import ERROR_SHOW_NOT_FOUND
+from digi_server.logger import get_logger
 from models.cue import CueAssociation
 from models.script import (
     CompiledScript,
@@ -21,6 +22,7 @@ from rbac.role import Role
 from schemas.schemas import ScriptLineSchema
 from utils.script.line_helpers import create_new_line, validate_line
 from utils.script.line_order import (
+    PAGE_ORDER_ERROR,
     LineOrderError,
     link_lines,
     load_page,
@@ -72,6 +74,7 @@ class ScriptController(BaseAPIController):
                 try:
                     associations = load_page(session, revision.id, page)
                 except LineOrderError as exc:
+                    self._log_line_order_error(revision.id, page, exc)
                     self.set_status(400)
                     self.finish({"message": str(exc)})
                     return
@@ -107,6 +110,10 @@ class ScriptController(BaseAPIController):
             return None
 
         return page_number
+
+    @staticmethod
+    def _log_line_order_error(revision_id, page, error):
+        get_logger().error(f"Revision {revision_id}, page {page}: {error}")
 
     @staticmethod
     def _validate_line(show, line_json, page):
@@ -173,7 +180,8 @@ class ScriptController(BaseAPIController):
                     previous_page = (
                         load_page(session, revision.id, page - 1) if page > 1 else []
                     )
-                except LineOrderError:
+                except LineOrderError as exc:
+                    self._log_line_order_error(revision.id, page - 1, exc)
                     self.set_status(400)
                     await self.finish(
                         {
@@ -209,6 +217,7 @@ class ScriptController(BaseAPIController):
                     link_lines(session, revision.id, before_id, new_lines, after_id)
                 except LineOrderError as exc:
                     session.rollback()
+                    self._log_line_order_error(revision.id, page, exc)
                     self.set_status(400)
                     await self.finish({"message": str(exc)})
                     return
@@ -355,7 +364,7 @@ class ScriptController(BaseAPIController):
                 try:
                     stored = load_page(session, revision.id, page)
                     if len(stored) != len(page_ids):
-                        raise LineOrderError("Failed to establish page line order")
+                        raise LineOrderError(PAGE_ORDER_ERROR)
 
                     # The page is relinked from the request, so it must hold each of
                     # the page's lines once, in order. Any line without an id is new,
@@ -391,6 +400,7 @@ class ScriptController(BaseAPIController):
                         session, revision.id, page, stored
                     )
                 except LineOrderError as exc:
+                    self._log_line_order_error(revision.id, page, exc)
                     self.set_status(400)
                     await self.finish({"message": str(exc)})
                     return
@@ -447,6 +457,7 @@ class ScriptController(BaseAPIController):
                     link_lines(session, revision.id, before_id, page_lines, after_id)
                 except LineOrderError as exc:
                     session.rollback()
+                    self._log_line_order_error(revision.id, page, exc)
                     self.set_status(400)
                     await self.finish({"message": str(exc)})
                     return

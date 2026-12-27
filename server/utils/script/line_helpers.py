@@ -50,9 +50,8 @@ def create_new_line(
 ) -> tuple[ScriptLineRevisionAssociation | None, ScriptLine]:
     """Create a new ``ScriptLine`` and optionally its revision association.
 
-    Mirrors the logic in ``ScriptController._create_new_line``.  Both the
-    REST endpoint and the collaborative save path use this function so the
-    line-creation logic stays in one place.
+    Both the REST endpoints and the collaborative save path use this function so
+    the line-creation logic stays in one place.
 
     :param session: Active SQLAlchemy session.
     :param revision: The target ``ScriptRevision``.
@@ -63,7 +62,7 @@ def create_new_line(
     :param with_association: When ``True`` (default) a
         ``ScriptLineRevisionAssociation`` is created and its pointers set.
         Pass ``False`` when the caller will manage the association itself
-        (e.g. the PATCH "updated" branch).
+        (e.g. when replacing an edited line).
     :returns: ``(association_or_None, line_object)`` tuple.
     """
     line_obj = ScriptLine(

@@ -394,3 +394,15 @@ export async function expectRejectedToast(
     route.fulfill({ status: 400, json: { message } })
   );
 }
+
+/** Save in the classic script editor, and dismiss the "Saving Script" modal. */
+export async function saveClassicScript(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await waitForModal(page, 'Saving Script');
+  // The modal is ok-only; its OK button appears once the save has finished
+  await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
+    timeout: 15_000,
+  });
+  await confirmModal(page);
+  await waitForModalClosed(page);
+}

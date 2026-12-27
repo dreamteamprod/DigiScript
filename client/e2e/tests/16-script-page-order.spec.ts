@@ -4,14 +4,7 @@
  * Runs last: it replaces page 1's lines, which earlier specs rely on.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import {
-  UI_BASE,
-  loginAsAdmin,
-  waitForAppReady,
-  waitForModal,
-  confirmModal,
-  waitForModalClosed,
-} from '../helpers.js';
+import { UI_BASE, loginAsAdmin, waitForAppReady, saveClassicScript } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext } from '../docs-shots.js';
 
@@ -66,16 +59,6 @@ async function deleteEveryLine(): Promise<void> {
   await expect(rows()).toHaveCount(0);
 }
 
-async function save(): Promise<void> {
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await waitForModal(page, 'Saving Script');
-  await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
-    timeout: 15_000,
-  });
-  await confirmModal(page);
-  await waitForModalClosed(page);
-}
-
 async function goToPageTwo(): Promise<void> {
   await page.getByRole('button', { name: 'Next Page' }).click();
   await expect(page.getByText('Current Page: 2')).toBeVisible();
@@ -105,21 +88,21 @@ test('adds a line to page 2', async () => {
 
   await goToPageTwo();
   await addDialogue('Line on page two');
-  await save();
+  await saveClassicScript(page);
   await goToPageOne();
 });
 
 test('replacing every line of page 1 keeps page 2', async () => {
   await deleteEveryLine();
   await addDialogue('Rewritten page one');
-  await save();
+  await saveClassicScript(page);
 
   await expectStored('Rewritten page one');
 });
 
 test('page 1 can be emptied and then filled again', async () => {
   await deleteEveryLine();
-  await save();
+  await saveClassicScript(page);
   await page.reload();
   await waitForAppReady(page);
   await goToPageTwo();
@@ -128,7 +111,7 @@ test('page 1 can be emptied and then filled again', async () => {
   await expect(rows()).toHaveCount(0);
 
   await addDialogue('Page one again');
-  await save();
+  await saveClassicScript(page);
 
   await expectStored('Page one again');
 });
