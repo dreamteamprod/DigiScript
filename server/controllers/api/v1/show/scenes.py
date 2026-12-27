@@ -181,7 +181,11 @@ class SceneController(BaseAPIController):
                 session.add(new_scene)
                 session.flush()
 
-                if not new_scene.act.first_scene:
+                # A scene placed after another is not the start of the order
+                sets_first_scene = (
+                    not new_scene.act.first_scene and previous_scene_id is None
+                )
+                if sets_first_scene:
                     new_scene.act.first_scene = new_scene
 
                 session.commit()
@@ -192,6 +196,8 @@ class SceneController(BaseAPIController):
                 )
 
                 await self.application.ws_send_to_all("NOOP", "GET_SCENE_LIST", {})
+                if sets_first_scene:
+                    await self.application.ws_send_to_all("NOOP", "GET_ACT_LIST", {})
 
             else:
                 self.set_status(404)

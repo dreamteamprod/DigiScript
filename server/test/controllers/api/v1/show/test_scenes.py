@@ -272,6 +272,66 @@ class TestSceneChains(DigiScriptTestCase):
             # Ignore the notice that setUp changed the current show
             self.assertEqual(expected, [a for a in sent if a != "SHOW_CHANGED"])
 
+    def test_delete_leaves_followers_in_other_acts_alone(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Scene, self.scenes["D"]).previous_scene_id = self.scenes["B"]
+            session.commit()
+
+        self.assertEqual(200, self._delete("B").code)
+        self.assertEqual(["A", "C"], self._chain(self.act_1))
+        with self._app.get_db().sessionmaker() as session:
+            # D belongs to act 2, so deleting B must not relink it to A
+            self.assertIsNone(session.get(Scene, self.scenes["D"]).previous_scene_id)
+
+    def test_adding_first_scene_of_act_sends_act_list(self):
+        with self._app.get_db().sessionmaker() as session:
+            show_id = session.get(Act, self.act_1).show_id
+            act = Act(show_id=show_id, name="Act 3", interval_after=False)
+            session.add(act)
+            session.commit()
+            act_id = act.id
+
+        previous = None
+        for name, expected in (
+            ("E", ["GET_SCENE_LIST", "GET_ACT_LIST"]),
+            ("F", ["GET_SCENE_LIST"]),
+        ):
+            with patch.object(
+                self._app, "ws_send_to_all", new_callable=AsyncMock
+            ) as send:
+                response = self._request(
+                    "POST",
+                    "/api/v1/show/scene",
+                    {"act_id": act_id, "name": name, "previous_scene_id": previous},
+                )
+            self.assertEqual(200, response.code)
+            previous = tornado.escape.json_decode(response.body)["id"]
+            sent = [call.args[1] for call in send.await_args_list]
+            # Ignore the notice that setUp changed the current show
+            self.assertEqual(expected, [a for a in sent if a != "SHOW_CHANGED"])
+
+    def test_scene_added_after_another_is_not_made_the_first_scene(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, self.act_1).first_scene_id = None
+            session.commit()
+
+        with patch.object(self._app, "ws_send_to_all", new_callable=AsyncMock) as send:
+            response = self._request(
+                "POST",
+                "/api/v1/show/scene",
+                {
+                    "act_id": self.act_1,
+                    "name": "E",
+                    "previous_scene_id": self.scenes["C"],
+                },
+            )
+        self.assertEqual(200, response.code)
+        self.assertNotIn(
+            "GET_ACT_LIST", [call.args[1] for call in send.await_args_list]
+        )
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Act, self.act_1).first_scene_id)
+
     def test_act_of_another_show_rejected(self):
         with self._app.get_db().sessionmaker() as session:
             other = Show(name="Other", script_mode=ShowScriptType.FULL)
