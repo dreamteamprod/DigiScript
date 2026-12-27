@@ -1,15 +1,24 @@
+import json
+import os
+
 import tornado.escape
 from sqlalchemy import select, text
 
 from models.cue import CueType
 from models.mics import Microphone
-from models.script import Script, ScriptRevision
+from models.script import (
+    Script,
+    ScriptCuts,
+    ScriptLine,
+    ScriptLinePart,
+    ScriptRevision,
+)
 from models.session import ShowSession
 from models.show import Act, Character, CharacterGroup, Scene, Show, ShowScriptType
 from models.user import User
 from rbac.role import Role
 from test.conftest import DigiScriptTestCase
-from test.helpers.script_fixtures import mock_active_room
+from test.helpers.script_fixtures import ScriptedShow, mock_active_room
 
 
 class TestShowsController(DigiScriptTestCase):
@@ -715,3 +724,59 @@ class TestShowPatchFirstAct(DigiScriptTestCase):
         response = self._patch(self.first_id)
         self.assertEqual(409, response.code)
         self.assertEqual(("Show", self.first_id), self._stored())
+
+
+class TestShowDeletionOnDisk(ScriptedShow, DigiScriptTestCase):
+    """Deleting a used show, against a database file as a real server has.
+
+    An in-memory database shares one connection between sessions, so it can't show
+    one session being locked out by another's write (#1561).
+    """
+
+    def get_app(self):
+        with open(self.settings_path, encoding="UTF-8") as file_pointer:
+            settings = json.load(file_pointer)
+        settings["db_path"] = "sqlite:///" + os.path.join(self._test_dir, "show.db")
+        with open(self.settings_path, "w", encoding="UTF-8") as file_pointer:
+            json.dump(settings, file_pointer)
+        return super().get_app()
+
+    def test_delete_show_with_script_cues_and_session(self):
+        self.create_scripted_show()
+        # Creating a cue type through the API grants its creator a role on it
+        response = self.request(
+            "POST",
+            "/api/v1/show/cues/types",
+            {"prefix": "SQ", "description": "Sound", "colour": "#000000"},
+        )
+        self.assertEqual(200, response.code, response.body)
+        self.write_page(("1", "X"), ("1", "Y"), ("2", "Z"))
+        self.add_cue(self.current_line_ids()[0])
+        self.new_revision()
+
+        deleted_show_id = self.show_id
+        with self._app.get_db().sessionmaker() as session:
+            line_part_id = session.scalars(select(ScriptLinePart.id)).first()
+            session.add(
+                ScriptCuts(revision_id=self.revision_id, line_part_id=line_part_id)
+            )
+            session.add(
+                ShowSession(
+                    show_id=deleted_show_id, script_revision_id=self.revision_id
+                )
+            )
+            loaded = Show(name="Loaded Show", script_mode=ShowScriptType.FULL)
+            session.add(loaded)
+            session.flush()
+            loaded_id = loaded.id
+        self._app.digi_settings.settings["current_show"].set_value(loaded_id)
+
+        response = self.request("DELETE", f"/api/v1/show?id={deleted_show_id}")
+
+        self.assertEqual(200, response.code, response.body)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Show, deleted_show_id))
+            self.assertEqual([], session.scalars(select(ScriptLine)).all())
+            for table in ("rbac_user_cuetypes", "script_cue_association", "cue"):
+                count = session.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar()
+                self.assertEqual(0, count, table)
