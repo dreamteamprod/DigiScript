@@ -383,8 +383,9 @@ def fold_unusable_pages(
     if len(stray) != len(stray_lines):
         # Moving only some would lose the rest; left as it is, save refuses it
         get_logger().warning(
-            f"fold_unusable_pages: pages {stray_keys} hold items without a unique "
-            f"line id; leaving them in place"
+            f"fold_unusable_pages: revision {revision_id} pages {stray_keys} hold "
+            f"items without a unique line id; leaving them in place, so this draft "
+            f"cannot be saved"
         )
         return
     stray_ids = list(stray)

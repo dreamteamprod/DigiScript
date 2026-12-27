@@ -1016,7 +1016,12 @@ function openSetCharacterDialog(): void {
 }
 
 async function openMoveToSceneDialog(): Promise<void> {
-  if (!(await loadBoundaryLines())) {
+  const start = bulkEditStart.value;
+  const end = bulkEditEnd.value;
+  const found = await loadBoundaryLines();
+  // The selection can be cleared or changed while the pages are loading
+  if (bulkEditStart.value !== start || bulkEditEnd.value !== end) return;
+  if (!found) {
     toast.error('Unable to load the surrounding pages. Please try again.');
     return;
   }

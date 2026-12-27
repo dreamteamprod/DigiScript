@@ -1099,6 +1099,26 @@ describe('ScriptEditor', () => {
       expect(nav(w).currentPage).toBe(2);
     });
 
+    it('does not open Move to Scene if the selection goes while its pages load', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      const w = await mountEditor();
+      useScriptConfigStore().removePage(2);
+      const finish = deferPage(2);
+      vm(w).onToggleSelect(0);
+      const editor = w.vm as unknown as {
+        openMoveToSceneDialog: () => Promise<void>;
+        moveToSceneModal: { show: () => void };
+      };
+      const show = vi.spyOn(editor.moveToSceneModal, 'show');
+
+      const opening = editor.openMoveToSceneDialog();
+      vm(w).onToggleSelect(0);
+      await finish(true);
+      await opening;
+
+      expect(show).not.toHaveBeenCalled();
+    });
+
     it('offers a retry when the page cannot be reloaded after editing stops', async () => {
       const w = await mountEditor();
       failPages(1);
