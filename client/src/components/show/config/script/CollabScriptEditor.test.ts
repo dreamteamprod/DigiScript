@@ -758,6 +758,83 @@ describe('CollabScriptEditor', () => {
     expect(useScriptConfigStore().cutMode).toBe(false);
   });
 
+  it('can stop cutting again after the tab is reloaded while cutting (#1749)', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    const status = { editors: [], cutters: [{ internal_id: 'me', username: 'admin' }] };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => new Response(JSON.stringify(status)))
+    );
+
+    const w = await mountEditor();
+
+    expect(button(w, 'Stop Cutting')).toBeDefined();
+    expect(useScriptStore().getCuts).toHaveBeenCalled();
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  /** An editor whose Edit request the server grants, with status refreshes under test control. */
+  async function pressEdit(...responses: Response[]) {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 500 }));
+    for (const response of responses) fetchMock.mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch', fetchMock);
+    sendObj.mockImplementation(() => true);
+    sendObj.mockClear();
+    vi.useFakeTimers();
+    await button(w, 'Edit')!.trigger('click');
+    // As the server's GET_SCRIPT_CONFIG_STATUS message does
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+    return w;
+  }
+
+  const listsMeAsEditor = () =>
+    new Response(JSON.stringify({ editors: [{ internal_id: 'me' }], cutters: [] }));
+
+  it('retries a status refresh which fails after Edit (#1744)', async () => {
+    const w = await pressEdit(new Response(null, { status: 500 }), listsMeAsEditor());
+
+    expect(button(w, 'Stop Editing')).toBeDefined();
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('gives up the edit lock, and says so, if the refresh keeps failing (#1744)', async () => {
+    const { toast } = await import('@/js/toast');
+
+    await pressEdit();
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('editing has been stopped'));
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+    expect(useScriptConfigStore().releaseUnconfirmed).toBe(true);
+  });
+
+  it('releases an edit lock still held after giving up', async () => {
+    await pressEdit();
+    sendObj.mockClear();
+
+    useScriptConfigStore().editors = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('keeps an edit lock asked for again after giving up', async () => {
+    const w = await pressEdit();
+    await button(w, 'Edit')!.trigger('click');
+    sendObj.mockClear();
+
+    useScriptConfigStore().editors = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
   it.each([
     ['nothing is pressed', null],
     ['Edit could not be sent', 'Edit'],

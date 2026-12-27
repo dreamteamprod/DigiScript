@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { ScriptLine } from '@/types/api/script';
 import { computePageStatus, useScriptConfigStore } from './scriptConfig';
+import { useWebSocketStore } from './websocket';
 import { toast } from '@/js/toast';
 
 vi.mock('@/js/toast', () => ({
@@ -393,5 +394,73 @@ describe('lineKeys stay aligned with tmpScript', () => {
     expect(store.lineKeys['2']).toBeUndefined();
     store.emptyScript();
     expect(store.lineKeys).toEqual({});
+  });
+});
+
+describe('scriptConfig store: a cut lock kept across a reload (#1749)', () => {
+  const mine = { internal_id: 'me', username: 'admin' };
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    useWebSocketStore().internalUUID = 'me';
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const listing = (...cutters: object[]) =>
+    new Response(JSON.stringify({ editors: [], cutters }), { status: 200 });
+
+  /** Answer each status refresh in turn. */
+  function answer(...responses: Response[]): void {
+    const fetchMock = vi.fn();
+    for (const response of responses) fetchMock.mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch', fetchMock);
+  }
+
+  it('returns to cut mode if the first status lists this tab as cutting', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(mine));
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(true);
+  });
+
+  it('does so after an earlier refresh failed', async () => {
+    const store = useScriptConfigStore();
+    answer(new Response(null, { status: 500 }), listing(mine));
+    await store.getScriptConfigStatus();
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(true);
+  });
+
+  it('stays out of cut mode for a lock another tab holds', async () => {
+    const store = useScriptConfigStore();
+    answer(listing({ internal_id: 'other', username: 'admin' }));
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
+  });
+
+  it('only does so for the first status', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(), listing(mine));
+    await store.getScriptConfigStatus();
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
+  });
+
+  it('does not undo stopping, when a status from before it arrives after', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(mine));
+    store.setCutMode(true);
+    store.setCutMode(false);
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
+  });
+
+  it('leaves alone a lock which is being released', async () => {
+    const store = useScriptConfigStore();
+    store.releaseUnconfirmed = true;
+    answer(listing(mine));
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
   });
 });

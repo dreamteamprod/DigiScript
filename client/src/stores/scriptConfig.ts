@@ -3,6 +3,7 @@ import { detailedDiff } from 'deep-object-diff';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { useWebSocketStore } from '@/stores/websocket';
 import type { ScriptLine, PageStatus } from '@/types/api/script';
 
 /**
@@ -99,8 +100,14 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     statusRequests: 0,
     statusApplied: 0,
     statusFailed: 0,
-    // Set when cut mode was given up without knowing whether the server had the lock
+    // Set when a lock was given up without knowing whether the server had it
     releaseUnconfirmed: false,
+    // Set from asking to edit until a status shows the lock was granted. Cut mode itself
+    // shows that the cut lock is wanted
+    editRequested: false,
+    // True from a page load until the first status, or until the user enters or leaves cut
+    // mode. A reload forgets cut mode, while the server keeps the lock for this tab (#1749)
+    adoptCutLock: true,
   }),
 
   getters: {
@@ -221,6 +228,8 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
 
     setCutMode(val: boolean): void {
       this.cutMode = val;
+      this.adoptCutLock = false;
+      if (val) this.editRequested = false;
     },
 
     setEditStatus(status: EditStatus): void {
@@ -253,6 +262,16 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       this.editors = data.editors ?? [];
       this.cutters = data.cutters ?? [];
       this.hasDraft = data.hasDraft ?? false;
+      const uuid = useWebSocketStore().internalUUID;
+      const listed = (holders: ScriptConfigParticipant[]) =>
+        holders.some((holder) => holder.internal_id === uuid);
+      if (uuid !== null && (this.editStatus.currentEditor === uuid || listed(this.editors))) {
+        this.editRequested = false;
+      }
+      if (this.adoptCutLock) {
+        this.adoptCutLock = false;
+        if (!this.releaseUnconfirmed && listed(this.cutters)) this.cutMode = true;
+      }
       // Whatever is retrying a newer failure must carry on, as this may be out of date
       if (request > this.statusFailed) this.statusResult = { ok: true };
       return true;
@@ -264,6 +283,7 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       // closest one-size-fits-all label. The server sends a reason (mode mismatch, a
       // live show, a cutter/editor in the way, missing permission); show it.
       toast.error(data?.reason ? `Unable to edit script: ${data.reason}` : 'Unable to edit script');
+      this.editRequested = false;
       await this.getScriptConfigStatus();
       this.cutMode = false;
     },
