@@ -268,7 +268,7 @@ import { useCutEditing } from '@/composables/useCutEditing';
 import { useLeaveWarning } from '@/composables/useLeaveWarning';
 import {
   describeSaveFailure,
-  isRejectedSave,
+  shouldPauseAutosave,
   type SaveError,
   type SaveFailure,
 } from '@/js/scriptSaveFailure';
@@ -305,7 +305,7 @@ const navbarHeight = ref(56);
 const editingLines = ref(new Set<string>());
 const savingInProgress = ref(false);
 const saveError = ref<string | null>(null);
-/** Set when the server rejects a save, as autosave would only be rejected again. */
+/** Set when a failed save should not be repeated without the user (see shouldPauseAutosave). */
 const autosavePaused = ref(false);
 const curSavePage = ref(0);
 const totalSavePages = ref<number | null>(null);
@@ -865,7 +865,7 @@ async function savePage(pageNo: number): Promise<'skipped' | 'ok' | SaveError> {
 function reportSaveFailure(failure: SaveFailure): void {
   saveError.value = describeSaveFailure(failure);
   toast.error(saveError.value);
-  if (isRejectedSave(failure.status)) autosavePaused.value = true;
+  if (shouldPauseAutosave(failure.status)) autosavePaused.value = true;
 }
 
 /** Saves every changed page in turn, stopping at the first which fails. */

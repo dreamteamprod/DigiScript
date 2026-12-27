@@ -1030,20 +1030,31 @@ describe('ScriptEditor', () => {
       expect(w.find(paused).exists()).toBe(false);
     });
 
-    it.each([
-      ['a server error', { ok: false, status: 500, message: 'Broken' } as const],
-      ['no connection', null],
-    ])('keeps autosaving after %s', async (_, result) => {
+    it('keeps autosaving after a server error', async () => {
       enableAutosave();
       const { w, save } = await mountWithThreeChangedPages();
-      if (result) save.mockResolvedValue(result);
-      else save.mockRejectedValue(new TypeError('offline'));
+      save.mockResolvedValue({ ok: false, status: 500, message: 'Broken' });
 
       await vm(w).autosave();
       await vm(w).autosave();
 
       expect(save).toHaveBeenCalledTimes(2);
       expect(w.find(paused).exists()).toBe(false);
+    });
+
+    it('pauses autosave when it cannot tell whether the page was saved', async () => {
+      enableAutosave();
+      const { w, save } = await mountWithThreeChangedPages();
+      save.mockRejectedValue(new TypeError('offline'));
+
+      await vm(w).autosave();
+      await vm(w).autosave();
+
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(w.find(paused).exists()).toBe(true);
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringContaining('Check the saved script before saving again')
+      );
     });
 
     it('resumes autosave when editing is entered again', async () => {

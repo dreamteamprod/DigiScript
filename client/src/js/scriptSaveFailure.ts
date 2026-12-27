@@ -29,6 +29,22 @@ function pageList(pages: number[]): string {
   return `Pages ${pages.slice(0, -1).join(', ')} and ${pages.at(-1)}`;
 }
 
+function nextStep(status: number | null): string {
+  if (status === null) {
+    // Sending it again could add the same lines twice
+    return 'Your changes are still in the editor. Check the saved script before saving again, for example in a new tab, or lines could be added twice.';
+  }
+  return isRejectedSave(status)
+    ? 'Your changes are still in the editor, but saving will keep failing until this is resolved. Reloading would discard them.'
+    : 'Your changes are still in the editor, so try saving again.';
+}
+
+/** True if autosave should not send the page again by itself. */
+export function shouldPauseAutosave(status: number | null): boolean {
+  // With no answer at all, the page may already have been saved
+  return status === null || isRejectedSave(status);
+}
+
 export function describeSaveFailure(failure: SaveFailure): string {
   const { page, status, saved, unsaved } = failure;
   const sentences = [
@@ -43,10 +59,6 @@ export function describeSaveFailure(failure: SaveFailure): string {
     const verb = unsaved.length === 1 ? 'has' : 'have';
     sentences.push(`${pageList(unsaved)} still ${verb} unsaved changes.`);
   }
-  sentences.push(
-    isRejectedSave(status)
-      ? 'Your changes are still in the editor, but saving will keep failing until this is resolved. Reloading would discard them.'
-      : 'Your changes are still in the editor, so try saving again.'
-  );
+  sentences.push(nextStep(status));
   return sentences.join(' ');
 }

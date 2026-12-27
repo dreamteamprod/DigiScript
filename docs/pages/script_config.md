@@ -266,7 +266,7 @@ In both editors, DigiScript asks before you leave the page, reload it or close t
 
 **Classic editing**: when you're ready to save, ensure no lines are in edit mode, then click the green **Save Script** button. Your changes will be saved to the currently loaded revision.
 
-In the classic editor, if a page cannot be saved, the message says why, which pages were saved and which still have unsaved changes. Your changes stay in the editor. If the server rejected the page (for example, a live show has started, or you no longer have permission), autosave pauses until you save successfully or enter editing again. After a connection problem or a server error, autosave carries on trying.
+In the classic editor, if a page cannot be saved, the message says why, which pages were saved and which still have unsaved changes. Your changes stay in the editor. If the server rejected the page (for example, a live show has started, or you no longer have permission), autosave pauses until you save successfully or enter editing again. It also pauses if the server could not be reached, because the page may already have been saved: check the saved script (for example in a new tab) before saving again, or lines could be added twice. After a server error, autosave carries on trying.
 
 In the classic editor, a save carries on if you move to another page within DigiScript before it finishes. If you return while it is still running, editing is disabled until it completes. Reloading or closing the tab stops the save part way, so wait for it to finish first.
 

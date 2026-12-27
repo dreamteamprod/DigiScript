@@ -34,6 +34,16 @@ describe('describeSaveFailure', () => {
     );
   });
 
+  it('asks for a check before saving again when the result is unknown', () => {
+    const text = describeSaveFailure({ page: 1, status: null, saved: [], unsaved: [] });
+
+    expect(text).toBe(
+      'Could not reach the server while saving page 1, so it may or may not have been saved. ' +
+        'Your changes are still in the editor. Check the saved script before saving again, ' +
+        'for example in a new tab, or lines could be added twice.'
+    );
+  });
+
   it('suggests trying again when that can help', () => {
     const text = describeSaveFailure({
       page: 1,
