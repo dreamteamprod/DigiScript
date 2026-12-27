@@ -1094,6 +1094,29 @@ describe('ScriptEditor', () => {
       useUserStore().userSettings = { enable_script_auto_save: true };
     }
 
+    it.each([
+      ['an unrelated setting is saved', { table_page_sizes: { config_acts: 25 } }, true, true],
+      ['the autosave interval changes', { script_auto_save_interval: 2 }, false, true],
+      ['autosave is turned off', { enable_script_auto_save: false }, false, false],
+    ])('times autosave correctly when %s', async (_, change, onOldTime, later) => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      const settings = { enable_script_auto_save: true, script_auto_save_interval: 1 };
+      useUserStore().userSettings = settings;
+      const { save } = await mountWithThreeChangedPages();
+
+      vi.advanceTimersByTime(40_000);
+      // A refetch replaces the whole object
+      useUserStore().userSettings = { ...settings, ...change };
+      await flushPromises();
+      vi.advanceTimersByTime(20_000);
+      await flushPromises();
+      expect(save.mock.calls.length > 0).toBe(onOldTime);
+
+      vi.advanceTimersByTime(100_000);
+      await flushPromises();
+      expect(save.mock.calls.length > 0).toBe(later);
+    });
+
     it('says why, which pages were saved and which were not', async () => {
       const { w, save } = await mountWithThreeChangedPages();
       save.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce(rejected);

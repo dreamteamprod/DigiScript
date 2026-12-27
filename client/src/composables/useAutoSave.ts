@@ -45,9 +45,10 @@ export function useAutoSave(onTick: () => void | Promise<void>) {
 
   /**
    * (Re)start the timer at `intervalMinutes` (clamped to a 1-minute floor), or stop it
-   * if `enabled` is false. Always clears any previous timer first, so it's safe to call
-   * on every relevant change (editor status, settings) rather than tracking what
-   * changed. Does nothing once the component has unmounted: callers re-arm after
+   * if `enabled` is false. Always clears any previous timer first, which also starts the
+   * interval again, so only call it when the editor status or an autosave setting has
+   * changed, or after a save or load: repeated calls can put off autosave indefinitely.
+   * Does nothing once the component has unmounted: callers re-arm after
    * awaiting a save or load, which can outlast it, and nothing would stop that timer.
    */
   function restart(enabled: boolean, intervalMinutes: number): void {

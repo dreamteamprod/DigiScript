@@ -2,7 +2,7 @@
 
 DigiScript provides personal settings that each user can configure for their own account. These settings are accessed by clicking on your username in the top-right navigation bar and are organized into six tabs: About, Settings, Stage Direction Styles, Cue Colour Preferences, Change Password, and API Tokens.
 
-DigiScript also remembers the number of **Rows per page** you choose for each paginated table. If the choice cannot be saved, the table still changes, and a warning tells you that it was not remembered.
+DigiScript also remembers the number of **Rows per page** you choose for each paginated table, and a change made in another tab or on another device also applies to the tables you already have open. If the choice cannot be saved, the table still changes, and a warning tells you that it was not remembered.
 
 ### About
 
