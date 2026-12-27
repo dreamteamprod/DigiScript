@@ -1522,9 +1522,11 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 f"YJS_SYNC step=2 rev={room.revision_id} "
                 f"applying {len(decoded)}B update from {self.request.remote_ip}"
             )
+            # Read now, as a logout can land while the update waits to be applied
+            author = self.current_user_id
             try:
                 follow_up, repaired_pages = await room.apply_update(decoded)
-                room.unsaved_user_ids.add(self.current_user_id)
+                room.note_unsaved_edit(author)
             except Exception:
                 get_logger().exception(
                     f"YJS_SYNC step=2: Failed to apply update for "
@@ -1580,9 +1582,11 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             f"YJS_UPDATE rev={room.revision_id} "
             f"applying {len(decoded)}B update from {self.request.remote_ip}"
         )
+        # Read now, as a logout can land while the update waits to be applied
+        author = self.current_user_id
         try:
             follow_up, repaired_pages = await room.apply_update(decoded)
-            room.unsaved_user_ids.add(self.current_user_id)
+            room.note_unsaved_edit(author)
         except Exception:
             get_logger().exception(
                 f"YJS_UPDATE: Failed to apply update for revision "

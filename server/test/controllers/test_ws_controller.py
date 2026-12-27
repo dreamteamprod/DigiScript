@@ -848,6 +848,65 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
             self.assertEqual(1, actions.count("DRAFT_EDITS_LOST"), actions)
             ws.close()
 
+    async def _edit_around_logout(self, send, log_out_first=False) -> set:
+        """Send an edit while its author logs out.
+
+        :param send: Called with the editor's socket and the room to send the edit.
+        :param log_out_first: Log out before the edit is received, rather than while
+            it waits to be applied (as it does while a save holds the lock).
+        :returns: Who the room says has unsaved edits.
+        """
+        ws, uuid = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(self.admin_id)
+        await self._become_editor(ws, observer)
+        await self._join_room(ws)
+        room = self._app.room_manager.get_active_room()
+        handler = self._app.get_ws(uuid)
+        apply_update = room.apply_update
+        applied = asyncio.Event()
+
+        async def _log_out_meanwhile(update):
+            result = await apply_update(update)
+            handler.current_user_id = None
+            applied.set()
+            return result
+
+        if log_out_first:
+            handler.current_user_id = None
+        with mock.patch.object(room, "apply_update", _log_out_meanwhile):
+            await send(ws, room)
+            await asyncio.wait_for(applied.wait(), timeout=5)
+        await asyncio.sleep(0.05)
+
+        ws.close()
+        observer.close()
+        return set(room.unsaved_user_ids)
+
+    async def _send_sync_edit(self, ws, room):
+        doc = pycrdt.Doc()
+        doc.apply_update(room.get_sync_state())
+        state = doc.get_state()
+        doc.get("pages", type=pycrdt.Map)["99"] = pycrdt.Array([])
+        payload = base64.b64encode(doc.get_update(state)).decode()
+        ws.write_message(
+            json.dumps({"OP": "YJS_SYNC", "DATA": {"step": 2, "payload": payload}})
+        )
+
+    @gen_test
+    async def test_an_update_is_still_its_authors_after_a_logout_while_applying(self):
+        authors = await self._edit_around_logout(self._edit_room)
+        self.assertEqual({self.admin_id}, authors)
+
+    @gen_test
+    async def test_a_sync_edit_is_still_its_authors_after_a_logout_while_applying(self):
+        authors = await self._edit_around_logout(self._send_sync_edit)
+        self.assertEqual({self.admin_id}, authors)
+
+    @gen_test
+    async def test_an_edit_received_after_a_logout_records_no_author(self):
+        authors = await self._edit_around_logout(self._edit_room, log_out_first=True)
+        self.assertEqual(set(), authors)
+
     @gen_test
     async def test_edits_lost_at_shutdown_are_reported(self):
         ws_editor, _, ws_viewer, _, room = await self._editor_viewer_in_room()

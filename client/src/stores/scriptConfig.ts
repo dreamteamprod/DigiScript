@@ -290,7 +290,7 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       // closest one-size-fits-all label. The server sends a reason (mode mismatch, a
       // live show, a cutter/editor in the way, missing permission); show it.
       toast.error(data?.reason ? `Unable to edit script: ${data.reason}` : 'Unable to edit script');
-      // In cut mode it is the cut which was refused, maybe because an edit was granted
+      // In cut mode it may be the cut which was refused, because an edit was granted
       if (!this.cutMode) this.editRequested = false;
       // Before the refresh, which may find that a reload left this tab holding the cut lock
       this.cutMode = false;

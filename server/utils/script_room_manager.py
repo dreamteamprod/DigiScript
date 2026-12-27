@@ -625,6 +625,14 @@ class ScriptRoom:
             time.monotonic() - self._last_checkpoint > CHECKPOINT_INTERVAL
         )
 
+    def note_unsaved_edit(self, user_id: int | None):
+        """Remember who to tell if an edit just applied never reaches the draft.
+
+        :param user_id: The edit's author, or None if they had already logged out.
+        """
+        if user_id is not None:
+            self.unsaved_user_ids.add(user_id)
+
     def mark_checkpointed(self, update_count: int | None = None):
         """Record that the doc's state has been written out, or is to be dropped.
 

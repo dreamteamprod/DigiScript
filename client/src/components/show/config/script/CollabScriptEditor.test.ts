@@ -895,6 +895,47 @@ describe('CollabScriptEditor', () => {
     expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
   });
 
+  /** Press Edit then Cuts, with neither answered and every status refresh failing. */
+  async function pressEditThenCuts(): Promise<VueWrapper> {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+    sendObj.mockImplementation(() => true);
+    vi.useFakeTimers();
+    await button(w, 'Edit')!.trigger('click');
+    await button(w, 'Cuts')!.trigger('click');
+    sendObj.mockClear();
+    return w;
+  }
+
+  it('keeps a granted cut lock when an earlier Edit was never answered', async () => {
+    await pressEditThenCuts();
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ editors: [], cutters: [{ internal_id: 'me' }] }))
+    );
+    await useScriptConfigStore().getScriptConfigStatus();
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+    expect(useScriptConfigStore().cutMode).toBe(true);
+  });
+
+  it('releases an edit lock still held after giving up on Edit and Cuts together', async () => {
+    await pressEditThenCuts();
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+    sendObj.mockClear();
+
+    useScriptConfigStore().editors = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
   it('says so when an edit request is found not to have gone through', async () => {
     const { toast } = await import('@/js/toast');
     vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
