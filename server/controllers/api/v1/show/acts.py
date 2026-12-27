@@ -7,13 +7,13 @@ from tornado import escape
 from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
     ERROR_ACT_NOT_FOUND,
-    ERROR_DRAFT_BLOCKS_ACT_CHANGE,
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
     ERROR_PREVIOUS_ACT_FOLLOWED,
     ERROR_SCENE_ID_MISSING,
     ERROR_SCENE_NOT_FOUND,
+    ERROR_SCRIPT_IN_USE,
     ERROR_SHOW_NOT_FOUND,
 )
 from digi_server.logger import get_logger
@@ -313,7 +313,7 @@ class ActController(BaseAPIController):
                     # A draft can use a scene which no saved line does
                     if self.application.room_manager.has_open_draft(session, show.id):
                         self.set_status(409)
-                        await self.finish({"message": ERROR_DRAFT_BLOCKS_ACT_CHANGE})
+                        await self.finish({"message": ERROR_SCRIPT_IN_USE})
                         return
 
                     # A stored self-link is not a previous act

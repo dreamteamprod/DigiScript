@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pycrdt
 import tornado.escape
@@ -704,3 +704,13 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
         self._assert_refused(self._move("Y", "2"), "unsaved draft")
         self._assert_refused(self._delete_scene("Y"), "unsaved draft")
         self.assertIs(room, manager.get_active_room())
+
+    def test_refused_while_someone_is_editing_without_a_draft(self):
+        manager = self._app.room_manager
+        room = self.io_loop.run_sync(
+            lambda: manager.get_or_create_room(self.revision_id)
+        )
+        room.add_client(MagicMock(), "editor")
+
+        self._assert_refused(self._move("Y", "2"), "being edited")
+        self._assert_refused(self._delete_scene("Y"), "being edited")

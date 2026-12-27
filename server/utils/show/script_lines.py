@@ -40,7 +40,7 @@ def act_of_scene(
     :returns: ID of the act
     """
     scene = session.get(Scene, scene_id) if scene_id else None
-    return scene.act_id if scene else fallback
+    return scene.act_id if scene and scene.act_id else fallback
 
 
 def revisions_with_lines(session: Session, condition: ColumnElement[bool]) -> list[int]:

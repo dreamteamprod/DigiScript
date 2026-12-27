@@ -192,6 +192,7 @@ test('refuses to delete a scene or act which has script lines', async () => {
   await confirmDialog(other);
   await expect(other.getByText("This act can't be deleted, as it has lines in")).toBeVisible();
   await expect(actRow).toBeVisible();
+  await waitForToastsToClear(other);
 
   await other.getByRole('tab', { name: 'Scenes' }).click();
   const sceneRow = other.locator('#scene-table tbody tr', { hasText: 'Scene 1' });

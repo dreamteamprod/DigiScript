@@ -9,12 +9,12 @@ from tornado.ioloop import IOLoop
 from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
     ERROR_ACT_NOT_FOUND,
-    ERROR_DRAFT_BLOCKS_ACT_CHANGE,
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
     ERROR_NAME_MISSING,
     ERROR_PREVIOUS_SCENE_FOLLOWED,
     ERROR_SCENE_NOT_FOUND,
+    ERROR_SCRIPT_IN_USE,
     ERROR_SHOW_NOT_FOUND,
 )
 from digi_server.logger import get_logger
@@ -308,7 +308,7 @@ class SceneController(BaseAPIController):
                     # A draft can use a scene which no saved line does
                     if self.application.room_manager.has_open_draft(session, show.id):
                         self.set_status(409)
-                        await self.finish({"message": ERROR_DRAFT_BLOCKS_ACT_CHANGE})
+                        await self.finish({"message": ERROR_SCRIPT_IN_USE})
                         return
 
                     self._unlink_from_act(session, entry)
@@ -436,9 +436,7 @@ class SceneController(BaseAPIController):
                         room_manager = self.application.room_manager
                         if room_manager.has_open_draft(session, show.id):
                             self.set_status(409)
-                            await self.finish(
-                                {"message": ERROR_DRAFT_BLOCKS_ACT_CHANGE}
-                            )
+                            await self.finish({"message": ERROR_SCRIPT_IN_USE})
                             return
                         moved_lines = self._move_lines(session, entry, act_id)
                         self._unlink_from_act(session, entry)
