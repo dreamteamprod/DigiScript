@@ -16,6 +16,10 @@ The Settings tab allows you to configure personal preferences for your DigiScrip
 
 ![](../images/user_settings/settings_tab.png)
 
+Press **Submit** to save. Only the settings you have changed are saved.
+
+If your settings could not be loaded, the tab shows an error in place of the form, so that the stored values cannot be overwritten. Press **Retry** to load them again.
+
 #### Script Autosave
 
 Configure the script autosave interval to automatically save your script changes while editing. You can set the autosave interval in minutes, or disable autosave entirely if you prefer manual saves.

@@ -232,7 +232,10 @@ onBeforeUnmount(() => {
   if (loadTimer) clearTimeout(loadTimer);
 });
 
-/** The getters log a server error and resolve to false. Startup needs to stop and offer Retry. */
+/**
+ * The getters log a server error and resolve to false. Startup needs to stop and offer Retry,
+ * except for user settings, which the app can run without.
+ */
 function requireAnswer(...answered: boolean[]): void {
   if (answered.includes(false)) throw new Error('The server failed to answer');
 }
