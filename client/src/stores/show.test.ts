@@ -4,6 +4,8 @@ import { toast } from '@/js/toast';
 import type { CueType } from '@/types/api/cues';
 import { useScriptStore } from './script';
 import { useShowStore } from './show';
+import { useSystemStore } from './system';
+import { loopedActs, loopedScenes } from '@/js/chainTestUtils';
 
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
@@ -248,5 +250,22 @@ describe('show store: updateSessionTags', () => {
 
     expect(error).toHaveBeenCalledWith('Unable to update session tags');
     error.mockRestore();
+  });
+});
+
+describe('show store orderedScenes', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('lists each scene once when the act and scene chains loop', () => {
+    const acts = loopedActs();
+    acts[0].first_scene = 11;
+    const store = useShowStore();
+    useSystemStore().currentShow = { id: 1, first_act_id: 1 } as never;
+    store.actList = acts;
+    store.sceneList = loopedScenes();
+
+    expect(store.orderedScenes.map((s) => s.id)).toEqual([11, 12, 13]);
   });
 });

@@ -130,6 +130,7 @@ import { useShowStore } from '@/stores/show';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePagination } from '@/composables/usePagination';
 import { toast } from '@/js/toast';
+import { errorMessage } from '@/js/sendWrite';
 import type { Show } from '@/types/api/show';
 
 const systemStore = useSystemStore();
@@ -228,8 +229,7 @@ async function submit(load: boolean): Promise<void> {
       newShowModal.value?.hide();
       resetForm();
     } else {
-      log.error('Unable to create show');
-      toast.error('Unable to save show');
+      toast.error(await errorMessage(response, 'Unable to save show'));
     }
   } catch (err) {
     log.error('Error creating show:', err);

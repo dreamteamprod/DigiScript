@@ -145,6 +145,7 @@ import { toast } from '@/js/toast';
 import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
+import { walkChain } from '@/js/chainUtils';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePagination } from '@/composables/usePagination';
 import type { Act } from '@/types/api/show';
@@ -231,15 +232,11 @@ const newV$ = useVuelidate(newRules, { newFormState });
 const editV$ = useVuelidate(editRules, { editFormState });
 
 const actTableItems = computed((): Act[] => {
-  const ret: Act[] = [];
-  const show = systemStore.currentShow;
-  if (show?.first_act_id != null && showStore.actList.length > 0) {
-    let act = showStore.actById(show.first_act_id);
-    while (act != null) {
-      ret.push(act);
-      act = showStore.actById(act.next_act);
-    }
-  }
+  const firstActId = systemStore.currentShow?.first_act_id;
+  const ret: Act[] =
+    firstActId != null && showStore.actList.length > 0
+      ? walkChain(showStore.actById(firstActId), (act) => showStore.actById(act.next_act))
+      : [];
   const linkedIds = new Set(ret.map((a) => a.id));
   for (const act of showStore.actList) {
     if (!linkedIds.has(act.id)) ret.push(act);

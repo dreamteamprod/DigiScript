@@ -1,10 +1,8 @@
-from functools import partial
 from typing import List
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from tornado import escape
-from tornado.ioloop import IOLoop
 
 from controllers.api.constants import (
     ERROR_ACT_ID_MISSING,
@@ -14,17 +12,11 @@ from controllers.api.constants import (
     ERROR_NAME_MISSING,
     ERROR_PREVIOUS_SCENE_FOLLOWED,
     ERROR_SCENE_NOT_FOUND,
-    ERROR_SCRIPT_BEING_CUT,
     ERROR_SCRIPT_IN_USE,
     ERROR_SHOW_NOT_FOUND,
 )
 from digi_server.logger import get_logger
-from models.script import (
-    CompiledScript,
-    Script,
-    ScriptLine,
-    ScriptLineRevisionAssociation,
-)
+from models.script import ScriptLine
 from models.session import Session as ClientSession
 from models.show import Act, Scene, Show
 from rbac.role import Role
@@ -97,59 +89,6 @@ class SceneController(BaseAPIController):
         old_act: Act = scene.act
         if old_act and old_act.first_scene_id == scene.id:
             old_act.first_scene_id = successors[0].id if len(successors) == 1 else None
-
-    @staticmethod
-    def _move_lines(session: Session, scene: Scene, act_id: int) -> dict:
-        """
-        Put a moved scene's script lines, in every revision, on its new act.
-
-        :param session: Database session
-        :param scene: The scene which is moving
-        :param act_id: ID of the act it is moving to
-        :returns: ``{revision_id: pages}`` for the lines which changed
-        """
-        changed: dict = {}
-        for revision_id, page in session.execute(
-            select(ScriptLineRevisionAssociation.revision_id, ScriptLine.page)
-            .join(ScriptLine, ScriptLine.id == ScriptLineRevisionAssociation.line_id)
-            .where(ScriptLine.scene_id == scene.id)
-            .distinct()
-        ):
-            changed.setdefault(revision_id, set()).add(page)
-
-        session.execute(
-            update(ScriptLine)
-            .where(ScriptLine.scene_id == scene.id)
-            .values(act_id=act_id)
-        )
-        # A compiled copy holds the old act. Removed here, so that one can't be
-        # served if rebuilding it fails
-        session.execute(
-            delete(CompiledScript).where(CompiledScript.revision_id.in_(changed))
-        )
-        return changed
-
-    async def _announce_moved_lines(self, show_id: int, changed: dict):
-        """
-        Rebuild compiled scripts, and tell clients which pages to reload.
-
-        :param show_id: ID of the show
-        :param changed: ``{revision_id: pages}`` for the lines which changed
-        """
-        if not changed:
-            return
-        for revision_id in changed:
-            IOLoop.current().add_callback(
-                partial(CompiledScript.compile_script, self.application, revision_id)
-            )
-        with self.make_session() as session:
-            current = session.scalar(
-                select(Script.current_revision).where(Script.show_id == show_id)
-            )
-        for page in sorted(p for p in changed.get(current, ()) if p is not None):
-            await self.application.ws_send_to_all(
-                "NOOP", "SCRIPT_PAGE_CHANGED", {"page": page}
-            )
 
     @staticmethod
     def _end_of_chain(act: Act) -> int | None:
@@ -426,30 +365,58 @@ class SceneController(BaseAPIController):
                             )
                             return
 
+                        # Walks from the act's first scene would miss whatever came
+                        # before it. A stored link is left, so that the scene can
+                        # still be edited
+                        if (
+                            act_id == entry.act_id
+                            and previous_scene_id != entry.previous_scene_id
+                            and entry.act.first_scene_id == entry.id
+                        ):
+                            self.set_status(400)
+                            await self.finish(
+                                {
+                                    "message": "The act's first scene cannot have a "
+                                    "previous scene"
+                                }
+                            )
+                            return
+
                     act_changed = act_id != entry.act_id
-                    moved_lines = {}
                     if act_changed:
                         new_act: Act = get_in_show(session, Act, act_id, show.id)
                         if not new_act:
                             self.set_status(404)
                             await self.finish({"message": ERROR_ACT_NOT_FOUND})
                             return
-                        # A draft holds each line's act, and saving it would put
-                        # the old one back
+                        # Lines are not re-ordered, so moving a scene which has
+                        # any could leave a script going back to an earlier act
+                        revisions = revisions_with_lines(
+                            session, ScriptLine.scene_id == entry.id
+                        )
+                        if revisions:
+                            self.set_status(409)
+                            await self.finish(
+                                {
+                                    "message": lines_in_use_error(
+                                        "scene", revisions, "moved to another act"
+                                    )
+                                }
+                            )
+                            return
+                        # Unsaved lines can use a scene which no saved line does,
+                        # and hold its act. The classic editor's are only in the
+                        # browser, so its lock is all there is to check
                         room_manager = self.application.room_manager
-                        if room_manager.has_open_draft(session, show.id):
+                        if (
+                            room_manager.has_open_draft(session, show.id)
+                            or session.scalars(
+                                select(ClientSession).where(ClientSession.is_editor)
+                            ).first()
+                        ):
                             self.set_status(409)
                             await self.finish({"message": ERROR_SCRIPT_IN_USE})
                             return
-                        # A move closes the script room, which would take a
-                        # cutter's lock and discard their unsaved cuts
-                        if session.scalars(
-                            select(ClientSession).where(ClientSession.is_cutting)
-                        ).first():
-                            self.set_status(409)
-                            await self.finish({"message": ERROR_SCRIPT_BEING_CUT})
-                            return
-                        moved_lines = self._move_lines(session, entry, act_id)
                         self._unlink_from_act(session, entry)
                         if not previous_scene_id:
                             if not new_act.first_scene_id:
@@ -467,8 +434,6 @@ class SceneController(BaseAPIController):
                     entry.previous_scene_id = previous_scene_id
 
                     session.commit()
-                    if act_changed:
-                        await self.application.room_manager.close_idle_room()
 
                     self.set_status(200)
                     await self.finish({"message": "Successfully updated scene"})
@@ -478,7 +443,6 @@ class SceneController(BaseAPIController):
                         await self.application.ws_send_to_all(
                             "NOOP", "GET_ACT_LIST", {}
                         )
-                        await self._announce_moved_lines(show.id, moved_lines)
                 else:
                     self.set_status(404)
                     await self.finish({"message": ERROR_SCENE_NOT_FOUND})

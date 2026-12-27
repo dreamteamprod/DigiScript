@@ -1,9 +1,12 @@
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import { BTable } from 'bootstrap-vue-next';
 import ConfigActs from './ConfigActs.vue';
 import { useShowStore } from '@/stores/show';
+import { useSystemStore } from '@/stores/system';
 import type { Act } from '@/types/api/show';
+import { loopedActs } from '@/js/chainTestUtils';
 
 enableAutoUnmount(afterEach);
 
@@ -65,5 +68,24 @@ describe('ConfigActs previous act validator', () => {
     vm.editFormState.previous_act_id = 11;
 
     expect(vm.editV$.editFormState.previous_act_id.$invalid).toBe(true);
+  });
+});
+
+describe('ConfigActs act table', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('lists each act once when the chain loops', async () => {
+    const showStore = useShowStore();
+    useSystemStore().currentShow = { id: 1, first_act_id: 1 } as never;
+    showStore.actList = loopedActs();
+    vi.spyOn(showStore, 'getActList').mockResolvedValue(true);
+
+    const wrapper = mount(ConfigActs, { global: { components: { BTable } } });
+    await flushPromises();
+
+    const names = wrapper.findAll('#acts-table tbody tr').map((row) => row.find('td').text());
+    expect(names).toEqual(['Act 1', 'Act 2', 'Act 3']);
   });
 });

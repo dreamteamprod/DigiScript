@@ -328,8 +328,8 @@ class TestActChains(DigiScriptTestCase):
 
     def test_delete_sends_show_only_when_first_act_changes(self):
         for name, expected in (
-            ("C", ["GET_ACT_LIST"]),
-            ("A", ["GET_ACT_LIST", "GET_SHOW_DETAILS"]),
+            ("C", ["GET_ACT_LIST", "GET_SCENE_LIST"]),
+            ("A", ["GET_ACT_LIST", "GET_SCENE_LIST", "GET_SHOW_DETAILS"]),
         ):
             with patch.object(
                 self._app, "ws_send_to_all", new_callable=AsyncMock
@@ -338,6 +338,42 @@ class TestActChains(DigiScriptTestCase):
             sent = [call.args[1] for call in send.await_args_list]
             # Ignore the notice that setUp changed the current show
             self.assertEqual(expected, [a for a in sent if a != "SHOW_CHANGED"])
+
+    def test_adding_the_first_act_sends_show(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = None
+
+        for expected in (["GET_ACT_LIST", "GET_SHOW_DETAILS"], ["GET_ACT_LIST"]):
+            with patch.object(
+                self._app, "ws_send_to_all", new_callable=AsyncMock
+            ) as send:
+                self.assertEqual(200, self._request("POST", {}).code)
+            sent = [call.args[1] for call in send.await_args_list]
+            self.assertEqual(expected, [a for a in sent if a != "SHOW_CHANGED"])
+
+    def test_first_act_cannot_be_given_a_previous_act(self):
+        response = self._request("POST", {})
+        loose_id = tornado.escape.json_decode(response.body)["id"]
+
+        response = self._request(
+            "PATCH", {"id": self.acts["A"], "previous_act_id": loose_id}
+        )
+
+        self.assertEqual(400, response.code)
+        self.assertIn(b"first act", response.body)
+        self.assertEqual(("A", False, None), self._stored(self.acts["A"]))
+
+    def test_first_act_with_a_stored_previous_act_can_still_be_edited(self):
+        response = self._request("POST", {})
+        loose_id = tornado.escape.json_decode(response.body)["id"]
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Act, self.acts["A"]).previous_act_id = loose_id
+
+        response = self._request(
+            "PATCH", {"id": self.acts["A"], "previous_act_id": loose_id}
+        )
+
+        self.assertEqual(200, response.code, response.body)
 
 
 class TestActScriptLines(ScriptedShow, DigiScriptTestCase):

@@ -687,7 +687,7 @@ test('the Revisions page blocks New Revision and offers Discard while the draft 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
 });
 
-test('refuses to move a scene to another act while the draft is unsaved', async () => {
+test('refuses to move a scene with script lines to another act', async () => {
   await page.goto(`${UI_BASE}/show-config/acts`);
   await waitForAppReady(page);
   // Somewhere to move the scene to, removed by the last test of this spec
@@ -706,12 +706,38 @@ test('refuses to move a scene to another act while the draft is unsaved', async 
   await page.locator('.modal.show select').first().selectOption({ label: 'Temp Act' });
   await confirmModal(page);
 
-  await expect(page.getByText('The script is being edited or has an unsaved draft')).toBeVisible();
+  await expect(
+    page.getByText("This scene can't be moved to another act, as it has lines in")
+  ).toBeVisible();
   await page.locator('.modal.show .modal-footer button.btn-secondary').click();
   await waitForModalClosed(page);
   await expect(sceneRow).toContainText('Act 1');
 
   // The next test carries on from the script editor
+  await openScriptEditor(page);
+});
+
+test('refuses to create and load a show while the draft is unsaved, creating nothing', async () => {
+  await page.goto(`${UI_BASE}/config`);
+  await waitForAppReady(page);
+  await page.click('button:has-text("Setup New Show")');
+  await waitForModal(page, 'Setup New Show');
+  await page.fill('#show-name-input', 'Refused Show');
+  await page.fill('#show-start-input', '2025-01-01');
+  await page.fill('#show-end-input', '2025-03-31');
+  await waitForToastsToClear(page);
+  await page.click('.modal.show button:has-text("Save and Load")');
+  await expect(
+    page.locator('.v-toast__item', {
+      hasText: 'Cannot change show while a script draft is active',
+    })
+  ).toBeVisible();
+
+  await page.reload();
+  await waitForAppReady(page);
+  await expect(page.locator('td:has-text("E2E Test Show")')).toBeVisible();
+  await expect(page.locator('td:has-text("Refused Show")')).toHaveCount(0);
+
   await openScriptEditor(page);
 });
 
@@ -952,21 +978,6 @@ test('Stop Editing returns to Edit', async () => {
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
 });
 
-/** Move Scene 1 to another act on the Acts & Scenes page. */
-async function moveScene1(actName: string) {
-  await page.goto(`${UI_BASE}/show-config/acts`);
-  await waitForAppReady(page);
-  await page.getByRole('tab', { name: 'Scenes' }).click();
-  const sceneRow = page.locator('#scene-table tbody tr', { hasText: 'Scene 1' });
-  await sceneRow.getByRole('button', { name: 'Edit' }).click({ timeout: 10_000 });
-  await waitForModal(page, 'Edit Scene');
-  await page.locator('.modal.show select').first().selectOption({ label: actName });
-  await confirmModal(page);
-  await waitForModalClosed(page);
-  await expect(sceneRow).toContainText(actName);
-  await waitForToastsToClear(page);
-}
-
 async function deleteTempAct() {
   await page.getByRole('tab', { name: 'Acts', exact: true }).click();
   const actRow = page.locator('#acts-table tbody tr', { hasText: 'Temp Act' });
@@ -975,30 +986,18 @@ async function deleteTempAct() {
   return actRow;
 }
 
-test('moving a scene to another act takes its script lines with it', async () => {
-  await moveScene1('Temp Act');
-
-  await openScriptEditor(page);
-  // Only a page 1 line is sure to show its act: later pages omit it where it is unchanged
-  await page.click('button:has-text("Go to Page")');
-  await waitForModal(page, 'Go to Page');
-  await page.fill('.modal.show input[type="number"]', '1');
-  await confirmModal(page);
-  await waitForModalClosed(page);
-  await expect(firstRow(page)).toContainText('Temp Act', { timeout: 15_000 });
-
-  // The lines now belong to the new act, so it can't be deleted
+test("an act with script lines can't be deleted, and an empty one can", async () => {
   await page.goto(`${UI_BASE}/show-config/acts`);
   await waitForAppReady(page);
-  const actRow = await deleteTempAct();
+  const scriptedRow = page.locator('#acts-table tbody tr', {
+    has: page.locator('td:first-child:text-is("Act 1")'),
+  });
+  await scriptedRow.getByRole('button', { name: 'Delete' }).click({ timeout: 10_000 });
+  await confirmDialog(page);
   await expect(page.getByText("This act can't be deleted, as it has lines in")).toBeVisible();
-  await expect(actRow).toBeVisible();
-});
+  await expect(scriptedRow).toBeVisible();
+  await waitForToastsToClear(page);
 
-test('the temporary act can be deleted once the scene has moved back', async () => {
-  await moveScene1('Act 1');
-
-  const actRow = await deleteTempAct();
-
-  await expect(actRow).toHaveCount(0);
+  const tempRow = await deleteTempAct();
+  await expect(tempRow).toHaveCount(0);
 });
