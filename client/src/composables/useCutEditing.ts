@@ -24,6 +24,7 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
 
   const linePartCuts = ref<number[]>([]);
   const cutsReady = ref(false);
+  const saving = ref(false);
   // Bumped whenever the lock changes hands, so a slow load cannot apply to a later session
   let generation = 0;
   let disposed = false;
@@ -33,6 +34,17 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
   const cutsChanged = computed(
     () => cutsReady.value && !sameCuts(linePartCuts.value, scriptStore.cuts)
   );
+
+  /** What leaving the editor now would lose, or null if nothing. */
+  function unsavedCutsWarning(): string | null {
+    if (saving.value) {
+      return 'Your script cuts are still saving. If the save fails after you leave, they will be lost.';
+    }
+    if (scriptConfigStore.cutMode && cutsChanged.value) {
+      return 'You have unsaved script cuts. If you leave, they will be lost.';
+    }
+    return null;
+  }
 
   async function fetchCuts(): Promise<boolean> {
     // A save started by an earlier editor instance may still be running
@@ -108,7 +120,13 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
   async function saveCuts(): Promise<boolean> {
     if (!cutsReady.value) return false;
     const sent = [...linePartCuts.value];
-    const saved = await scriptStore.saveCuts(sent);
+    saving.value = true;
+    let saved: boolean;
+    try {
+      saved = await scriptStore.saveCuts(sent);
+    } finally {
+      saving.value = false;
+    }
     // Cuts toggled mid-save are kept, unless cut mode ended and reset the list
     if (saved && (!scriptConfigStore.cutMode || sameCuts(linePartCuts.value, sent))) {
       resetCuts();
@@ -184,6 +202,7 @@ export function useCutEditing(lockHeld: () => boolean, leaveCutMode: () => Promi
     cutLinePart,
     resetCuts,
     saveCuts,
+    unsavedCutsWarning,
     loadForDisplay,
     checkLockOnMount,
   };

@@ -374,6 +374,7 @@ import { useDraftPages } from '@/composables/useDraftPages';
 import { useDraftWriter } from '@/composables/useDraftWriter';
 import { useAutoSave, autoSaveSettings } from '@/composables/useAutoSave';
 import { useCutEditing } from '@/composables/useCutEditing';
+import { useLeaveWarning } from '@/composables/useLeaveWarning';
 import { useConfirm } from '@/composables/useConfirm';
 import log from 'loglevel';
 import { toast } from '@/js/toast';
@@ -456,6 +457,7 @@ const {
   cutLinePart,
   resetCuts,
   saveCuts,
+  unsavedCutsWarning,
   loadForDisplay,
   checkLockOnMount,
 } = useCutEditing(
@@ -464,6 +466,7 @@ const {
     scriptConfigStore.cutters.some((c) => c.internal_id === wsStore.internalUUID),
   stopCutting
 );
+useLeaveWarning(unsavedCutsWarning);
 const cuttingSaveInProgress = ref(false);
 // D6: a stable key, not an index — an insert/delete elsewhere in the draft (ours or
 // another editor's) must not silently shift which lines a bulk edit lands on. Resolved
