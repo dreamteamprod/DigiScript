@@ -1,7 +1,7 @@
 """repair_script_line_order
 
 Revision ID: 891bdeaab5bc
-Revises: d30f9a33d5a3
+Revises: 3465364196ed
 
 Repairs script revisions left with more than one first line, by a collaborative
 save which replaced the first line (#1707), by PATCH (#1684), or by posting an
@@ -24,7 +24,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "891bdeaab5bc"
-down_revision: str | None = "d30f9a33d5a3"
+down_revision: str | None = "3465364196ed"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
