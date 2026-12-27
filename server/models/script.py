@@ -379,6 +379,12 @@ class CompiledScript(db.Model):
 
     @classmethod
     async def compile_script(cls, application: DigiScriptServer, revision_id):
+        # Imported here because line_order imports this module
+        from utils.script.line_order import (  # noqa: PLC0415
+            LineOrderError,
+            load_page,
+        )
+
         line_schema = get_registry().get_schema_by_model(ScriptLine)()
         with application.get_db().sessionmaker() as session:
             revision: ScriptRevision = session.get(ScriptRevision, revision_id)
@@ -401,37 +407,12 @@ class CompiledScript(db.Model):
             # Stored data may hold negative page numbers (#1691). If every line
             # is below page 1 the range is empty
             for current_page in range(1, max_page + 1):
-                revision_lines: List[ScriptLineRevisionAssociation] = session.scalars(
-                    select(ScriptLineRevisionAssociation).where(
-                        ScriptLineRevisionAssociation.revision_id == revision.id,
-                        ScriptLineRevisionAssociation.line.has(page=current_page),
-                    )
-                ).all()
-
-                first_line = None
-                for line in revision_lines:
-                    if (
-                        current_page == 1
-                        and line.previous_line is None
-                        or line.previous_line.page == current_page - 1
-                    ):
-                        if first_line:
-                            get_logger().error("Failed to establish page line order")
-                            return
-
-                        first_line = line
-
-                lines = []
-                line_revision = first_line
-                while line_revision:
-                    if line_revision.line.page != current_page:
-                        break
-
-                    lines.append(line_schema.dump(line_revision.line))
-                    line_revision = session.get(
-                        ScriptLineRevisionAssociation,
-                        (revision.id, line_revision.next_line_id),
-                    )
+                try:
+                    associations = load_page(session, revision.id, current_page)
+                except LineOrderError as exc:
+                    get_logger().error(str(exc))
+                    return
+                lines = [line_schema.dump(a.line) for a in associations]
                 page_info[current_page] = lines
 
             line_count = session.scalar(
