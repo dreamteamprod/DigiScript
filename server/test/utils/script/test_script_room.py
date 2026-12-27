@@ -2566,7 +2566,7 @@ class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
         stored = self._stale_doc()
         pages = stored.get("pages", type=pycrdt.Map)
         _add_line_to_doc(stored, "2", str(uuid.uuid4()), scene_id=self.scene_id)
-        pages["1"][0]["scene_id"] = pycrdt.Map({"not": "a scene"})
+        pages["1"][0]["scene_id"] = {"not": "a scene"}
         draft_dir = self._app.digi_settings.settings.get(
             "draft_script_path"
         ).get_value()
