@@ -95,6 +95,43 @@ test('loads revision 1', async () => {
   // If disabled, revision 1 is already the loaded revision — no action needed
 });
 
+test('refuses to load a revision while cutting', async () => {
+  await page.goto(`${UI_BASE}/show-config/script`);
+  await waitForAppReady(page);
+  await page.click('button:has-text("Cuts")');
+  await expect(page.locator('button:has-text("Stop Editing")')).toBeVisible({ timeout: 10_000 });
+
+  // The lock is kept when the tab moves on
+  await page.goto(`${UI_BASE}/show-config/script-revisions`);
+  await waitForAppReady(page);
+  const testRevRow = page.locator('tr', {
+    has: page.locator('td:has-text("Revision for e2e test")'),
+  });
+  await testRevRow.locator('button:has-text("Load")').click();
+  await confirmDialog(page);
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: 'someone is editing or cutting' })
+  ).toBeVisible({ timeout: 5_000 });
+
+  await page.goto(`${UI_BASE}/show-config/script`);
+  await waitForAppReady(page);
+  await page.click('button:has-text("Stop Editing")');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  await page.goto(`${UI_BASE}/show-config/script-revisions`);
+  await waitForAppReady(page);
+  const revisionGraph = page.locator('.revision-graph');
+  if (!(await revisionGraph.isVisible())) {
+    await page
+      .locator('.card-header')
+      .filter({ hasText: 'Revision Branch Graph' })
+      .locator('button')
+      .click();
+  }
+  await expect(revisionGraph).toBeVisible({ timeout: 5_000 });
+});
+
 test('a graph node opens the revision detail modal', async () => {
   // Revision 1 is current again, so revision 2 shows both Load and Create Branch actions.
   // dispatchEvent: the current revision's node pulses forever, so it is never "stable" to
