@@ -128,6 +128,28 @@ test('Settings tab no longer offers a Preferred UI Version field', async () => {
   await expect(page.locator('#preferred-ui-input')).toHaveCount(0);
 });
 
+test('Settings tab offers a retry, not a form, when the settings cannot be loaded', async () => {
+  const settingsUrl = '**/api/v1/user/settings';
+  const settingsTab = '.nav-link:has-text("Settings"), button[role="tab"]:has-text("Settings")';
+  const error = page.getByText('Your settings could not be loaded');
+  await page.route(settingsUrl, (route) =>
+    route.request().method() === 'GET' ? route.fulfill({ status: 500 }) : route.continue()
+  );
+  try {
+    await page.reload();
+    await waitForAppReady(page);
+    await page.click(settingsTab);
+    await expect(error).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator('#autosave-interval-input')).toHaveCount(0);
+  } finally {
+    await page.unroute(settingsUrl);
+  }
+
+  await page.click('button:has-text("Retry")');
+  await expect(page.locator('#autosave-interval-input')).toBeVisible({ timeout: 5_000 });
+  await expect(error).toHaveCount(0);
+});
+
 // ── Stage Direction Styles ────────────────────────────────────────────────
 
 test('creates a stage direction style for override testing', async () => {

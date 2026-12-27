@@ -3,7 +3,7 @@
     <BRow>
       <BCol>
         <template v-if="loaded">
-          <BForm @submit.prevent="handleSubmit" @reset.prevent="resetForm">
+          <BForm @submit.prevent="handleSubmit" @reset.prevent="discardChanges">
             <BFormGroup
               label-cols="4"
               label="Enable Script Autosave"
@@ -134,7 +134,13 @@
           </BForm>
         </template>
         <div v-else class="text-center">
-          <BSpinner style="width: 10rem; height: 10rem" variant="info" />
+          <BAlert variant="danger" :model-value="true">
+            Your settings could not be loaded, so they cannot be edited.
+          </BAlert>
+          <BButton variant="primary" :disabled="retrying" @click="retryLoad">
+            <BSpinner v-if="retrying" small class="me-1" />
+            Retry
+          </BButton>
         </div>
       </BCol>
     </BRow>
@@ -147,6 +153,7 @@ import { ref, computed, watch, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, integer, minValue } from '@vuelidate/validators';
 import log from 'loglevel';
+import { isEmpty, pickBy } from 'lodash';
 import { makeURL } from '@/js/utils';
 import { useUserStore } from '@/stores/user';
 import { useFormValidation } from '@/composables/useFormValidation';
@@ -158,7 +165,10 @@ import { toast } from '@/js/toast';
 const userStore = useUserStore();
 const { validationState } = useFormValidation();
 
-const loaded = ref(false);
+// The form is only offered once the settings have arrived, as otherwise it would show, and
+// could save, its own defaults
+const loaded = computed(() => !isEmpty(userStore.userSettings));
+const retrying = ref(false);
 
 // The settings this form edits; the rest of UserSettings is managed elsewhere
 type FormSettings = Omit<
@@ -167,7 +177,7 @@ type FormSettings = Omit<
 >;
 
 const defaultState = (): FormSettings => ({
-  enable_script_auto_save: false,
+  enable_script_auto_save: true,
   script_auto_save_interval: 10,
   cue_position_right: false,
   script_text_alignment: TEXT_ALIGNMENT.CENTER,
@@ -177,10 +187,7 @@ const defaultState = (): FormSettings => ({
   show_current_cue_footer: true,
 });
 
-/**
- * The fields this form edits, taken from the stored settings. The others are left out, so that
- * saving the form cannot put back an out of date value for them.
- */
+/** The fields this form edits, taken from the stored settings. */
 function formSettings(): FormSettings {
   const settings = { ...defaultState(), ...(userStore.userSettings as Partial<FormSettings>) };
   const keys = Object.keys(defaultState()) as Array<keyof FormSettings>;
@@ -228,31 +235,52 @@ const formDirty = computed(
 );
 
 function resetForm(): void {
-  loaded.value = false;
   savedSettings.value = formSettings();
   state.value = formSettings();
   v$.value.$reset();
-  loaded.value = true;
+}
+
+// Not from the store, which is behind a save whose reload failed
+function discardChanges(): void {
+  state.value = { ...savedSettings.value };
+  v$.value.$reset();
 }
 
 watch(() => userStore.userSettings, resetForm, { deep: true });
 
-onMounted(() => {
-  savedSettings.value = formSettings();
-  state.value = formSettings();
-  loaded.value = true;
-});
+onMounted(resetForm);
+
+async function retryLoad(): Promise<void> {
+  retrying.value = true;
+  try {
+    if (!(await userStore.getUserSettings())) toast.error('Unable to load your settings');
+  } catch (error) {
+    log.error('Unable to load user settings:', error);
+    toast.error('Unable to load your settings');
+  } finally {
+    retrying.value = false;
+  }
+}
+
+/** Sending only these means that out of date values in the form cannot overwrite newer ones. */
+function changedSettings(): Partial<FormSettings> {
+  return pickBy(
+    state.value,
+    (value, key) => value !== savedSettings.value[key as keyof FormSettings]
+  );
+}
 
 async function handleSubmit(): Promise<void> {
   const valid = await v$.value.$validate();
   if (!valid) return;
 
+  const changes = changedSettings();
   let response: Response;
   try {
     response = await fetch(makeURL('/api/v1/user/settings'), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(state.value),
+      body: JSON.stringify(changes),
     });
   } catch (error) {
     log.error('Unable to save settings', error);
@@ -262,6 +290,8 @@ async function handleSubmit(): Promise<void> {
 
   if (response.ok) {
     toast.success('Saved settings');
+    // Should the reload below fail, a later change back to the old value must still be sent
+    savedSettings.value = { ...savedSettings.value, ...changes };
     try {
       await userStore.getUserSettings();
     } catch (error) {
