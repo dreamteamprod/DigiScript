@@ -585,6 +585,30 @@ class ScriptCutsController(BaseAPIController):
                 self.finish({"message": ERROR_SHOW_NOT_FOUND})
                 return
 
+    @staticmethod
+    def _replace_cuts(session, revision_id: int, cuts: list) -> None:
+        """Make the revision's cuts match *cuts*, without committing.
+
+        :param session: Active SQLAlchemy session.
+        :param revision_id: The revision being cut.
+        :param cuts: IDs of every line part which is to be cut.
+        """
+        line_cuts: List[ScriptCuts] = session.scalars(
+            select(ScriptCuts).where(ScriptCuts.revision_id == revision_id)
+        ).all()
+
+        # Remove any cuts not in the list
+        existing_cuts = []
+        for cut in line_cuts:
+            if cut.line_part_id not in cuts:
+                session.delete(cut)
+            else:
+                existing_cuts.append(cut.line_part_id)
+
+        # Add new cuts
+        for cut in [cut for cut in cuts if cut not in existing_cuts]:
+            session.add(ScriptCuts(line_part_id=cut, revision_id=revision_id))
+
     @requires_show
     @no_active_script_draft
     @no_live_session
@@ -626,28 +650,7 @@ class ScriptCutsController(BaseAPIController):
                     )
                     return
 
-                line_cuts: List[ScriptCuts] = session.scalars(
-                    select(ScriptCuts).where(ScriptCuts.revision_id == revision.id)
-                ).all()
-
-                # Remove any cuts not in the list
-                existing_cuts = []
-                for cut in line_cuts:
-                    if cut.line_part_id not in cuts:
-                        session.delete(cut)
-                    else:
-                        existing_cuts.append(cut.line_part_id)
-
-                # Add new cuts
-                cuts_to_add = [cut for cut in cuts if cut not in existing_cuts]
-                for cut in cuts_to_add:
-                    session.add(
-                        ScriptCuts(
-                            line_part_id=cut,
-                            revision_id=revision.id,
-                        )
-                    )
-
+                self._replace_cuts(session, revision.id, cuts)
                 session.commit()
 
 

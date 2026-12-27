@@ -969,8 +969,8 @@ class RoomManager:
             await self._close_active_room_locked()
 
     async def close_active_room(self):
-        """Checkpoint if dirty, demote every remaining editor/cutter, broadcast
-        ROOM_CLOSED, and tear down the active room — under ``_room_lock``.
+        """Write any unsaved edits, detach the active room, demote its editors and
+        cutters and broadcast ROOM_CLOSED — under ``_room_lock``.
 
         Safe to call when no room is active (no-op). Safe to call concurrently
         with itself, a save or a discard — they all serialize on the same lock
@@ -1000,42 +1000,12 @@ class RoomManager:
         if room is None:
             return
 
-        # Clients can go on editing during a write, so write until nothing is new.
-        # No await may come between the last check and detaching the room below.
-        for _ in range(CLOSE_CHECKPOINT_ATTEMPTS):
-            if not room._dirty or not await self._checkpoint_room(room):
-                break
-        if room._dirty:
-            get_logger().error(
-                f"Closing the room for revision {room.revision_id} with edits "
-                f"which are not in its draft"
-            )
+        await self._checkpoint_until_clean(room)
         # Detached before anything else is awaited, so that no further update is
         # applied to a doc which will not be written again
         room.stop_observing()
         self._room = None
-
-        try:
-            with self._application.get_db().sessionmaker() as session:
-                for ws in room.clients.keys():
-                    internal_id = getattr(ws, "internal_id", None)
-                    if internal_id is None:
-                        continue
-                    entry = session.get(Session, internal_id)
-                    if entry and (entry.is_editor or entry.is_cutting):
-                        entry.is_editor = False
-                        entry.is_cutting = False
-                session.commit()
-        except Exception:
-            # Must not prevent ROOM_CLOSED/teardown below — a client left marked as
-            # editor with no room or draft left to show for it (see the docstring
-            # above) is bad, but a room stuck in memory forever, never notifying
-            # anyone it closed, is worse (and for a discard, the draft is already
-            # gone by this point, so the caller would get no feedback at all).
-            get_logger().exception(
-                f"Failed to demote remaining editors/cutters while closing room "
-                f"{room.revision_id}"
-            )
+        self._demote_room_clients(room)
 
         message = {"OP": "NOOP", "ACTION": "ROOM_CLOSED", "DATA": {}}
         for ws in list(room.clients.keys()):
@@ -1053,6 +1023,50 @@ class RoomManager:
                 )
 
         get_logger().info(f"Closed active room for revision {room.revision_id}")
+
+    async def _checkpoint_until_clean(self, room: ScriptRoom) -> None:
+        """Write a closing room's draft until it holds every edit.
+
+        Clients can go on editing during a write. The caller must detach the room
+        without awaiting anything further, so that nothing lands after the last check.
+
+        :param room: The room being closed.
+        """
+        for _ in range(CLOSE_CHECKPOINT_ATTEMPTS):
+            if not room._dirty or not await self._checkpoint_room(room):
+                break
+        if room._dirty:
+            get_logger().error(
+                f"Closing the room for revision {room.revision_id} with edits "
+                f"which are not in its draft"
+            )
+
+    def _demote_room_clients(self, room: ScriptRoom) -> None:
+        """Clear the edit and cut flags of every client of a closing room.
+
+        A failure is logged and not raised, as the close must still be announced.
+
+        :param room: The room being closed.
+        """
+        try:
+            with self._application.get_db().sessionmaker() as session:
+                for ws in room.clients.keys():
+                    internal_id = getattr(ws, "internal_id", None)
+                    if internal_id is None:
+                        continue
+                    entry = session.get(Session, internal_id)
+                    if entry and (entry.is_editor or entry.is_cutting):
+                        entry.is_editor = False
+                        entry.is_cutting = False
+                session.commit()
+        except Exception:
+            # A client left marked as editor with no room or draft is bad, but a room
+            # which never tells anyone it closed is worse (and for a discard, the
+            # draft is already gone, so the caller would get no feedback at all).
+            get_logger().exception(
+                f"Failed to demote remaining editors/cutters while closing room "
+                f"{room.revision_id}"
+            )
 
     async def checkpoint_if_dirty(self, room: ScriptRoom) -> bool:
         """Checkpoint *room* under ``_room_lock`` if it is dirty and still the
@@ -1075,8 +1089,7 @@ class RoomManager:
         """
         async with self._room_lock:
             if self._room is room and room._dirty:
-                await self._checkpoint_room(room)
-                return True
+                return await self._checkpoint_room(room)
         return False
 
     async def close_room_if_empty(self, room: ScriptRoom) -> bool:

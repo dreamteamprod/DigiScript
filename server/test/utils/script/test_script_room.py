@@ -45,6 +45,7 @@ from utils.script.line_to_ydoc import (
 )
 from utils.script_room_manager import (
     CHECKPOINT_INTERVAL,
+    CLOSE_CHECKPOINT_ATTEMPTS,
     RoomManager,
     ScriptRoom,
     _broadcast_to_room,
@@ -1563,7 +1564,7 @@ class TestRoomManagerCheckpointIfDirty:
         room = _make_room(revision_id=1)
         room._dirty = True
         manager._room = room
-        manager._checkpoint_room = AsyncMock()
+        manager._checkpoint_room = AsyncMock(return_value=True)
 
         checkpointed = await manager.checkpoint_if_dirty(room)
 
@@ -1664,6 +1665,30 @@ class TestRoomManagerEditsDuringCheckpoint(_ScriptTestSetup):
         self.assertLessEqual(
             {"before", "during", "later"}, await self._reopened_markers()
         )
+
+    @gen_test
+    async def test_close_stops_writing_when_edits_never_stop(self):
+        manager, room = await self._open_dirty_room()
+        markers = [f"edit {i}" for i in range(CLOSE_CHECKPOINT_ATTEMPTS + 2)]
+
+        with self._during_writes(room, *markers):
+            await manager.close_active_room()
+
+        self.assertIsNone(manager.get_active_room())
+        written = await self._reopened_markers()
+        # Each write holds the edits made during the ones before it
+        self.assertIn(markers[CLOSE_CHECKPOINT_ATTEMPTS - 2], written)
+        self.assertNotIn(markers[CLOSE_CHECKPOINT_ATTEMPTS - 1], written)
+
+    @gen_test
+    async def test_a_failed_checkpoint_is_not_reported_as_written(self):
+        manager, room = await self._open_dirty_room()
+
+        with patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        ):
+            self.assertFalse(await manager.checkpoint_if_dirty(room))
 
     @gen_test
     async def test_close_finishes_when_the_write_keeps_failing(self):

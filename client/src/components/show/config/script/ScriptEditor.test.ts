@@ -102,6 +102,8 @@ describe('ScriptEditor', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     wrapper?.unmount();
     wrapper = null;
   });
@@ -572,6 +574,8 @@ describe('ScriptEditor', () => {
 
       expect(useScriptConfigStore().cutMode).toBe(true);
       expect(sendObj).not.toHaveBeenCalledWith(STOP);
+      const notLoaded = 'Could not load editor status — try refreshing the page';
+      expect(vi.mocked(toast.error).mock.calls.some(([m]) => m === notLoaded)).toBe(!statusLoads);
     });
 
     it('does not open cut mode from Edit after a failed status load', async () => {
@@ -602,9 +606,6 @@ describe('ScriptEditor', () => {
       // As the server's GET_SCRIPT_CONFIG_STATUS message does
       await useScriptConfigStore().getScriptConfigStatus();
       await vi.advanceTimersByTimeAsync(10_000);
-      vi.useRealTimers();
-      vi.unstubAllGlobals();
-
       expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('cutting has been stopped'));
       expect(sendObj).toHaveBeenCalledWith(STOP);
       expect(useScriptConfigStore().cutMode).toBe(false);

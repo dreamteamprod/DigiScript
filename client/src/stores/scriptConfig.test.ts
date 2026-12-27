@@ -220,6 +220,41 @@ describe('getScriptConfigStatus results', () => {
 
     expect(store.editStatus.currentEditor).toBe('newer');
   });
+
+  /** Two overlapping requests, the second answered first. */
+  async function overlapping(first: Response, second: Response) {
+    let answerFirst: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (answerFirst = resolve)))
+        .mockResolvedValueOnce(second)
+    );
+    const store = useScriptConfigStore();
+    const older = store.getScriptConfigStatus();
+    const newer = await store.getScriptConfigStatus();
+    answerFirst(first);
+    return { store, older: await older, newer };
+  }
+
+  const failure = () => new Response(null, { status: 500 });
+
+  it('applies an older answer when the newer request failed, without reporting success', async () => {
+    const { store, older } = await overlapping(answer('older'), failure());
+
+    expect(older).toBe(true);
+    expect(store.editStatus.currentEditor).toBe('older');
+    // Whatever is retrying the newer failure must carry on
+    expect(store.statusResult).toEqual({ ok: false });
+  });
+
+  it('ignores an older failure once a newer request has succeeded', async () => {
+    const { store, older } = await overlapping(failure(), answer('newer'));
+
+    expect(older).toBe(true);
+    expect(store.statusResult).toEqual({ ok: true });
+  });
 });
 
 describe('requestEditFailure', () => {

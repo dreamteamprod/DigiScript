@@ -748,6 +748,8 @@ test('leaves cut mode if the cuts cannot be loaded', async () => {
 
 test('gives up the cut lock if it cannot be confirmed', async () => {
   await waitForToastsToClear(page);
+  // Enabled once the refresh after the last stop is in, so the route cannot catch it
+  await expect(page.locator('button:has-text("Cuts")')).toBeEnabled();
   await page.route('**/api/v1/show/script/config', (route) => route.fulfill({ status: 500 }));
 
   await page.click('button:has-text("Cuts")');

@@ -273,6 +273,8 @@ test('cut mode: toggling a line part requires Save Cuts, exclusive with editing'
 });
 
 test('cut mode recovers when a status refresh fails', async () => {
+  // Enabled once the refresh after the last Stop Cutting is in, so the route cannot catch it
+  await expect(page.locator('button:has-text("Cuts")')).toBeEnabled();
   let failed = false;
   await page.route('**/api/v1/show/script/config', async (route) => {
     if (failed) return route.continue();

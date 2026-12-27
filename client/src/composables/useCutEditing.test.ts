@@ -6,6 +6,7 @@ import { useCutEditing } from './useCutEditing';
 import { toast } from '@/js/toast';
 import { useScriptStore } from '@/stores/script';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
+import { useWebSocketStore } from '@/stores/websocket';
 
 vi.mock('@/js/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
@@ -343,6 +344,125 @@ describe('useCutEditing', () => {
 
       expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
       expect(useScriptConfigStore().cutMode).toBe(false);
+    });
+
+    describe('and STOP cannot be sent', () => {
+      const KEPT =
+        'Could not check that you are cutting. DigiScript will check again once reconnected.';
+
+      async function giveUpOffline() {
+        requestCuts();
+        sendObj.mockReturnValue(false);
+        await statusRefreshed(false);
+        await vi.advanceTimersByTimeAsync(7_000);
+        refresh.mockClear();
+        sendObj.mockReturnValue(true);
+      }
+
+      async function reconnect(listedAsCutter: boolean) {
+        refresh.mockImplementationOnce(async () => {
+          lockHeld.value = listedAsCutter;
+          useScriptConfigStore().statusResult = { ok: true };
+          return true;
+        });
+        useWebSocketStore().authenticated = true;
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      afterEach(() => {
+        sendObj.mockReturnValue(true);
+      });
+
+      it('stays in cut mode, as the server may still hold the lock', async () => {
+        await giveUpOffline();
+
+        expect(useScriptConfigStore().cutMode).toBe(true);
+        expect(toast.error).toHaveBeenCalledWith(KEPT);
+        expect(toast.error).not.toHaveBeenCalledWith(GAVE_UP);
+      });
+
+      it('carries on cutting if the lock turns out to be held on reconnecting', async () => {
+        await giveUpOffline();
+
+        await reconnect(true);
+
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(useScriptConfigStore().cutMode).toBe(true);
+      });
+
+      it('leaves cut mode if it turns out not to be held', async () => {
+        await giveUpOffline();
+
+        await reconnect(false);
+
+        expect(useScriptConfigStore().cutMode).toBe(false);
+        expect(toast.error).toHaveBeenCalledWith('Cutting was interrupted.');
+      });
+    });
+
+    it('sends STOP again if the server still lists a client which gave up', async () => {
+      useWebSocketStore().internalUUID = 'me';
+      requestCuts();
+      await statusRefreshed(false);
+      await vi.advanceTimersByTimeAsync(7_000);
+      sendObj.mockClear();
+
+      // The frame was lost with the socket, so the lock is still there on reconnecting
+      useScriptConfigStore().cutters = [{ internal_id: 'me', username: 'admin' }];
+      await statusRefreshed();
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+
+      useScriptConfigStore().cutters = [];
+      await statusRefreshed();
+      sendObj.mockClear();
+      useScriptConfigStore().cutters = [{ internal_id: 'me', username: 'admin' }];
+      await statusRefreshed();
+      expect(sendObj).not.toHaveBeenCalled();
+    });
+
+    it('keeps the lock and pending cuts when the lock is already known to be held', async () => {
+      lockHeld.value = true;
+      const cuts = setup();
+      await vi.advanceTimersByTimeAsync(0);
+      cuts.cutLinePart(2);
+
+      await statusRefreshed(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(refresh).toHaveBeenCalledTimes(3);
+      expect(useScriptConfigStore().cutMode).toBe(true);
+      expect(sendObj).not.toHaveBeenCalled();
+      expect(cuts.linePartCuts.value).toEqual([1, 2]);
+    });
+
+    it.each([
+      ['a give-up', 3],
+      ['a success', 0],
+    ])('gives the next failure all its retries after %s', async (_, failuresBefore) => {
+      requestCuts();
+      await statusRefreshed(false);
+      if (failuresBefore) await vi.advanceTimersByTimeAsync(7_000);
+      else await statusRefreshed(true);
+      useScriptConfigStore().setCutMode(false);
+      useScriptConfigStore().setCutMode(true);
+      refresh.mockClear();
+
+      await statusRefreshed(false);
+      await vi.advanceTimersByTimeAsync(7_000);
+
+      expect(refresh).toHaveBeenCalledTimes(3);
+    });
+
+    it('uses one retry for failures which arrive before it is made', async () => {
+      requestCuts();
+
+      await statusRefreshed(false);
+      await statusRefreshed(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(refresh).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(refresh).toHaveBeenCalledTimes(3);
     });
 
     it.each([

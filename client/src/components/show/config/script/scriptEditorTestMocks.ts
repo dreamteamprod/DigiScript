@@ -7,9 +7,9 @@ import { useWebSocketStore } from '@/stores/websocket';
 /** Makes the mocked status refresh succeed or fail, recording the result as the real one does. */
 export function mockStatusLoad(ok: boolean): void {
   const config = useScriptConfigStore();
-  vi.mocked(config.getScriptConfigStatus).mockImplementation(async () => {
+  vi.mocked(config.getScriptConfigStatus).mockImplementation(() => {
     config.statusResult = { ok };
-    return ok;
+    return Promise.resolve(ok);
   });
 }
 

@@ -148,6 +148,8 @@ describe('CollabScriptEditor', () => {
   }
 
   afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
     wrapper?.unmount();
     wrapper = null;
     useScriptDraftStore()._teardown();
@@ -729,7 +731,6 @@ describe('CollabScriptEditor', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
 
     await mountEditor();
-    vi.unstubAllGlobals();
 
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('editor status'));
   });
@@ -752,9 +753,6 @@ describe('CollabScriptEditor', () => {
     // As the server's GET_SCRIPT_CONFIG_STATUS message does
     await useScriptConfigStore().getScriptConfigStatus();
     await vi.advanceTimersByTimeAsync(10_000);
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('cutting has been stopped'));
     expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
     expect(useScriptConfigStore().cutMode).toBe(false);
