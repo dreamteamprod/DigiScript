@@ -5,6 +5,7 @@ import {
   type Locator,
   type Page,
   type Route,
+  type WebSocketRoute,
 } from '@playwright/test';
 
 import { BASE_URL } from './env.js';
@@ -16,6 +17,39 @@ export const ADMIN_PASSWORD = 'testpassword';
 /** Wait until the WebSocket is connected and the app has finished its startup sequence. */
 export async function waitForAppReady(page: Page): Promise<void> {
   await page.waitForSelector('#connection-status.healthy', { timeout: 15_000 });
+}
+
+/**
+ * Lets a test cut a page off from the server and bring it back, as a network drop would. Call
+ * it before the page navigates, as only sockets opened afterwards can be cut.
+ */
+export async function networkSwitch(
+  page: Page
+): Promise<{ disconnect: () => Promise<void>; reconnect: () => Promise<void> }> {
+  let online = true;
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket('**/api/v1/ws', (ws) => {
+    if (!online) {
+      void ws.close();
+      return;
+    }
+    socket = ws;
+    ws.connectToServer();
+  });
+  // Requests too, so that the page cannot fetch anything while it is meant to be cut off
+  await page.route('**/api/**', (route) => (online ? route.fallback() : route.abort()));
+
+  return {
+    async disconnect() {
+      online = false;
+      await socket!.close();
+      await expect(page.locator('#connection-status.healthy')).toHaveCount(0);
+    },
+    async reconnect() {
+      online = true;
+      await waitForAppReady(page);
+    },
+  };
 }
 
 /**

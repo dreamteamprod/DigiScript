@@ -171,8 +171,8 @@ async def delete_user(controller, session, user_to_delete: User) -> None:
         await controller.application.user_service.force_logout_all_sessions(
             session, user_to_delete
         )
-        controller.application.rbac.delete_actor(user_to_delete)
         target_id = user_to_delete.id
+        # The RBAC delete hook removes their role assignments in this transaction
         session.delete(user_to_delete)
         session.commit()
         # SQLite may reuse this id: a new user must not replay the old user's

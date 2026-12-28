@@ -35,3 +35,58 @@ describe('ShowLiveView current cue footer', () => {
     wrapper.unmount();
   });
 });
+
+describe('ShowLiveView loaded session', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    useShowStore().currentSession = { id: 7 } as never;
+    vi.spyOn(useShowStore(), 'getShowSessionData').mockResolvedValue(true);
+    vi.spyOn(useShowStore(), 'getActList').mockResolvedValue(true);
+  });
+
+  const mount = (errorHandler?: () => void) =>
+    shallowMount(ShowLiveView, {
+      global: { stubs: { Splitpanes: slot, Pane: slot }, config: { errorHandler } },
+    });
+
+  it('records the session it loaded until it is left', async () => {
+    useShowStore().currentSession = null;
+    vi.mocked(useShowStore().getShowSessionData).mockImplementation(async () => {
+      useShowStore().currentSession = { id: 7 } as never;
+      return true;
+    });
+
+    const wrapper = mount();
+    await flushPromises();
+    expect(useShowStore().liveViewSessionId).toBe(7);
+
+    wrapper.unmount();
+    expect(useShowStore().liveViewSessionId).toBeNull();
+  });
+
+  // So that a later reconnect can still tell if this view's session has been replaced
+  it('records the session even if one of its requests fails', async () => {
+    vi.mocked(useShowStore().getActList).mockRejectedValue(new TypeError('offline'));
+    const failed = vi.fn();
+
+    const wrapper = mount(failed);
+    await flushPromises();
+
+    expect(useShowStore().liveViewSessionId).toBe(7);
+    expect(failed).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('records nothing if it is left before it has loaded', async () => {
+    let load: (answered: boolean) => void = () => {};
+    vi.mocked(useShowStore().getActList).mockReturnValue(
+      new Promise((resolve) => (load = resolve))
+    );
+
+    mount().unmount();
+    load(true);
+    await flushPromises();
+
+    expect(useShowStore().liveViewSessionId).toBeNull();
+  });
+});
