@@ -379,6 +379,15 @@ class CompiledScript(db.Model):
 
     @classmethod
     async def compile_script(cls, application: DigiScriptServer, revision_id):
+        """Store a compiled copy of a revision's script.
+
+        If a page can't be read, any copy stored earlier is removed, since it may
+        no longer match the script.
+
+        :returns: The ``LineOrderError`` which stopped the compile, otherwise None.
+            It is returned rather than raised, as most callers have already saved
+            their own change by now.
+        """
         # Imported here because line_order imports this module
         from utils.script.line_order import (  # noqa: PLC0415
             LineOrderError,
@@ -414,7 +423,8 @@ class CompiledScript(db.Model):
                         f"Not compiling revision {revision.id}, page {current_page}: "
                         f"{exc}"
                     )
-                    return
+                    await cls._remove_compiled_script(application, session, revision.id)
+                    return exc
                 lines = [line_schema.dump(a.line) for a in associations]
                 page_info[current_page] = lines
 
@@ -448,6 +458,21 @@ class CompiledScript(db.Model):
             session.commit()
 
             await application.ws_send_to_all("NOOP", "GET_COMPILED_SCRIPTS", {})
+
+    @classmethod
+    async def _remove_compiled_script(cls, application, session, revision_id):
+        entry = session.get(cls, revision_id)
+        if not entry:
+            return
+        try:
+            os.remove(entry.data_path)
+        except OSError:
+            get_logger().exception(
+                f"Failed to remove compiled script file: {entry.data_path}"
+            )
+        session.delete(entry)
+        session.commit()
+        await application.ws_send_to_all("NOOP", "GET_COMPILED_SCRIPTS", {})
 
     @classmethod
     def load_compiled_script(cls, application, revision_id):

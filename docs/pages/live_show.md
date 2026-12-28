@@ -6,7 +6,9 @@ Going to the **Sessions** tab in the Show Config page will show the history of p
 
 Click the **Start Session** button to begin a new live session. This will automatically navigate you, and all other connected clients, to the live show page.
 
-While a session is live, the loaded show can't be changed. The **Shows** page in System Config disables **Load Show**, **Delete** and **Save and Load** until the session is stopped; a new show can still be set up with **Save**.
+While a session is live, a different show can't be loaded. The **Shows** page in System Config disables **Load Show**, **Delete** and **Save and Load** until the session is stopped; a new show can still be set up with **Save**.
+
+A client which was disconnected when the session started or stopped catches up when it reconnects: it shows the session as running, or finished, without you reloading the page. It stays on the page it was on, so use the **Live** link to join a session which started while it was away. The live show page is the exception: if its session finished while the client was away, it returns to the home page, and if a new session had started by then, it reloads.
 
 ### Live Show Interface
 
@@ -19,6 +21,10 @@ The live show page displays your script with cues, along with session informatio
 When script content is loaded, you'll see the lines and their associated cues:
 
 ![](../images/live_show/live_with_script.png)
+
+#### Damaged Pages
+
+If the stored line order of a page is broken, the live view shows a warning above it: **Page N is damaged: its lines may be incomplete or out of order.** The show can carry on, but check that page against another copy of the script. See [Broken Line Order](./script_config.md#broken-line-order).
 
 ### Script Display Modes
 

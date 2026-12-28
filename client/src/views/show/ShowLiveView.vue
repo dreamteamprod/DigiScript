@@ -215,8 +215,15 @@ function setupIntervalTimer(): void {
 
 watch(() => showStore.currentInterval, setupIntervalTimer);
 
+let unmounted = false;
+
 onMounted(async () => {
-  await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);
+  try {
+    await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);
+  } finally {
+    // Even after a failure, so that a reconnect can tell that this view's session was replaced
+    if (!unmounted) showStore.liveViewSessionId = showStore.currentSession?.id ?? null;
+  }
   loadedSessionData.value = true;
 
   if (showStore.currentInterval != null) setupIntervalTimer();
@@ -231,6 +238,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
+  showStore.liveViewSessionId = null;
   if (elapsedTimer !== null) clearInterval(elapsedTimer);
   if (intervalTimerHandle !== null) clearInterval(intervalTimerHandle);
 });

@@ -16,6 +16,14 @@
       <template v-else>
         <template v-if="scriptMode === 2">
           <template v-for="page in pageIter" :key="`page_${page}`">
+            <BAlert
+              v-if="scriptStore.incompletePages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="incomplete-page-warning"
+            >
+              Page {{ page }} is damaged: its lines may be incomplete or out of order.
+            </BAlert>
             <ScriptLineViewerCompact
               v-for="(line, index) in scriptStore.getScriptPage(page)"
               v-show="
@@ -49,6 +57,14 @@
         </template>
         <template v-else>
           <template v-for="page in pageIter" :key="`page_${page}`">
+            <BAlert
+              v-if="scriptStore.incompletePages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="incomplete-page-warning"
+            >
+              Page {{ page }} is damaged: its lines may be incomplete or out of order.
+            </BAlert>
             <ScriptLineViewer
               v-for="(line, index) in scriptStore.getScriptPage(page)"
               v-show="
@@ -757,6 +773,7 @@ async function loadCompiledScript(): Promise<boolean> {
     if (pageNumber > maxLoadedPage) maxLoadedPage = pageNumber;
     if (pageNumber < minLoadedPage) minLoadedPage = pageNumber;
     scriptStore.script[String(pageNumber)] = pageContents as ScriptLine[];
+    scriptStore.markPageComplete(pageNumber);
   });
   currentLoadedPage.value = maxLoadedPage;
   currentMinLoadedPage.value = minLoadedPage;
@@ -766,7 +783,7 @@ async function loadCompiledScript(): Promise<boolean> {
 async function loadNextPage(): Promise<void> {
   if (currentLoadedPage.value < currentMaxPage.value) {
     currentLoadedPage.value++;
-    await scriptStore.loadScriptPage(currentLoadedPage.value);
+    await scriptStore.loadScriptPage(currentLoadedPage.value, { partial: true });
   }
 }
 
@@ -801,7 +818,7 @@ async function handleFirstLineChange(
     for (let i = 0; i < pageBatchSize; i++) {
       if ((currentMinLoadedPage.value ?? 0) > 1) {
         currentMinLoadedPage.value = (currentMinLoadedPage.value ?? 1) - 1;
-        await scriptStore.loadScriptPage(currentMinLoadedPage.value);
+        await scriptStore.loadScriptPage(currentMinLoadedPage.value, { partial: true });
       }
     }
   }

@@ -74,7 +74,16 @@ class CompiledScriptsController(BaseAPIController):
                 await self.finish({"message": ERROR_SCRIPT_REVISION_NOT_FOUND})
                 return
 
-            await CompiledScript.compile_script(self.application, revision.id)
+            error = await CompiledScript.compile_script(self.application, revision.id)
+            if error:
+                self.set_status(400)
+                await self.finish(
+                    {
+                        "message": "Unable to compile the script: the line order of "
+                        f"page {error.page} is broken"
+                    }
+                )
+                return
             self.set_status(200)
             await self.finish({})
 

@@ -2,11 +2,13 @@ import os
 from unittest.mock import patch
 
 from prometheus_client import REGISTRY
-from sqlalchemy import select
+from sqlalchemy import event, select
 from tornado import escape
 from tornado.testing import gen_test
 
+from models.show import Show, ShowScriptType
 from models.user import User
+from rbac.role import Role
 from test.conftest import DigiScriptTestCase
 from test.helpers.first_run import assert_concurrent_first_run_creates_one_admin
 
@@ -346,6 +348,77 @@ class TestUsersV2Controller(DigiScriptTestCase):
 
         with self._app.get_db().sessionmaker() as session:
             self.assertIsNone(session.get(User, user_id))
+
+    def _user_with_role(self, admin_token):
+        """Create a user who holds a role on a show, returning both ids."""
+        user_id = self._create_user(admin_token)
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.commit()
+            show_id = show.id
+            self._app.rbac.give_role(session.get(User, user_id), show, Role.WRITE)
+        return user_id, show_id
+
+    def _role_of(self, user_id, show_id):
+        with self._app.get_db().sessionmaker() as session:
+            user = session.get(User, user_id)
+            self.assertIsNotNone(user)
+            return self._app.rbac.get_roles(user, session.get(Show, show_id))
+
+    def _delete_failing(self, url, **kwargs):
+        """Send a delete request whose removal of the user row fails."""
+
+        def fail(mapper, connection, target):
+            raise RuntimeError("user delete failed")
+
+        event.listen(User, "before_delete", fail)
+        try:
+            return self.fetch(url, raise_error=False, **kwargs)
+        finally:
+            event.remove(User, "before_delete", fail)
+
+    def test_delete_user_removes_role_assignments(self):
+        admin_token = self._setup_admin()
+        user_id, _ = self._user_with_role(admin_token)
+
+        resp = self.fetch(
+            f"/api/v2/users?id={user_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        self.assertEqual(200, resp.code)
+        table = self._app.rbac.rbac_db._mappings["rbac_user_shows"]
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual([], session.scalars(select(table)).all())
+
+    def test_failed_delete_keeps_role_assignments(self):
+        admin_token = self._setup_admin()
+        user_id, show_id = self._user_with_role(admin_token)
+
+        resp = self._delete_failing(
+            f"/api/v2/users?id={user_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        self.assertEqual(500, resp.code)
+        self.assertEqual(Role.WRITE, self._role_of(user_id, show_id))
+
+    def test_failed_v1_delete_keeps_role_assignments(self):
+        admin_token = self._setup_admin()
+        user_id, show_id = self._user_with_role(admin_token)
+
+        resp = self._delete_failing(
+            "/api/v1/auth/delete",
+            method="POST",
+            body=escape.json_encode({"id": user_id}),
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        self.assertEqual(500, resp.code)
+        self.assertEqual(Role.WRITE, self._role_of(user_id, show_id))
 
     def test_delete_requires_admin(self):
         admin_token = self._setup_admin()

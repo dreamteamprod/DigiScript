@@ -102,6 +102,16 @@ describe('useCutEditing', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  it('shows cuts fetched elsewhere, such as after a revision change', async () => {
+    const cuts = setup();
+    await cuts.loadForDisplay();
+
+    useScriptStore().cuts = [7];
+    await flushPromises();
+
+    expect(cuts.linePartCuts.value).toEqual([7]);
+  });
+
   it('keeps cuts another user saved after this editor mounted', async () => {
     const save = vi.spyOn(useScriptStore(), 'saveCuts').mockResolvedValue(true);
     const cuts = setup();
