@@ -15,6 +15,7 @@ import { useSystemStore } from '@/stores/system';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useUserStore } from '@/stores/user';
 import { LINE_TYPES } from '@/constants/lineTypes';
+import { toast } from '@/js/toast';
 import { useDraftWriter } from '@/composables/useDraftWriter';
 import type { SnapshotLine } from '@/js/yjs/yjsSnapshot';
 import type { ScriptLine } from '@/types/api/script';
@@ -229,6 +230,13 @@ describe('CollabScriptEditor', () => {
     // fallback meanwhile.
     expect(useScriptDraftStore().isDraftActive).toBe(true);
     expect(useScriptDraftStore().isDraftSynced).toBe(false);
+  });
+
+  it('says when the saved page it is showing cannot be loaded', async () => {
+    vi.mocked(useScriptStore().loadScriptPage).mockResolvedValue(false);
+    await mountEditor();
+
+    expect(toast.error).toHaveBeenCalledWith('Unable to load page 1. Please try again.');
   });
 
   it('sends the collab flag when Edit is pressed', async () => {

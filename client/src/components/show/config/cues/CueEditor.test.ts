@@ -837,6 +837,21 @@ describe('CueEditor paging, loading and vanished lines', () => {
     expect(toolbar(w).exists()).toBe(true);
   });
 
+  it('keeps the editor usable when the page it starts on cannot be loaded', async () => {
+    const { loadPage } = setup();
+    loadPage.mockImplementation(async (page) => page !== 1);
+    const w = await mountEditor();
+
+    expect(toolbar(w).exists()).toBe(true);
+    expect(w.find('[role="alert"]').text()).toContain('Unable to load page 1');
+
+    loadPage.mockResolvedValue(true);
+    await w.find('[role="alert"] button').trigger('click');
+    await flushPromises();
+
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+  });
+
   it('says the cue types could not be loaded, rather than telling someone to add some', async () => {
     const { showStore } = setup({ cueTypes: [] });
     const getCueTypes = vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(false);
@@ -851,15 +866,6 @@ describe('CueEditor paging, loading and vanished lines', () => {
 
     expect(w.find('[role="alert"]').exists()).toBe(false);
     expect(w.findComponent(CueEmptyState).exists()).toBe(true);
-  });
-
-  it('also reports a load error when the first page cannot be loaded', async () => {
-    const { loadPage } = setup();
-    loadPage.mockResolvedValue(false);
-    const w = await mountEditor();
-
-    expect(w.find('[role="alert"]').exists()).toBe(true);
-    expect(toolbar(w).exists()).toBe(false);
   });
 
   it('closes the card and says so when someone else’s edit replaces its line', async () => {

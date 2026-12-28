@@ -115,3 +115,26 @@ test('page 1 can be emptied and then filled again', async () => {
 
   await expectStored('Page one again');
 });
+
+// The API can't leave a page broken, so the server's refusal of one is stood in
+for (const [editor, path] of [
+  ['script', 'script'],
+  ['cue', 'cues'],
+]) {
+  test(`the ${editor} editor stays usable when a page cannot be loaded`, async () => {
+    const tab = await ctx.newPage();
+    await tab.route(/\/api\/v1\/show\/script\?page=1(&|$)/, (route) =>
+      route.fulfill({ status: 400, json: { message: 'Failed to establish page line order' } })
+    );
+    await tab.goto(`${UI_BASE}/show-config/${path}`);
+    await waitForAppReady(tab);
+    const failed = tab.getByRole('alert').filter({ hasText: 'Unable to load page 1' });
+    await expect(failed).toBeVisible({ timeout: 15_000 });
+
+    await tab.getByRole('button', { name: 'Next Page' }).click();
+
+    await expect(tab.getByText('Line on page two')).toBeVisible({ timeout: 10_000 });
+    await expect(failed).toBeHidden();
+    await tab.close();
+  });
+}

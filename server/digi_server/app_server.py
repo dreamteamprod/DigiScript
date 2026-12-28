@@ -464,7 +464,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
                         f"Removing compiled script for revision "
                         f"{compiled_script.revision_id}: page {exc.page} is broken"
                     )
-                    # Its file is then removed below, as unreferenced
+                    # The tidy-up below removes its file, which is now unreferenced
                     session.delete(compiled_script)
             session.commit()
 

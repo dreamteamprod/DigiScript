@@ -37,12 +37,17 @@
       </output>
       <output v-if="notice" class="cue-banner">{{ notice }}</output>
 
+      <div v-if="pageLoadFailed" class="cue-page-error" role="alert">
+        <p>Unable to load page {{ currentEditPage }}.</p>
+        <button type="button" class="btn btn-outline-light" @click="retryPage">Retry</button>
+      </div>
+
       <BRow class="script-row cue-colhead">
         <BCol cols="3">Cues</BCol>
         <BCol>Script</BCol>
       </BRow>
       <hr />
-      <BRow class="script-row">
+      <BRow v-if="!pageLoadFailed" class="script-row">
         <BCol cols="12">
           <template
             v-for="(line, index) in scriptStore.getScriptPage(currentEditPage)"
@@ -185,6 +190,8 @@ function readStoredPage(): string | null {
 }
 
 const loadError = ref(false);
+/** The page being shown could not be loaded. The rest of the editor still works. */
+const pageLoadFailed = ref(false);
 
 /** Keep a page number inside the script (a remembered or typed page can be past its end now). */
 function clampPage(pageNo: number): number {
@@ -235,7 +242,7 @@ async function loadEverything(): Promise<void> {
 
     const storedPage = readStoredPage();
     currentEditPage.value = clampPage(storedPage == null ? 1 : Number.parseInt(storedPage, 10));
-    if (!(await goToPageInner(currentEditPage.value))) throw new Error('script page not loaded');
+    pageLoadFailed.value = !(await goToPageInner(currentEditPage.value));
     loaded.value = true;
   } catch (error) {
     log.error('Unable to load the cue editor', error);
@@ -260,8 +267,15 @@ async function goToPageInner(pageNo: number): Promise<boolean> {
   if (pageNo > 1) await scriptStore.loadScriptPage(pageNo - 1);
   if (!(await scriptStore.loadScriptPage(pageNo))) return false;
   currentEditPage.value = pageNo;
+  pageLoadFailed.value = false;
   await scriptStore.loadScriptPage(pageNo + 1);
   return true;
+}
+
+async function retryPage(): Promise<void> {
+  if (!(await goToPageInner(currentEditPage.value))) {
+    toast.error(`Could not load page ${currentEditPage.value}.`);
+  }
 }
 
 // ── The open card ───────────────────────────────────────────────────────────
@@ -434,12 +448,15 @@ async function stepPage(by: -1 | 1): Promise<void> {
   if (target < 1 || target > currentMaxPage.value || !(await leaveCard())) return;
   changingPage.value = true;
   try {
-    const loadedAlready = scriptStore.getScriptPage(target).length > 0;
+    // Lines the live view loaded from a damaged page don't count
+    const loadedAlready =
+      scriptStore.getScriptPage(target).length > 0 && !scriptStore.incompletePages.includes(target);
     if (!loadedAlready && !(await scriptStore.loadScriptPage(target))) {
       toast.error(`Could not load page ${target}.`);
       return;
     }
     currentEditPage.value = target;
+    pageLoadFailed.value = false;
     const ahead = target + by;
     if (ahead >= 1) await scriptStore.loadScriptPage(ahead);
   } finally {
@@ -518,6 +535,7 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
+.cue-page-error,
 .cue-load-error {
   max-width: 560px;
   margin: 32px auto;
