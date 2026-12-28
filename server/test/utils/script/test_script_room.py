@@ -2838,21 +2838,28 @@ class TestServerShutdown:
         assert stored.get("meta", type=pycrdt.Map)["unsaved"] == "kept"
 
     @staticmethod
-    def _signal_twice(stop_signal, pause, write_seconds, repeat_seconds=1):
+    def _signal_twice(
+        stop_signal, pause, write_seconds, repeat_seconds=1, broken_stderr=False
+    ):
         """Signal a process waiting for shutdown, and again while it is writing.
 
         :param stop_signal: The signal to send both times.
         :param pause: Seconds between the write starting and the second signal.
         :param write_seconds: How long the write takes.
         :param repeat_seconds: How long a repeated signal is ignored for.
+        :param broken_stderr: Make stderr a pipe which nothing is reading.
         :returns: ``(exit code, stdout and stderr after the second signal)``.
         """
         script = textwrap.dedent(
             f"""
-            import asyncio, time
+            import asyncio, os, time
             import main
 
             main.REPEAT_SIGNAL_SECONDS = {repeat_seconds}
+            if {broken_stderr}:
+                read_end, write_end = os.pipe()
+                os.close(read_end)
+                os.dup2(write_end, 2)
 
             async def run():
                 loop = asyncio.get_running_loop()
@@ -2907,3 +2914,12 @@ class TestServerShutdown:
         # Exited by the handler, which unlike SIG_DFL also works for PID 1
         assert code == 128 + stop_signal
         assert output.startswith("Forced exit during shutdown")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+    @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+    def test_a_hung_shutdown_ends_when_nothing_is_reading_stderr(self, stop_signal):
+        """As after Ctrl+C has also ended whatever the output was piped to."""
+        code, _ = self._signal_twice(
+            stop_signal, pause=1.2, write_seconds=30, broken_stderr=True
+        )
+        assert code == 128 + stop_signal

@@ -121,9 +121,9 @@ class PendingDisconnects:
     def cancel_all(self) -> None:
         """Cancel every scheduled timer. Used by test teardown.
 
-        The server has no graceful-shutdown hook (``main.py`` waits forever and
-        the process is simply stopped), so there is nothing to call it from in
-        production; the IOLoop's timers die with the process.
+        Nothing calls it in production: the shutdown in ``main.py`` only stops the
+        server and writes the open draft room, and the IOLoop's timers die with
+        the process.
         """
         # Copy: cancel() removes keys from the dict being iterated.
         for key in self._timers.copy():
