@@ -6,6 +6,8 @@ Going to the **Sessions** tab in the Show Config page will show the history of p
 
 Click the **Start Session** button to begin a new live session. This will automatically navigate you, and all other connected clients, to the live show page.
 
+A client which was disconnected when the session started or stopped catches up when it reconnects: it shows the session as running, or finished, without you reloading the page. It stays on the page it was on, so use the **Live** link to join a session which started while it was away. The live show page is the exception: if its session finished while the client was away, it returns to the home page, and if a new session had started by then, it reloads.
+
 ### Live Show Interface
 
 The live show page displays your script with cues, along with session information. The interface shows:

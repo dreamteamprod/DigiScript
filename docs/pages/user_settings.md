@@ -20,6 +20,8 @@ Press **Submit** to save. Only the settings you have changed are saved.
 
 If your settings are saved somewhere else while you are editing, for example in another tab or on another device, the form updates to match. Fields you have changed but not yet submitted keep your value, even if that field was also changed elsewhere: **Submit** saves your value, and **Reset** shows the newer saved one.
 
+Settings are also loaded again when DigiScript reconnects to the server, so changes saved while it was disconnected are picked up in the same way.
+
 If your settings could not be loaded, the tab shows an error in place of the form, so that the stored values cannot be overwritten. DigiScript keeps trying to load them in the background, or you can press **Retry**. Until they load, DigiScript uses the default settings, so script autosave is on and the current cue footer is shown, even if you have turned them off.
 
 #### Script Autosave

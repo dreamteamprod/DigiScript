@@ -14,6 +14,9 @@ import {
   confirmDialog,
   waitForToastsToClear,
   expectUnreachableToast,
+  apiLogin,
+  networkSwitch,
+  ADMIN_USERNAME,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -156,6 +159,45 @@ test('unsaved changes survive the settings being saved elsewhere', async () => {
   await expect(interval).toHaveValue(savedInterval);
   await saveElsewhere('WARN');
   await expect(logLevel).toHaveValue('WARN', { timeout: 5_000 });
+});
+
+test('settings saved while a client is disconnected are loaded when it reconnects', async ({
+  browser,
+  request,
+}) => {
+  const token = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
+  const saveElsewhere = async (console_log_level: string) => {
+    const response = await request.patch(`${UI_BASE}/api/v1/user/settings`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { console_log_level },
+    });
+    expect(response.ok()).toBe(true);
+  };
+
+  const awayCtx = await newContext(browser);
+  try {
+    const away = await awayCtx.newPage();
+    const network = await networkSwitch(away);
+    await loginAsAdmin(away);
+    await away.goto(`${UI_BASE}/me`);
+    await waitForAppReady(away);
+    await away.click('.nav-link:has-text("Settings"), button[role="tab"]:has-text("Settings")');
+    const interval = away.locator('#autosave-interval-input');
+    const logLevel = away.locator('#console-log-level-input');
+    await expect(logLevel).toHaveValue('WARN');
+    await interval.fill('42');
+
+    await network.disconnect();
+    await saveElsewhere('DEBUG');
+    await network.reconnect();
+
+    await expect(logLevel).toHaveValue('DEBUG');
+    // The unsaved edit is kept
+    await expect(interval).toHaveValue('42');
+  } finally {
+    await saveElsewhere('WARN');
+    await awayCtx.close();
+  }
 });
 
 test('settings which cannot be loaded are not offered for editing, and are retried', async () => {

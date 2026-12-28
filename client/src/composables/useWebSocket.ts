@@ -24,6 +24,8 @@ const MAX_RECONNECT_DELAY_MS = 30000;
 /** RFC 6455 close code sent by the server when a message exceeds its size limit. */
 const WS_CLOSE_MESSAGE_TOO_BIG = 1009;
 const STABLE_CONNECTION_MS = 30000;
+const SESSION_RETRY_MS = 5000;
+const SESSION_RETRY_MAX_MS = 60000;
 
 let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -35,6 +37,9 @@ let errorCount = 0;
 // up for STABLE_CONNECTION_MS.
 let tooBigCount = 0;
 let stableTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionRetryTimer: ReturnType<typeof setTimeout> | null = null;
+// Numbers the reconnects, so that only the latest one keeps retrying.
+let sessionReload = 0;
 
 function getReconnectDelay(): number {
   return Math.min(
@@ -206,6 +211,60 @@ async function dispatchAction(action: string, data: Record<string, unknown>): Pr
   log.debug(`No handler for WS action: ${action}`);
 }
 
+/**
+ * A live view loads its script and start time when it is mounted, so reloading the store is not
+ * enough if its session has gone. Staying put to protect unsaved work does not apply here, as
+ * there is no longer a session to work on.
+ */
+function leaveStaleLiveView(): void {
+  if (router.currentRoute.value.path !== '/live') return;
+  const { currentSession, liveViewSessionId } = useShowStore();
+  if (currentSession == null) {
+    void forceLeave(() => router.push('/'));
+  } else if (liveViewSessionId !== null && currentSession.id !== liveViewSessionId) {
+    forceReload();
+  }
+}
+
+/** Retries until the server answers, as nothing else would prompt this client to ask again. */
+async function reloadShowSession(reload: number, retryDelay = SESSION_RETRY_MS): Promise<void> {
+  let loaded = false;
+  // The server refuses a user who must change their password, so wait until they have
+  if (!useUserStore().currentUser?.requires_password_change) {
+    try {
+      loaded = await useShowStore().getShowSessionData();
+    } catch (e) {
+      log.error('Unable to reload the show session after reconnecting:', e);
+    }
+  }
+  if (reload !== sessionReload) return;
+  if (loaded) {
+    leaveStaleLiveView();
+    return;
+  }
+  sessionRetryTimer = setTimeout(() => {
+    void reloadShowSession(reload, Math.min(retryDelay * 2, SESSION_RETRY_MAX_MS));
+  }, retryDelay);
+}
+
+function stopSessionReload(): void {
+  if (sessionRetryTimer) clearTimeout(sessionRetryTimer);
+  sessionRetryTimer = null;
+  sessionReload++;
+}
+
+/**
+ * Fetch again what the server only announces once, so a client which was disconnected at the
+ * time has missed: a show session starting or stopping, and saved user settings.
+ */
+function reloadAfterReconnect(): void {
+  const userStore = useUserStore();
+  // Never rejects, and retries by itself
+  if (userStore.authToken) void userStore.getUserSettings();
+  stopSessionReload();
+  void reloadShowSession(sessionReload);
+}
+
 function connect(): void {
   const wsStore = useWebSocketStore();
 
@@ -219,12 +278,15 @@ function connect(): void {
   const socket = new WebSocket(wsURL);
   ws = socket;
 
-  ws.onopen = async () => {
+  ws.onopen = () => {
     // First, and outside the try, so nothing below can leave the channels offline or skip the
-    // reload. Any reconnect, clean close included, may have lost events. (`markStale` guards
-    // each listener, so neither call throws.)
+    // reloads. Any reconnect, clean close included, may have lost messages. (`markStale` guards
+    // each listener, so neither channel call throws.)
     markEventChannelsConnected();
-    if (hasConnected) markEventChannelsStale();
+    if (hasConnected) {
+      markEventChannelsStale();
+      reloadAfterReconnect();
+    }
     hasConnected = true;
     try {
       const attempts = Math.max(errorCount, tooBigCount);
@@ -239,12 +301,6 @@ function connect(): void {
         stableTimer = null;
         tooBigCount = 0;
       }, STABLE_CONNECTION_MS);
-      if (wasErrored) {
-        const showStore = useShowStore();
-        if (showStore.currentSession != null) {
-          await showStore.getShowSessionData();
-        }
-      }
     } catch (e) {
       log.error('Error in WebSocket onopen handler:', e);
     }
@@ -309,6 +365,7 @@ function scheduleReconnect(): void {
 /** Forget that a socket has opened before (tests), so the next open counts as the first. */
 export function resetReconnectStateForTests(): void {
   hasConnected = false;
+  stopSessionReload();
 }
 
 export function useWebSocket() {
