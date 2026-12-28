@@ -289,6 +289,25 @@ describe('show store: getShowSessionData', () => {
   });
 });
 
+describe('show store revision change', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it.each([
+    ['the revisions load', () => Promise.resolve(true)],
+    ['the revisions cannot be fetched', () => Promise.reject(new TypeError('offline'))],
+  ])('reloads what belongs to the old revision when %s', async (_name, fetched) => {
+    const showStore = useShowStore();
+    vi.spyOn(showStore, 'getScriptRevisions').mockImplementation(fetched);
+    const reload = vi.spyOn(useScriptStore(), 'reloadRevisionData').mockResolvedValue();
+
+    await showStore.scriptRevisionChanged();
+
+    expect(reload).toHaveBeenCalled();
+  });
+});
+
 describe('show store orderedScenes', () => {
   beforeEach(() => {
     setActivePinia(createPinia());

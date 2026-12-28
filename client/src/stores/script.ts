@@ -87,6 +87,12 @@ let appliedCutsRequest = 0;
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
+    // Pages whose lines were loaded despite a broken line order
+    incompletePages: [] as number[],
+    // Pages the server refused to load because their line order is broken
+    damagedPages: [] as number[],
+    // Pages asked for, but not held because the load failed (damaged pages among them)
+    failedPages: [] as number[],
     stageDirectionStyles: [] as StageDirectionStyle[],
     compiledScripts: [] as CompiledScript[],
     cuts: [] as ScriptCut[],
@@ -228,20 +234,48 @@ export const useScriptStore = defineStore('script', {
   },
 
   actions: {
-    /** Load one page of the script. Resolves `false` (never rejects) when it could not be loaded. */
-    async loadScriptPage(page: number | string): Promise<boolean> {
+    /**
+     * Load one page of the script. Resolves `false` (never rejects) when it could not be loaded.
+     *
+     * A page with a broken line order is refused, unless `partial` is set: then whatever
+     * lines it has are loaded, and it is listed in `incompletePages`. Only for showing a
+     * running show: never edit or save a page loaded that way. A refused page is dropped, and
+     * listed in `damagedPages` if its line order is why.
+     */
+    async loadScriptPage(
+      page: number | string,
+      { partial = false }: { partial?: boolean } = {}
+    ): Promise<boolean> {
       const params = new URLSearchParams({ page: String(page) });
+      if (partial) params.set('partial', 'true');
+      // Lines loaded for the live view must not be left for an editor to show, however this fails
+      if (!partial && this.incompletePages.includes(Number(page))) {
+        delete this.script[String(page)];
+        this.markPageComplete(Number(page));
+      }
       try {
         const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`);
         if (!response.ok) {
           log.error('Unable to load script page');
+          // A refusal means any lines held are out of date. Other failures say nothing
+          if (response.status === 400) {
+            delete this.script[String(page)];
+            const body = await response.json();
+            if (body.broken_page !== undefined && !this.damagedPages.includes(Number(page))) {
+              this.damagedPages.push(Number(page));
+            }
+          }
+          this.markPageIfNotHeld(Number(page));
           return false;
         }
         const data = await response.json();
         this.script[String(data.page)] = data.lines;
+        this.markPageComplete(data.page);
+        if (data.incomplete) this.incompletePages.push(data.page);
         return true;
       } catch (error) {
         log.error('Unable to load script page', error);
+        this.markPageIfNotHeld(Number(page));
         return false;
       }
     },
@@ -251,17 +285,26 @@ export const useScriptStore = defineStore('script', {
       // Only once cues have been loaded, so views that never show cues don't pay for it.
       if (this.cuesLoaded) await this.loadCues();
       const pageStr = String(data.page);
-      if (Object.hasOwn(this.script, pageStr)) {
+      // A page which failed to load is asked for again too: it may have been repaired
+      if (Object.hasOwn(this.script, pageStr) || this.failedPages.includes(data.page)) {
         const before = JSON.stringify(this.getScriptPage(data.page));
-        await this.loadScriptPage(data.page);
+        const loaded = await this.loadScriptPage(data.page, {
+          partial: this.incompletePages.includes(data.page),
+        });
         const scriptConfigStore = useScriptConfigStore();
+        if (!loaded) {
+          // A failed load must not empty the editor's copy. Only a damaged page is dropped,
+          // and never from under unsaved changes
+          if (this.damagedPages.includes(data.page) && !this.isOwnEditSession()) {
+            scriptConfigStore.removePage(data.page);
+          }
+          return;
+        }
         if (Object.hasOwn(scriptConfigStore.tmpScript, pageStr)) {
           // The editor's own save sends this message too, and it can be handled after
           // the page has been edited again. Never replace the editor's unsaved changes
-          const { currentEditor } = scriptConfigStore.editStatus;
           const hasOwnChanges =
-            currentEditor !== null &&
-            currentEditor === useWebSocketStore().internalUUID &&
+            this.isOwnEditSession() &&
             (scriptConfigStore.getDeletedLines(pageStr).length > 0 ||
               scriptConfigStore.getInsertedLines(pageStr).length > 0 ||
               JSON.stringify(scriptConfigStore.getTmpPage(pageStr)) !== before);
@@ -485,8 +528,73 @@ export const useScriptStore = defineStore('script', {
       return true;
     },
 
+    markPageComplete(page: number): void {
+      this.incompletePages = this.incompletePages.filter((p) => p !== page);
+      this.damagedPages = this.damagedPages.filter((p) => p !== page);
+      this.failedPages = this.failedPages.filter((p) => p !== page);
+    },
+
+    markPageIfNotHeld(page: number): void {
+      if (!Object.hasOwn(this.script, String(page)) && !this.failedPages.includes(page)) {
+        this.failedPages.push(page);
+      }
+    },
+
+    /** Whether this tab holds the edit, so that its copy of a page may have unsaved changes. */
+    isOwnEditSession(): boolean {
+      const { currentEditor } = useScriptConfigStore().editStatus;
+      return currentEditor !== null && currentEditor === useWebSocketStore().internalUUID;
+    },
+
+    /** Fetch again everything held which belongs to a revision, after the current one changed. */
+    async reloadRevisionData(): Promise<void> {
+      // Each on its own, so that one failing doesn't stop the rest. Pages say so themselves
+      const [, ...refreshed] = await Promise.allSettled([
+        this.reloadPages(),
+        this.cuesLoaded ? this.loadCues() : Promise.resolve(true),
+        this.getCuts(),
+        this.getMaxPage(),
+      ]);
+      for (const result of refreshed) {
+        if (result.status === 'rejected') log.error('Unable to refresh the script', result.reason);
+      }
+      if (refreshed.some((result) => result.status === 'rejected' || !result.value)) {
+        toast.error(
+          'The script revision changed, but not everything could be loaded. Please reload the page.'
+        );
+      }
+    },
+
+    /**
+     * Fetch every page held again, after the current revision has changed. Pages are keyed by
+     * number alone, so nothing from the old revision may be kept if its reload fails.
+     */
+    async reloadPages(): Promise<void> {
+      const scriptConfigStore = useScriptConfigStore();
+      // The editor's own unsaved pages are left alone
+      const editorPages = this.isOwnEditSession() ? [] : Object.keys(scriptConfigStore.tmpScript);
+      // Pages which failed before are asked for again, as they may load from this revision
+      const pages = new Set([
+        ...Object.keys(this.script),
+        ...this.failedPages.map(String),
+        ...editorPages,
+      ]);
+      this.clearScript();
+      await Promise.all(
+        [...pages].map(async (page) => {
+          const loaded = await this.loadScriptPage(page);
+          if (!editorPages.includes(page)) return;
+          if (loaded) scriptConfigStore.addPage(Number(page), this.getScriptPage(Number(page)));
+          else scriptConfigStore.removePage(Number(page));
+        })
+      );
+    },
+
     clearScript(): void {
       this.script = {};
+      this.incompletePages = [];
+      this.damagedPages = [];
+      this.failedPages = [];
     },
 
     /** Remember which cues and groups were replaced by a fork (see `replacedCueIds`). */

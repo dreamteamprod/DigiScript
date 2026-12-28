@@ -260,6 +260,13 @@
           </template>
         </template>
         <template v-else>
+          <BAlert :model-value="scriptStore.failedPages.includes(currentPage)" variant="danger">
+            {{
+              scriptStore.damagedPages.includes(currentPage)
+                ? damagedPageMessage(currentPage)
+                : `Unable to load page ${currentPage}.`
+            }}
+          </BAlert>
           <ScriptLineViewer
             v-for="(line, index) in viewerLines"
             :key="`page_${currentPage}_line_${index}`"
@@ -378,6 +385,7 @@ import { useLeaveWarning } from '@/composables/useLeaveWarning';
 import { useConfirm } from '@/composables/useConfirm';
 import log from 'loglevel';
 import { toast } from '@/js/toast';
+import { damagedPageMessage } from '@/js/damagedPage';
 import { snapshotPagesToScriptLines } from '@/js/yjs/draftAdapter';
 import { firstInvalidDraftLine } from '@/js/scriptDraftValidation';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
@@ -999,7 +1007,13 @@ function insertLineAt(index: number, lineType: LineType): void {
 
 async function loadViewerPage(page: number): Promise<void> {
   if (page > 1) await scriptStore.loadScriptPage(page - 1);
-  await scriptStore.loadScriptPage(page);
+  if (!(await scriptStore.loadScriptPage(page))) {
+    toast.error(
+      scriptStore.damagedPages.includes(page)
+        ? damagedPageMessage(page)
+        : `Unable to load page ${page}. Please try again.`
+    );
+  }
 }
 
 async function navigateTo(page: number): Promise<void> {
