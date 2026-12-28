@@ -633,6 +633,26 @@ describe('ScriptEditor', () => {
       expect(useScriptConfigStore().cutMode).toBe(false);
     });
 
+    it('gives up the edit lock when the refresh after Edit keeps failing (#1744)', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
+      const w = await mountEditor();
+      vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+      vi.useFakeTimers();
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Edit')!
+        .trigger('click');
+      // As the server's GET_SCRIPT_CONFIG_STATUS message does
+      await useScriptConfigStore().getScriptConfigStatus();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('editing has been stopped'));
+      expect(sendObj).toHaveBeenCalledWith(STOP);
+    });
+
     it.each([
       ['releases a lock still held after giving up', null, true],
       ['leaves a lock requested again alone', true, false],
@@ -643,6 +663,7 @@ describe('ScriptEditor', () => {
       useScriptConfigStore().editStatus = { canRequestEdit: true, currentEditor: null };
       const w = await mountEditor();
       useScriptConfigStore().releaseUnconfirmed = true;
+      useScriptConfigStore().editReleaseUnconfirmed = true;
       if (editSent !== null) {
         sendObj.mockReturnValueOnce(editSent);
         await w

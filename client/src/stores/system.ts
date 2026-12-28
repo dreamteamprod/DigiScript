@@ -151,6 +151,12 @@ export const useSystemStore = defineStore('system', {
     },
   },
   actions: {
+    // WS-triggered. Handled here as this store always exists, and whoever made the edits
+    // may have left the script editor
+    draftEditsLost(data: { error: string }): void {
+      toast.error(data.error, { duration: 0, dismissible: true });
+    },
+
     async getAvailableShows(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/shows'));
       if (response.ok) {

@@ -19,6 +19,7 @@ const STATUS_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
  * The client only learns that it holds the lock by refreshing the script status. If that
  * fails in cut mode it is retried, and if it keeps failing the lock is given up (#1690). Cut
  * mode is kept if the server cannot be told, until a later refresh settles who has the lock.
+ * A request for the edit lock is chased and given up the same way (#1744).
  *
  * :param lockListed: true while the server lists this client as holding the lock which cuts
  *     are made under, whether or not in cut mode.
@@ -38,9 +39,10 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
   // Bumped whenever the lock changes hands, so a slow load cannot apply to a later session
   let generation = 0;
   let disposed = false;
-  // True while in a cut mode whose lock the next successful status must confirm: one
-  // which began before this editor was mounted, or which could not be given up
-  let lockUnverified = scriptConfigStore.cutMode;
+  // True while the next successful status must settle whether a lock is held: for a cut
+  // mode or edit request which began before this editor was mounted, an edit request
+  // still unanswered on reconnecting, or a lock which could not be given up
+  let lockUnverified = scriptConfigStore.cutMode || scriptConfigStore.editRequested;
 
   const cutsChanged = computed(
     () => cutsReady.value && !sameCuts(linePartCuts.value, scriptStore.cuts)
@@ -150,6 +152,7 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
     toast.error(message);
     // In case a request or the lock is still there; harmless if not
     sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
+    scriptConfigStore.editRequested = false;
     resetCuts();
     scriptConfigStore.setCutMode(false);
   }
@@ -176,20 +179,25 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
     retries = 0;
   }
 
+  /** Whether a lock was given up and the server may still hold it. */
+  const releasePending = () =>
+    scriptConfigStore.releaseUnconfirmed || scriptConfigStore.editReleaseUnconfirmed;
+
+  /** Whether a lock has been asked for which this client does not know that it holds. */
+  const lockWanted = () =>
+    scriptConfigStore.editRequested || (scriptConfigStore.cutMode && !lockHeld());
+
   function retryStatus(): void {
     if (retryTimer !== null) return;
-    // An unconfirmed release is chased until answered. Otherwise only cut mode needs a
-    // refresh, and not while its lock is known to be held
-    if (
-      !scriptConfigStore.releaseUnconfirmed &&
-      (!scriptConfigStore.cutMode || (lockHeld() && !lockUnverified))
-    ) {
+    // An unconfirmed release is chased until answered. Otherwise only a lock which is not
+    // known to be held needs a refresh
+    if (!releasePending() && !lockWanted() && !(scriptConfigStore.cutMode && lockUnverified)) {
       return;
     }
     const delay = STATUS_RETRY_DELAYS_MS[retries];
     if (delay === undefined) {
       stopRetrying();
-      if (scriptConfigStore.cutMode && !lockHeld()) giveUpUnconfirmedLock();
+      if (lockWanted()) giveUpUnconfirmedLock();
       return;
     }
     retries += 1;
@@ -204,30 +212,45 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
    * Otherwise the lock would outlive the control which releases it.
    */
   function giveUpUnconfirmedLock(): void {
+    const activity = scriptConfigStore.cutMode ? 'cutting' : 'editing';
     if (!sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
       lockUnverified = true;
       toast.error(
-        'Could not check that you are cutting. DigiScript will check again once reconnected.'
+        `Could not check that you are ${activity}. DigiScript will check again once reconnected.`
       );
       return;
     }
-    // The socket may be dead without knowing it yet, losing the frame
-    scriptConfigStore.releaseUnconfirmed = true;
+    // The socket may be dead without knowing it yet, losing the frame. Both can be
+    // wanted, if Cuts was pressed before an edit request was answered
+    if (scriptConfigStore.cutMode) scriptConfigStore.releaseUnconfirmed = true;
+    if (scriptConfigStore.editRequested || !scriptConfigStore.cutMode) {
+      scriptConfigStore.editReleaseUnconfirmed = true;
+    }
+    scriptConfigStore.editRequested = false;
     toast.error(
-      'Could not check that you are cutting, so cutting has been stopped. Please try again.'
+      `Could not check that you are ${activity}, so ${activity} has been stopped. Please try again.`
     );
     resetCuts();
     scriptConfigStore.setCutMode(false);
   }
 
-  /** Release a lock which the server still holds after cut mode was given up. */
+  /** Release a lock which the server still holds after it was given up. */
   function confirmRelease(): void {
-    if (!scriptConfigStore.releaseUnconfirmed) return;
-    // Cut mode on again means the lock is wanted after all
-    if (lockListed() && !scriptConfigStore.cutMode) {
+    if (!releasePending()) return;
+    const editListed = scriptConfigStore.editors.some(
+      (e) => e.internal_id === wsStore.internalUUID
+    );
+    // Cut mode on again means the lock is wanted after all. A request to edit clears its
+    // own flag when it is made
+    const stillHeld =
+      !scriptConfigStore.cutMode &&
+      ((scriptConfigStore.releaseUnconfirmed && lockListed()) ||
+        (scriptConfigStore.editReleaseUnconfirmed && (editListed || lockListed())));
+    if (stillHeld) {
       sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} });
     } else {
       scriptConfigStore.releaseUnconfirmed = false;
+      scriptConfigStore.editReleaseUnconfirmed = false;
     }
   }
 
@@ -235,9 +258,10 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
   watch(
     () => wsStore.authenticated,
     (authenticated) => {
-      if (authenticated && (lockUnverified || scriptConfigStore.releaseUnconfirmed)) {
-        void scriptConfigStore.getScriptConfigStatus();
-      }
+      if (!authenticated) return;
+      // The status which would have answered an edit request may be lost with the socket
+      if (scriptConfigStore.editRequested) lockUnverified = true;
+      if (lockUnverified || releasePending()) void scriptConfigStore.getScriptConfigStatus();
     }
   );
 
@@ -255,6 +279,12 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
       if (lockUnverified) {
         lockUnverified = false;
         if (scriptConfigStore.cutMode && !lockHeld()) lockLost(false);
+        // An edit request which this status, after a reconnect or remount, does not show
+        // is over
+        if (scriptConfigStore.editRequested && !scriptConfigStore.cutMode) {
+          toast.error('Your request to edit did not go through. Please try again.');
+        }
+        scriptConfigStore.editRequested = false;
       }
     }
   );

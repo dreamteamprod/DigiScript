@@ -12,6 +12,8 @@ The **Revisions** tab is where you can manage script revisions. The table shows 
 
 ![](../images/config_show/script_collab_discard_draft_banner.png)
 
+**While anyone is editing or cutting the script**, in either editor, the current revision cannot be changed: loading another revision, creating one which becomes current, and deleting the current one are all refused with a message. This includes you, if you left the Script tab without clicking **Stop Editing** or **Stop Cutting**. Branching from another revision without making it current, and deleting a revision which is not current, do not change the current revision, so the server still allows them. The page nevertheless disables those buttons while another browser tab is editing in the classic editor, or while the current revision has a collaborative draft.
+
 #### Understanding Script Revisions
 
 Script revisions function similar to version control systems like Git - they track the state of your script at different points in time. This allows you to:
@@ -140,6 +142,8 @@ Once editing, you get the same add-line controls and line selection (tick line n
 - If your connection briefly drops a change and your editor notices (e.g. a garbled update from another session), it quietly asks the server for a fresh copy of the draft to recover, rather than needing you to rejoin by hand — you may still see a brief "Failed to apply an update" notice while this happens.
 - If one of your own edits ever leaves a page corrupted (extremely rare — e.g. a connection glitch mid-edit), you'll see a warning naming the affected page: that page has been reset to empty, and whatever content it held is lost. Everyone else only sees the page reset itself, with no warning, since it wasn't their change.
 
+The draft is written to disk every 30 seconds, when the last person leaves it, and when the server is shut down normally. A crash or power cut can lose the edits made since the last of these. If the draft cannot be written as it closes, for example because the disk is full, the people in it, and those who made the edits and are still connected, are told that the latest changes have been lost.
+
 Cut mode (see below) is unavailable while a draft exists, and vice versa — editing and cutting are mutually exclusive in both modes.
 
 ![](../images/config_show/script_collab_cut_mode.png)
@@ -258,7 +262,7 @@ In the classic editor, a page which cannot be loaded is not opened for editing: 
 
 Instead of editing, you can click **Cuts** to mark line parts as cut for the live show, without changing the script content itself. Cut mode is exclusive with editing: it's blocked while anyone is editing or has an unsaved draft, and editing is blocked while someone is cutting. Saving cuts does not create a new script revision.
 
-Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded. If DigiScript cannot confirm that you are cutting, for example because of a network problem, it tries again for a few seconds and then closes Cut Mode with a message. If the connection to the server is down at that point, you stay in Cut Mode and DigiScript checks again once it reconnects.
+Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded. If DigiScript cannot confirm that you are cutting, for example because of a network problem, it tries again for a few seconds and then closes Cut Mode with a message. If the connection to the server is down at that point, you stay in Cut Mode and DigiScript checks again once it reconnects. The same applies to **Edit** in either editor: if DigiScript cannot confirm that you are editing, it releases the edit access and tells you to try again. In the collaborative editor, reloading the page while cutting brings you back into Cut Mode, though cuts you had not saved are lost. A tab created with **Duplicate tab** shares the original's cut access, so it opens in Cut Mode too, and the last save wins.
 
 The server only accepts cuts from the browser tab which holds the cut lock (in the classic editor, the edit lock). Cuts cannot be saved through the API using an [API token](user_settings.md#api-tokens) on its own.
 
