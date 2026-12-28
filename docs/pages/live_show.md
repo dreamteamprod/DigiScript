@@ -28,7 +28,7 @@ If the stored line order of a page is broken, the live view shows a warning abov
 
 If a page of the script can't be fetched, for example because the network dropped, the live view shows a warning where that page belongs: **Page N could not be loaded. Retrying…** It keeps trying by itself, first after 2 seconds and then less often, up to every 15 seconds, so there is nothing to click. When the page arrives it replaces the warning, and the current line stays where it was.
 
-In Leader Mode, you can't move forward past a missing page until it has loaded, so followers are not taken beyond lines you have not seen. You can still move back through the pages which have loaded.
+In Leader Mode, the arrow keys, Page Up, Page Down and the mouse wheel stop at a missing page until it has loaded, in both directions, so followers are not taken past lines you have not seen.
 
 ### Script Display Modes
 

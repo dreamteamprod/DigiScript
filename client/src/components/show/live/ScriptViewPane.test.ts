@@ -246,9 +246,20 @@ describe('ScriptViewPane page loading', () => {
     expect(sendObj).not.toHaveBeenCalled();
   });
 
-  it('keeps the current line still when a page arrives above it', async () => {
-    failures = { 1: 1 };
-    await mountPane(2, { initialLineRef: 'page_2_line_0' });
+  it('does not let the leader move forward by going back from a missing page', async () => {
+    failures = { 2: 1 };
+    await mountPane(3, { initialLineRef: 'page_2_line_1' });
+
+    await press('ArrowUp');
+    expect(currentLine()).toBe('page_1_line_1');
+
+    // Having moved, the leader is not pulled forward when the page arrives
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(currentLine()).toBe('page_1_line_1');
+  });
+
+  /** Lay each line and notice out as 100px tall, in document order. */
+  function fakeLayout(): HTMLElement {
     const container = document.getElementById('script-container')!;
     let scrollTop = 0;
     Object.defineProperty(container, 'scrollTop', {
@@ -256,17 +267,41 @@ describe('ScriptViewPane page loading', () => {
       get: () => scrollTop,
       set: (value: number) => (scrollTop = value),
     });
-    // Each line or notice is 100px tall, in document order
+    Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => 800 });
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: Element
     ) {
+      if (this === container) return new DOMRect();
       const rows = [...container.querySelectorAll('.script-item, .failed-page-notice')];
       return new DOMRect(0, Math.max(rows.indexOf(this), 0) * 100 - scrollTop);
     });
+    return container;
+  }
+
+  it('keeps the current line still when a page arrives above it', async () => {
+    failures = { 1: 1 };
+    await mountPane(2, { initialLineRef: 'page_2_line_0' });
+    const container = fakeLayout();
 
     await vi.advanceTimersByTimeAsync(2000);
 
     // The notice (one row) became page 1's two lines
-    expect(scrollTop).toBe(100);
+    expect(container.scrollTop).toBe(100);
+  });
+
+  it('keeps the current line still when the first line shown is above the arriving page', async () => {
+    failures = { 2: 1 };
+    await mountPane(3);
+    await wrapper.setProps({ isScriptFollowing: true, isScriptLeader: false });
+    await wrapper.setProps({ sessionFollowData: { current_line: 'page_3_line_0' } });
+    const container = fakeLayout();
+    container.querySelector('.first-script-element')?.classList.remove('first-script-element');
+    document.getElementById('page_1_line_0')!.classList.add('first-script-element');
+    // Stop following, so that only the anchoring can move the view
+    await wrapper.setProps({ isScriptFollowing: false });
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(container.scrollTop).toBe(100);
   });
 });

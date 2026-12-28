@@ -595,11 +595,15 @@ function moveForwardOnePage(
 
 function navigateRelative(deltaLine: number): boolean {
   if (deltaLine === 0) return true;
-  if (deltaLine > 0 && missingPages.value.includes(currentPage.value)) return false;
   const direction = deltaLine > 0 ? 1 : -1;
   let newPage = currentPage.value;
   let newLineOnPage = currentLineOnPage.value;
   let visibleLinesMoved = 0;
+  if (missingPages.value.includes(newPage)) {
+    if (deltaLine > 0) return false;
+    // Back to the page before, as there are no lines here to step through
+    newLineOnPage = 0;
+  }
 
   while (visibleLinesMoved < Math.abs(deltaLine)) {
     newLineOnPage += direction;
@@ -847,11 +851,21 @@ async function retryMissingPages(): Promise<void> {
   scheduleRetry();
 }
 
+function isInView(element: Element, container: Element): boolean {
+  const offset = element.getBoundingClientRect().top - container.getBoundingClientRect().top;
+  return offset >= 0 && offset < container.clientHeight;
+}
+
 /** Keep the view where it is as a page arrives, then go to anything which was waiting for it. */
 async function showArrivedPages(): Promise<void> {
   const container = document.getElementById('script-container');
   // Measured before the page is drawn, so this must be called ahead of the render
-  const anchor = container?.querySelector('.current-line, .first-script-element');
+  // The current line, unless the viewer has scrolled away from it
+  const current = container?.querySelector('.current-line');
+  const anchor =
+    container && current && isInView(current, container)
+      ? current
+      : container?.querySelector('.first-script-element');
   const top = anchor?.getBoundingClientRect().top ?? 0;
   await nextTick();
   if (unmounted || !fullLoad.value) return;
