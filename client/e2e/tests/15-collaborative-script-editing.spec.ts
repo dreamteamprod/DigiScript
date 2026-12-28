@@ -1058,6 +1058,8 @@ test('loading another show keeps the unsaved draft, and reports nothing lost (#1
     character: 'Alice',
     text: 'A line kept across shows',
   });
+  const position = await page.getByText(/Current Page: \d+/).textContent();
+  const linePage = /Current Page: (\d+)/.exec(position ?? '')![1]!;
 
   const loader = await ctx.newPage();
   // Read off the socket, as the reload which follows a show change wipes any toast
@@ -1104,6 +1106,12 @@ test('loading another show keeps the unsaved draft, and reports nothing lost (#1
   // The draft is where it was left, and is discarded to leave the script as it was
   await openScriptEditor(page);
   await editButton(page).click();
+  // The editor may have gone back to page 1 while the other show, with one page, was loaded
+  await page.click('button:has-text("Go to Page")');
+  await waitForModal(page, 'Go to Page');
+  await page.fill('#page-input', linePage);
+  await confirmModal(page);
+  await waitForModalClosed(page);
   const kept = page.locator('.script-line-row').filter({ hasText: 'A line kept across shows' });
   await expect(kept).toBeVisible({ timeout: 15_000 });
   await stopEditing(page).click();
