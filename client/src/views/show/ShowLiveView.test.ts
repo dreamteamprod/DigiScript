@@ -50,6 +50,12 @@ describe('ShowLiveView loaded session', () => {
     });
 
   it('records the session it loaded until it is left', async () => {
+    useShowStore().currentSession = null;
+    vi.mocked(useShowStore().getShowSessionData).mockImplementation(async () => {
+      useShowStore().currentSession = { id: 7 } as never;
+      return true;
+    });
+
     const wrapper = mount();
     await flushPromises();
     expect(useShowStore().liveViewSessionId).toBe(7);
@@ -58,7 +64,7 @@ describe('ShowLiveView loaded session', () => {
     expect(useShowStore().liveViewSessionId).toBeNull();
   });
 
-  // So that a later reconnect can still reload a view which only half loaded
+  // So that a later reconnect can still tell if this view's session has been replaced
   it('records the session even if one of its requests fails', async () => {
     vi.mocked(useShowStore().getActList).mockRejectedValue(new TypeError('offline'));
     const failed = vi.fn();

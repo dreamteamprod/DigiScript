@@ -221,7 +221,7 @@ onMounted(async () => {
   try {
     await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);
   } finally {
-    // Even after a failure, so that a reconnect can tell that this view's session has gone
+    // Even after a failure, so that a reconnect can tell that this view's session was replaced
     if (!unmounted) showStore.liveViewSessionId = showStore.currentSession?.id ?? null;
   }
   loadedSessionData.value = true;
