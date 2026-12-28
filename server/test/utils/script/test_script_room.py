@@ -30,6 +30,7 @@ from tornado.websocket import WebSocketClosedError, websocket_connect
 
 from controllers.api.v1.show.script.revisions import _revision_is_locked
 from digi_server.logger import get_logger
+from digi_server.settings import COLLAB_EDITING_SETTING
 from models.cue import CueAssociation
 from models.script import (
     ScriptLine,
@@ -1729,6 +1730,138 @@ class TestRoomManagerEditsDuringCheckpoint(_ScriptTestSetup):
         await manager.close_active_room()
 
         self.assertEqual([None], seen)
+
+
+class TestRoomManagerCheckpointStatus(_ScriptTestSetup):
+    """Clients are told while their draft cannot be checkpointed (#1765)."""
+
+    async def _open_dirty_room(self):
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        ws.current_user_id = None
+        room.add_client(ws, "editor")
+        await room.apply_update(_marker_update(room.doc, "edit"))
+        return manager, room, ws
+
+    async def _run_due_maintenance(self, manager, room):
+        room._last_checkpoint -= CHECKPOINT_INTERVAL + 1
+        # Stops the run scheduling a follow-up which would outlive the test
+        manager._stopped = True
+        await manager._run_maintenance()
+
+    @staticmethod
+    def _disk_full():
+        return patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        )
+
+    @staticmethod
+    def _statuses(ws):
+        return [
+            call.args[0]["DATA"]["failing"]
+            for call in ws.write_message.await_args_list
+            if call.args[0]["ACTION"] == "CHECKPOINT_STATUS"
+        ]
+
+    @gen_test
+    async def test_told_once_while_checkpoints_keep_failing(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+            await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([True], self._statuses(ws))
+
+    @gen_test
+    async def test_told_when_checkpoints_recover(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+        await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([True, False], self._statuses(ws))
+
+    @gen_test
+    async def test_told_when_a_save_succeeds(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+        await manager.save_room(ws)
+
+        self.assertEqual([True, False], self._statuses(ws))
+
+    @gen_test
+    async def test_not_told_when_checkpoints_work(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([], self._statuses(ws))
+
+    @gen_test
+    async def test_a_client_joining_during_a_failure_is_told(self):
+        manager, room, _ = await self._open_dirty_room()
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id, False)
+        self._app.digi_settings.settings[COLLAB_EDITING_SETTING].set_value(True, False)
+        socket = await websocket_connect(
+            f"ws://localhost:{self.get_http_port()}/api/v1/ws"
+        )
+
+        socket.write_message(json.dumps({"OP": "JOIN_SCRIPT_ROOM", "DATA": {}}))
+        received = {}
+        while "ROOM_MEMBERS" not in received:
+            message = json.loads(await socket.read_message())
+            received[message.get("ACTION")] = message["DATA"]
+        socket.close()
+
+        self.assertEqual({"failing": True}, received.get("CHECKPOINT_STATUS"))
+
+
+class TestShowChangedWithDraft(_ScriptTestSetup):
+    """Changing show closes the room, keeping its draft (#1753)."""
+
+    async def _change_show(self):
+        """Change show with a dirty room open, returning the actions clients got."""
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        room.add_client(ws, "editor")
+        await room.apply_update(_marker_update(room.doc, "edit"))
+
+        with patch.object(self._app, "ws_send_to_all", AsyncMock()) as send_to_all:
+            await self._app._show_changed()
+
+        return [call.args[1] for call in send_to_all.await_args_list] + [
+            call.args[0]["ACTION"] for call in ws.write_message.await_args_list
+        ]
+
+    @gen_test
+    async def test_nothing_is_reported_lost_when_the_draft_is_kept(self):
+        actions = await self._change_show()
+
+        with self._app.get_db().sessionmaker() as session:
+            draft = session.scalar(select(ScriptDraft))
+            self.assertTrue(os.path.exists(draft.data_path))
+        self.assertEqual(["SHOW_CHANGED", "ROOM_CLOSED"], actions)
+
+    @gen_test
+    async def test_a_failed_final_write_is_still_reported(self):
+        with patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        ):
+            actions = await self._change_show()
+
+        self.assertIn("DRAFT_EDITS_LOST", actions)
 
 
 class TestRoomManagerCloseRoomIfEmpty:

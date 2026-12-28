@@ -108,6 +108,10 @@ def _read_draft_sync(path: str) -> bytes:
         return f.read()
 
 
+def _checkpoint_status_message(failing: bool) -> dict:
+    return {"OP": "NOOP", "ACTION": "CHECKPOINT_STATUS", "DATA": {"failing": failing}}
+
+
 async def _try_write(ws, message: dict, failure_message: str) -> None:
     """Send *message* to *ws*, logging (never raising) if the send fails."""
     try:
@@ -151,6 +155,8 @@ class ScriptRoom:
         # Users with edits which may not be in the draft file yet, to be told if
         # those edits are lost. They may have left the room since (#1748)
         self.unsaved_user_ids: set[int] = set()
+        # Whether clients have been told the draft cannot be checkpointed (#1765)
+        self.checkpoint_failing = False
         # Ids that saves have rewritten, {old: new}, so a deletion a lagging client
         # recorded against a stale id can be resolved (see save_draft). In memory only:
         # after the room closes a pending stale-id deletion resolves to itself and is
@@ -262,6 +268,34 @@ class ScriptRoom:
                     f"in room {self.revision_id}",
                     exc_info=True,
                 )
+
+    async def set_checkpoint_failing(self, failing: bool) -> None:
+        """Tell the room's clients when checkpoints start or stop failing.
+
+        Nothing is sent unless this changes what they were last told.
+
+        :param failing: Whether the draft is currently not being written.
+        """
+        if failing == self.checkpoint_failing:
+            return
+        self.checkpoint_failing = failing
+        await _broadcast_to_room(
+            self,
+            _checkpoint_status_message(failing),
+            "Failed to send checkpoint status to client",
+        )
+
+    async def send_checkpoint_status(self, ws: WebSocketHandler) -> None:
+        """Tell a client which has just joined if checkpoints are failing.
+
+        :param ws: The joining client.
+        """
+        if self.checkpoint_failing:
+            await _try_write(
+                ws,
+                _checkpoint_status_message(True),
+                "Failed to send checkpoint status to client",
+            )
 
     async def broadcast_members(self, session):
         """Broadcast the current room membership to all clients.
@@ -845,6 +879,9 @@ class RoomManager:
                     )
                     return
 
+            # The draft is saved, so there is nothing left for a checkpoint to lose
+            await room.set_checkpoint_failing(False)
+
             # Broadcast ID-patch update so all clients get real DB ids
             if id_update:
                 payload = base64.b64encode(id_update).decode("ascii")
@@ -1174,7 +1211,11 @@ class RoomManager:
         """
         async with self._room_lock:
             if self._room is room and room._dirty:
-                return await self._checkpoint_room(room)
+                written = await self._checkpoint_room(room)
+                # Here rather than in _checkpoint_room, which closing a room also
+                # calls: a failure there is reported as lost edits instead
+                await room.set_checkpoint_failing(not written)
+                return written
         return False
 
     async def close_room_if_empty(self, room: ScriptRoom) -> bool:

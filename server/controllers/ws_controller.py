@@ -1410,6 +1410,8 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             }
         )
 
+        await room.send_checkpoint_status(self)
+
         # Broadcast updated member list to all room clients
         with self.make_session() as session:
             await room.broadcast_members(session)
