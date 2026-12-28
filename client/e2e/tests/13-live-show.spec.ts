@@ -52,6 +52,9 @@ const FOLLOWER_PASSWORD = 'followerpass';
 // Undefined until beforeAll gets that far, so afterAll must tolerate them missing.
 let leaderCtx: BrowserContext | undefined;
 let followerCtx: BrowserContext | undefined;
+// A second admin page, left open on System Config while the session starts
+let configCtx: BrowserContext | undefined;
+let configPage: Page;
 let leaderPage: Page;
 let followerPage: Page;
 // Seeded so the Stage Manager pane and Plan modal have something to show; allocations can't
@@ -91,6 +94,7 @@ test.afterAll(async ({ request }) => {
   };
   await attempt(async () => leaderCtx?.close());
   await attempt(async () => followerCtx?.close());
+  await attempt(async () => configCtx?.close());
   await attempt(async () => {
     if (stagePlan) await removeStagePlan(await ShowApi.asAdmin(request), stagePlan);
   });
@@ -136,6 +140,16 @@ test('a start which cannot reach the server can be tried again', async () => {
   await expect(start).toBeEnabled();
 });
 
+test('opens System Config on a second admin page before the session starts', async ({
+  browser,
+}) => {
+  configCtx = await newContext(browser);
+  configPage = await configCtx.newPage();
+  await loginAsAdmin(configPage);
+  await configPage.click('a:has-text("System Config")');
+  await expect(configPage.locator('button:has-text("Setup New Show")')).toBeVisible();
+});
+
 test('starts a show session via the navbar', async () => {
   await leaderPage.click('button:has-text("Start Session")');
   await confirmDialog(leaderPage);
@@ -143,6 +157,23 @@ test('starts a show session via the navbar', async () => {
   await expect(leaderPage.locator('a:has-text("Live")')).not.toHaveClass(/disabled/, {
     timeout: 10_000,
   });
+});
+
+test('the Shows page will not load a show while the session is live', async () => {
+  // The new session moved the page to /live; its history still leads back to System Config
+  await configPage.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+  await configPage.goBack();
+  await configPage.waitForURL(`${UI_BASE}/config`);
+
+  await expect(
+    configPage.getByText("Shows can't be loaded or deleted during a live session.")
+  ).toBeVisible();
+  await configPage.click('button:has-text("Setup New Show")');
+  await waitForModal(configPage, 'Setup New Show');
+  const modal = configPage.locator('.modal.show');
+  await expect(modal.getByRole('button', { name: 'Save and Load' })).toBeDisabled();
+  await expect(modal.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await configCtx?.close();
 });
 
 // ── Leader navigates to /live ─────────────────────────────────────────────

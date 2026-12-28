@@ -1,6 +1,13 @@
 <template>
   <BContainer fluid class="mx-0">
     <template v-if="loaded">
+      <BRow v-if="liveSession">
+        <BCol>
+          <BAlert variant="info" :model-value="true">
+            Shows can't be loaded or deleted during a live session.
+          </BAlert>
+        </BCol>
+      </BRow>
       <BRow>
         <BCol>
           <BTable
@@ -18,7 +25,9 @@
                 <BButton
                   variant="primary"
                   :disabled="
-                    isSubmittingLoad || (currentShow != null && currentShow.id === data.item.id)
+                    liveSession ||
+                    isSubmittingLoad ||
+                    (currentShow != null && currentShow.id === data.item.id)
                   "
                   @click="loadShow(data.item)"
                 >
@@ -28,7 +37,11 @@
                 </BButton>
                 <BButton
                   variant="danger"
-                  :disabled="isDeleting || (currentShow != null && currentShow.id === data.item.id)"
+                  :disabled="
+                    liveSession ||
+                    isDeleting ||
+                    (currentShow != null && currentShow.id === data.item.id)
+                  "
                   @click="deleteShow(data.item)"
                 >
                   <BSpinner v-if="isDeleting && deletingId === data.item.id" small />
@@ -108,7 +121,11 @@
         <BButton variant="success" :disabled="isSubmittingShow" @click="submit(false)">
           Save
         </BButton>
-        <BButton variant="primary" :disabled="isSubmittingShow" @click="submit(true)">
+        <BButton
+          variant="primary"
+          :disabled="liveSession || isSubmittingShow"
+          @click="submit(true)"
+        >
           Save and Load
         </BButton>
       </template>
@@ -117,7 +134,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, maxLength, helpers } from '@vuelidate/validators';
 import { storeToRefs } from 'pinia';
@@ -136,9 +153,10 @@ import type { Show } from '@/types/api/show';
 const systemStore = useSystemStore();
 const showStore = useShowStore();
 const { availableShows, currentShow } = storeToRefs(systemStore);
-const { scriptModes } = storeToRefs(showStore);
+const { scriptModes, currentSession } = storeToRefs(showStore);
 const { confirm } = useConfirm();
 
+const liveSession = computed(() => currentSession.value != null);
 const loaded = ref(false);
 const newShowModal = ref<InstanceType<typeof BModal>>();
 const isSubmittingLoad = ref(false);
@@ -252,8 +270,7 @@ async function loadShow(show: Show): Promise<void> {
       toast.success('Loaded show!');
       await reloadAfterSave(() => systemStore.getAvailableShows());
     } else {
-      log.error('Unable to load show');
-      toast.error('Unable to load show');
+      toast.error(await errorMessage(response, 'Unable to load show'));
     }
   } catch (err) {
     log.error('Error loading show:', err);
@@ -279,8 +296,7 @@ async function deleteShow(show: Show): Promise<void> {
       await reloadAfterSave(() => systemStore.getAvailableShows());
       toast.success('Deleted show!');
     } else {
-      log.error('Unable to delete show');
-      toast.error('Unable to delete show');
+      toast.error(await errorMessage(response, 'Unable to delete show'));
     }
   } catch (err) {
     log.error('Error deleting show:', err);

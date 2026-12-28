@@ -6,6 +6,8 @@ Going to the **Sessions** tab in the Show Config page will show the history of p
 
 Click the **Start Session** button to begin a new live session. This will automatically navigate you, and all other connected clients, to the live show page.
 
+While a session is live, the loaded show can't be changed. The **Shows** page in System Config disables **Load Show**, **Delete** and **Save and Load** until the session is stopped; a new show can still be set up with **Save**.
+
 ### Live Show Interface
 
 The live show page displays your script with cues, along with session information. The interface shows:
