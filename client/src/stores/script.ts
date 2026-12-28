@@ -87,6 +87,8 @@ let appliedCutsRequest = 0;
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
+    // Pages whose lines were loaded despite a broken line order
+    incompletePages: [] as number[],
     stageDirectionStyles: [] as StageDirectionStyle[],
     compiledScripts: [] as CompiledScript[],
     cuts: [] as ScriptCut[],
@@ -228,17 +230,34 @@ export const useScriptStore = defineStore('script', {
   },
 
   actions: {
-    /** Load one page of the script. Resolves `false` (never rejects) when it could not be loaded. */
-    async loadScriptPage(page: number | string): Promise<boolean> {
+    /**
+     * Load one page of the script. Resolves `false` (never rejects) when it could not be loaded.
+     *
+     * A page with a broken line order is refused, unless `partial` is set: then whatever
+     * lines it has are loaded, and it is listed in `incompletePages`. Only for showing a
+     * running show: never edit or save a page loaded that way.
+     */
+    async loadScriptPage(
+      page: number | string,
+      { partial = false }: { partial?: boolean } = {}
+    ): Promise<boolean> {
       const params = new URLSearchParams({ page: String(page) });
+      if (partial) params.set('partial', 'true');
       try {
         const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`);
         if (!response.ok) {
           log.error('Unable to load script page');
+          // Lines loaded for the live view must not be left for an editor to show
+          if (!partial && this.incompletePages.includes(Number(page))) {
+            delete this.script[String(page)];
+            this.markPageComplete(Number(page));
+          }
           return false;
         }
         const data = await response.json();
         this.script[String(data.page)] = data.lines;
+        this.markPageComplete(data.page);
+        if (data.incomplete) this.incompletePages.push(data.page);
         return true;
       } catch (error) {
         log.error('Unable to load script page', error);
@@ -253,7 +272,9 @@ export const useScriptStore = defineStore('script', {
       const pageStr = String(data.page);
       if (Object.hasOwn(this.script, pageStr)) {
         const before = JSON.stringify(this.getScriptPage(data.page));
-        await this.loadScriptPage(data.page);
+        await this.loadScriptPage(data.page, {
+          partial: this.incompletePages.includes(data.page),
+        });
         const scriptConfigStore = useScriptConfigStore();
         if (Object.hasOwn(scriptConfigStore.tmpScript, pageStr)) {
           // The editor's own save sends this message too, and it can be handled after
@@ -485,8 +506,13 @@ export const useScriptStore = defineStore('script', {
       return true;
     },
 
+    markPageComplete(page: number): void {
+      this.incompletePages = this.incompletePages.filter((p) => p !== page);
+    },
+
     clearScript(): void {
       this.script = {};
+      this.incompletePages = [];
     },
 
     /** Remember which cues and groups were replaced by a fork (see `replacedCueIds`). */

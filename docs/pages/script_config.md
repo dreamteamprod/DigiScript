@@ -280,7 +280,13 @@ In the classic editor, a save carries on if you move to another page within Digi
 
 DigiScript stores which line follows which across the whole script. Older versions could, in some cases, leave this order broken. When DigiScript is upgraded it repairs the revisions where the correct order can be worked out. Any it cannot work out are left unchanged, and each is named in the server log with its show, revision number and page numbers.
 
-A revision which is still broken cannot be edited collaboratively: clicking **Edit** shows **The line order of this script is broken**, with what is wrong and on which pages. In the classic editor, an affected page may fail to load or to save. With collaborative editing enabled, a saved draft can be discarded on the Revisions tab.
+A revision which is still broken cannot be edited collaboratively: clicking **Edit** shows **The line order of this script is broken**, with what is wrong and on which pages. With collaborative editing enabled, a saved draft can be discarded on the Revisions tab.
+
+A page is damaged if some of its lines cannot be reached by following the line order. This also covers a line with no page number in the middle of a page. For a damaged page:
+
+- The script and cue editors do not load it, and show an error instead.
+- The script cannot be compiled. Any compiled copy made earlier is removed, so that an out of date script is never shown, including when DigiScript starts. Generating it on the Revisions tab reports which page is broken.
+- The live view still shows the lines of the page, with a warning. See [Damaged Pages](./live_show.md#damaged-pages).
 
 The classic editor also refuses to save a page which was changed since you loaded it, and shows **Unable to save script**. Reload the page and make your changes again.
 

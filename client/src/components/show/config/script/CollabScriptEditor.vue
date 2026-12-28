@@ -999,7 +999,9 @@ function insertLineAt(index: number, lineType: LineType): void {
 
 async function loadViewerPage(page: number): Promise<void> {
   if (page > 1) await scriptStore.loadScriptPage(page - 1);
-  await scriptStore.loadScriptPage(page);
+  if (!(await scriptStore.loadScriptPage(page))) {
+    toast.error(`Unable to load page ${page}. Please try again.`);
+  }
 }
 
 async function navigateTo(page: number): Promise<void> {

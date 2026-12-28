@@ -346,6 +346,35 @@ describe('script store cue loading and results', () => {
     expect(store.script['4']).toBeUndefined();
   });
 
+  it('a partial load marks a damaged page, and a strict load then drops its lines', async () => {
+    const store = useScriptStore();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ page: 2, lines: [{ id: 1 }], incomplete: true }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(store.loadScriptPage(2, { partial: true })).resolves.toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toContain('page=2&partial=true');
+    expect(store.incompletePages).toEqual([2]);
+
+    stubFetch(() => failed);
+    await expect(store.loadScriptPage(2)).resolves.toBe(false);
+    expect(store.script['2']).toBeUndefined();
+    expect(store.incompletePages).toEqual([]);
+  });
+
+  it('a failed strict load keeps the lines of a sound page', async () => {
+    const store = useScriptStore();
+    stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));
+    await store.loadScriptPage(2);
+
+    stubFetch(() => failed);
+    await store.loadScriptPage(2);
+
+    expect(store.script['2']).toEqual([{ id: 1 }]);
+  });
+
   // [action, payload, method, URL matcher, expected body (null for a DELETE)]
   it.each([
     ['addNewCue', { cueType: 1, ident: '1', lineId: 2 }, 'POST', /\/show\/cues$/, true],
