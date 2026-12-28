@@ -1109,7 +1109,7 @@ test('loading another show keeps the unsaved draft, and reports nothing lost (#1
   // The editor may have gone back to page 1 while the other show, with one page, was loaded
   await page.click('button:has-text("Go to Page")');
   await waitForModal(page, 'Go to Page');
-  await page.fill('#page-input', linePage);
+  await page.fill('.modal.show input[type="number"]', linePage);
   await confirmModal(page);
   await waitForModalClosed(page);
   const kept = page.locator('.script-line-row').filter({ hasText: 'A line kept across shows' });
