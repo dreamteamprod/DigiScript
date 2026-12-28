@@ -711,6 +711,44 @@ test('the COMPACT live view shows a single-column script with its cues', async (
   });
 });
 
+test('refuses an act order which contradicts the script', async ({ request }) => {
+  const api = await ShowApi.asAdmin(request);
+  const act1Id = await api.idByName('show/act', 'acts', 'Act 1');
+  const act2Id = await api.idByName('show/act', 'acts', 'Act 2');
+  // Take Act 2 out of the order and put it first, leaving Act 1 free to follow it
+  await api.patch('show/act', {
+    id: act2Id,
+    name: 'Act 2',
+    interval_after: false,
+    previous_act_id: null,
+  });
+  const show = await api.get<{ name: string; start_date: string; end_date: string }>('show');
+  await api.patch('show', {
+    name: show.name,
+    start_date: show.start_date,
+    end_date: show.end_date,
+    first_act_id: act2Id,
+  });
+
+  await leaderPage.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(leaderPage);
+  const actRow = leaderPage.locator('#acts-table tbody tr', { hasText: 'Act 1' }).first();
+  await actRow.getByRole('button', { name: 'Edit' }).click();
+  await waitForModal(leaderPage, 'Edit Act');
+  await leaderPage.locator('#edit-previous-act-input').selectOption(String(act2Id));
+  await confirmModal(leaderPage);
+
+  await expect(
+    leaderPage.getByText('has lines in act Act 1 before lines in act Act 2')
+  ).toBeVisible();
+  await leaderPage.locator('.modal.show .modal-footer button.btn-secondary').click();
+  await waitForModalClosed(leaderPage);
+  const acts = await api.get<{ acts: Array<{ id: number; previous_act: number | null }> }>(
+    'show/act'
+  );
+  expect(acts.acts.find((act) => act.id === act1Id)?.previous_act).toBeNull();
+});
+
 test('reloads the main show', async () => {
   await leaderPage.goto(`${UI_BASE}/config`);
   await waitForAppReady(leaderPage);
