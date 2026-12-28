@@ -51,7 +51,7 @@ As with acts, a scene can't be deleted while any script revision has lines in it
 
 When you delete a scene, the scenes on either side of it are joined up. If it was its act's first scene, the next one takes its place. If the order was broken and two scenes followed the deleted one, check the **First Scene** table and set the act's first scene if it is empty. Then edit any scene that is still out of order and set its **Previous Scene**.
 
-You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If you leave **Previous Scene** empty, it goes at the end of the new act, or becomes its first scene if the act has none.
+You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If you leave **Previous Scene** empty, it goes at the end of the new act, or becomes its first scene if the act has none. If the new act's scene order is broken (two scenes follow the same one, or the order loops back on itself), there is no end to add it to and the move is refused: choose a **Previous Scene**, or repair that act's order first.
 
 An act's first scene can't be given a **Previous Scene** within the same act. To move another scene in front of it:
 

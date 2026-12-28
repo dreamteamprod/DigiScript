@@ -425,15 +425,20 @@ class TestSceneChains(DigiScriptTestCase):
             self.assertEqual("Other", session.get(Act, act_id).name)
             self.assertIsNone(session.get(Act, act_id).first_scene_id)
 
-    def test_move_into_looped_act_is_logged(self):
+    def test_move_into_looped_act_is_refused(self):
         self.assertEqual(200, self._edit("C", self.act_2, "D").code)
         with self._app.get_db().sessionmaker() as session:
             session.get(Scene, self.scenes["D"]).previous_scene_id = self.scenes["C"]
             session.commit()
 
-        with self.assertLogs("DigiScript", "WARNING") as logs:
-            self.assertEqual(200, self._edit("B", self.act_2).code)
-        self.assertIn("that order is broken", "\n".join(logs.output))
+        response = self._edit("B", self.act_2)
+
+        self.assertEqual(409, response.code)
+        self.assertIn(b"scene order of act", response.body)
+        # A refused move must not have closed the gap it would have left behind
+        self.assertEqual(["A", "B"], self._chain(self.act_1))
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(self.act_1, session.get(Scene, self.scenes["B"]).act_id)
 
     def test_oversized_id_rejected(self):
         self.assertEqual(400, self._edit("B", 2**64).code)

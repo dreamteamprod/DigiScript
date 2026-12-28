@@ -417,17 +417,28 @@ class SceneController(BaseAPIController):
                             self.set_status(409)
                             await self.finish({"message": ERROR_SCRIPT_IN_USE})
                             return
+                        # With no scene chosen, it goes at the end of the act's
+                        # order. Found before anything is changed, so that the move
+                        # can be refused if that order has no end
+                        if not previous_scene_id and new_act.first_scene_id not in (
+                            None,
+                            entry.id,
+                        ):
+                            previous_scene_id = self._end_of_chain(new_act)
+                            if not previous_scene_id:
+                                self.set_status(409)
+                                await self.finish(
+                                    {
+                                        "message": "This scene can't be added to the "
+                                        "end of the act, as the scene order of act "
+                                        f"{new_act.name} is broken. Choose a Previous "
+                                        "Scene, or repair that order first"
+                                    }
+                                )
+                                return
                         self._unlink_from_act(session, entry)
-                        if not previous_scene_id:
-                            if not new_act.first_scene_id:
-                                new_act.first_scene_id = entry.id
-                            elif new_act.first_scene_id != entry.id:
-                                previous_scene_id = self._end_of_chain(new_act)
-                                if not previous_scene_id:
-                                    get_logger().warning(
-                                        f"Scene {entry.id} is not in the scene order "
-                                        f"of act {new_act.id}, as that order is broken"
-                                    )
+                        if not previous_scene_id and not new_act.first_scene_id:
+                            new_act.first_scene_id = entry.id
 
                     entry.act_id = act_id
                     entry.name = name
