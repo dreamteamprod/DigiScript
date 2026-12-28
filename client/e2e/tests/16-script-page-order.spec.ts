@@ -124,11 +124,14 @@ for (const [editor, path] of [
   test(`the ${editor} editor stays usable when a page cannot be loaded`, async () => {
     const tab = await ctx.newPage();
     await tab.route(/\/api\/v1\/show\/script\?page=1(&|$)/, (route) =>
-      route.fulfill({ status: 400, json: { message: 'Failed to establish page line order' } })
+      route.fulfill({
+        status: 400,
+        json: { message: 'Failed to establish page line order on page 1', broken_page: 1 },
+      })
     );
     await tab.goto(`${UI_BASE}/show-config/${path}`);
     await waitForAppReady(tab);
-    const failed = tab.getByRole('alert').filter({ hasText: 'Unable to load page 1' });
+    const failed = tab.getByRole('alert').filter({ hasText: 'Page 1 is damaged' });
     await expect(failed).toBeVisible({ timeout: 15_000 });
 
     await tab.getByRole('button', { name: 'Next Page' }).click();

@@ -368,6 +368,28 @@ describe('ScriptEditor', () => {
     });
   });
 
+  describe('damaged pages', () => {
+    it('steps onto one with Next, saying it is damaged', async () => {
+      seedSavedPage(1, [makeLine(1)]);
+      const scriptStore = useScriptStore();
+      vi.mocked(scriptStore.loadScriptPage).mockImplementation(async (page) => {
+        if (page !== 2) return true;
+        scriptStore.damagedPages = [2];
+        return false;
+      });
+      const w = await mountEditor();
+
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Next Page')!
+        .trigger('click');
+      await flushPromises();
+
+      expect(w.text()).toContain('Current Page: 2');
+      expect(w.text()).toContain('Page 2 is damaged');
+    });
+  });
+
   describe('finishAndAddLine', () => {
     it('closes the current line and opens a new dialogue line below it', async () => {
       seedSavedPage(1, [makeLine(1), makeLine(2)]);

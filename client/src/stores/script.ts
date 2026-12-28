@@ -89,6 +89,8 @@ export const useScriptStore = defineStore('script', {
     script: {} as Record<string, ScriptLine[]>,
     // Pages whose lines were loaded despite a broken line order
     incompletePages: [] as number[],
+    // Pages the server refused to load because their line order is broken
+    damagedPages: [] as number[],
     stageDirectionStyles: [] as StageDirectionStyle[],
     compiledScripts: [] as CompiledScript[],
     cuts: [] as ScriptCut[],
@@ -235,7 +237,8 @@ export const useScriptStore = defineStore('script', {
      *
      * A page with a broken line order is refused, unless `partial` is set: then whatever
      * lines it has are loaded, and it is listed in `incompletePages`. Only for showing a
-     * running show: never edit or save a page loaded that way.
+     * running show: never edit or save a page loaded that way. A refused page is dropped, and
+     * listed in `damagedPages` if its line order is why.
      */
     async loadScriptPage(
       page: number | string,
@@ -243,14 +246,22 @@ export const useScriptStore = defineStore('script', {
     ): Promise<boolean> {
       const params = new URLSearchParams({ page: String(page) });
       if (partial) params.set('partial', 'true');
+      // Lines loaded for the live view must not be left for an editor to show, however this fails
+      if (!partial && this.incompletePages.includes(Number(page))) {
+        delete this.script[String(page)];
+        this.markPageComplete(Number(page));
+      }
       try {
         const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`);
         if (!response.ok) {
           log.error('Unable to load script page');
-          // Lines loaded for the live view must not be left for an editor to show
-          if (!partial && this.incompletePages.includes(Number(page))) {
+          // A refusal means any lines held are out of date. Other failures say nothing
+          if (response.status === 400) {
             delete this.script[String(page)];
-            this.markPageComplete(Number(page));
+            const body = await response.json();
+            if (body.broken_page !== undefined && !this.damagedPages.includes(Number(page))) {
+              this.damagedPages.push(Number(page));
+            }
           }
           return false;
         }
@@ -272,9 +283,11 @@ export const useScriptStore = defineStore('script', {
       const pageStr = String(data.page);
       if (Object.hasOwn(this.script, pageStr)) {
         const before = JSON.stringify(this.getScriptPage(data.page));
-        await this.loadScriptPage(data.page, {
+        const loaded = await this.loadScriptPage(data.page, {
           partial: this.incompletePages.includes(data.page),
         });
+        // A failed load may have dropped the lines, which must not empty the editor's copy
+        if (!loaded) return;
         const scriptConfigStore = useScriptConfigStore();
         if (Object.hasOwn(scriptConfigStore.tmpScript, pageStr)) {
           // The editor's own save sends this message too, and it can be handled after
@@ -508,11 +521,37 @@ export const useScriptStore = defineStore('script', {
 
     markPageComplete(page: number): void {
       this.incompletePages = this.incompletePages.filter((p) => p !== page);
+      this.damagedPages = this.damagedPages.filter((p) => p !== page);
+    },
+
+    /**
+     * Fetch every page held again, after the current revision has changed. Pages are keyed by
+     * number alone, so nothing from the old revision may be kept if its reload fails.
+     */
+    async reloadPages(): Promise<void> {
+      const scriptConfigStore = useScriptConfigStore();
+      const { currentEditor } = scriptConfigStore.editStatus;
+      // The editor's own unsaved pages are left alone
+      const editorPages =
+        currentEditor !== null && currentEditor === useWebSocketStore().internalUUID
+          ? []
+          : Object.keys(scriptConfigStore.tmpScript);
+      const pages = new Set([...Object.keys(this.script), ...editorPages]);
+      this.clearScript();
+      await Promise.all(
+        [...pages].map(async (page) => {
+          const loaded = await this.loadScriptPage(page);
+          if (!editorPages.includes(page)) return;
+          if (loaded) scriptConfigStore.addPage(Number(page), this.getScriptPage(Number(page)));
+          else scriptConfigStore.removePage(Number(page));
+        })
+      );
     },
 
     clearScript(): void {
       this.script = {};
       this.incompletePages = [];
+      this.damagedPages = [];
     },
 
     /** Remember which cues and groups were replaced by a fork (see `replacedCueIds`). */

@@ -37,9 +37,16 @@
       </output>
       <output v-if="notice" class="cue-banner">{{ notice }}</output>
 
-      <div v-if="pageLoadFailed" class="cue-page-error" role="alert">
-        <p>Unable to load page {{ currentEditPage }}.</p>
-        <button type="button" class="btn btn-outline-light" @click="retryPage">Retry</button>
+      <div v-if="pageFailed" class="cue-page-error" role="alert">
+        <p>{{ pageErrorText }}</p>
+        <button
+          type="button"
+          class="btn btn-outline-light"
+          :disabled="changingPage"
+          @click="retryPage"
+        >
+          Retry
+        </button>
       </div>
 
       <BRow class="script-row cue-colhead">
@@ -47,7 +54,7 @@
         <BCol>Script</BCol>
       </BRow>
       <hr />
-      <BRow v-if="!pageLoadFailed" class="script-row">
+      <BRow v-if="!pageFailed" class="script-row">
         <BCol cols="12">
           <template
             v-for="(line, index) in scriptStore.getScriptPage(currentEditPage)"
@@ -112,6 +119,7 @@ import { useCuePermissions } from '@/composables/useCuePermissions';
 import type { SuggestedCueType } from '@/constants/cueTypeSuggestions';
 import type { FindMatch } from '@/js/cueFind';
 import { toast } from '@/js/toast';
+import { damagedPageMessage } from '@/js/damagedPage';
 import { useScriptStore } from '@/stores/script';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
@@ -192,6 +200,15 @@ function readStoredPage(): string | null {
 const loadError = ref(false);
 /** The page being shown could not be loaded. The rest of the editor still works. */
 const pageLoadFailed = ref(false);
+/** Includes a page found to be damaged when the revision changed under the editor. */
+const pageFailed = computed(
+  () => pageLoadFailed.value || scriptStore.damagedPages.includes(currentEditPage.value)
+);
+const pageErrorText = computed(() =>
+  scriptStore.damagedPages.includes(currentEditPage.value)
+    ? damagedPageMessage(currentEditPage.value)
+    : `Unable to load page ${currentEditPage.value}.`
+);
 
 /** Keep a page number inside the script (a remembered or typed page can be past its end now). */
 function clampPage(pageNo: number): number {
@@ -272,9 +289,21 @@ async function goToPageInner(pageNo: number): Promise<boolean> {
   return true;
 }
 
+function pageFailureToast(page: number): void {
+  toast.error(
+    scriptStore.damagedPages.includes(page)
+      ? damagedPageMessage(page)
+      : `Could not load page ${page}.`
+  );
+}
+
 async function retryPage(): Promise<void> {
-  if (!(await goToPageInner(currentEditPage.value))) {
-    toast.error(`Could not load page ${currentEditPage.value}.`);
+  const page = currentEditPage.value;
+  changingPage.value = true;
+  try {
+    if (!(await goToPageInner(page))) pageFailureToast(page);
+  } finally {
+    changingPage.value = false;
   }
 }
 
@@ -433,7 +462,7 @@ async function goToPage(): Promise<void> {
   changingPage.value = true;
   try {
     if (!(await goToPageInner(target))) {
-      toast.error(`Could not load page ${target}.`);
+      pageFailureToast(target);
       return;
     }
     goToPageModal.value?.hide();
@@ -451,12 +480,14 @@ async function stepPage(by: -1 | 1): Promise<void> {
     // Lines the live view loaded from a damaged page don't count
     const loadedAlready =
       scriptStore.getScriptPage(target).length > 0 && !scriptStore.incompletePages.includes(target);
-    if (!loadedAlready && !(await scriptStore.loadScriptPage(target))) {
-      toast.error(`Could not load page ${target}.`);
+    const loaded = loadedAlready || (await scriptStore.loadScriptPage(target));
+    // A damaged page is stepped onto, so that the pages beyond it can be reached
+    if (!loaded && !scriptStore.damagedPages.includes(target)) {
+      pageFailureToast(target);
       return;
     }
     currentEditPage.value = target;
-    pageLoadFailed.value = false;
+    pageLoadFailed.value = !loaded;
     const ahead = target + by;
     if (ahead >= 1) await scriptStore.loadScriptPage(ahead);
   } finally {
@@ -488,7 +519,7 @@ async function onJump(match: FindMatch, options: { setFilter?: boolean } = {}): 
   changingPage.value = true;
   try {
     if (!(await goToPageInner(page))) {
-      toast.error(`Could not load page ${page}.`);
+      pageFailureToast(page);
       return;
     }
   } finally {

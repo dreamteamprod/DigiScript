@@ -852,6 +852,41 @@ describe('CueEditor paging, loading and vanished lines', () => {
     expect(w.find('[role="alert"]').exists()).toBe(false);
   });
 
+  it('blocks other navigation while Retry is loading the page', async () => {
+    const { loadPage } = setup();
+    loadPage.mockResolvedValue(false);
+    const w = await mountEditor();
+    let finish: (loaded: boolean) => void = () => {};
+    loadPage.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+
+    await w.find('[role="alert"] button').trigger('click');
+
+    expect(toolbar(w).props('busy')).toBe(true);
+    expect(w.find('[role="alert"] button').attributes('disabled')).toBeDefined();
+    finish(false);
+    await flushPromises();
+    expect(toolbar(w).props('busy')).toBe(false);
+  });
+
+  it('steps onto a damaged page, so that the pages beyond it can be reached', async () => {
+    const { loadPage, scriptStore } = setup();
+    scriptStore.script = { '1': [line(1, 1)] };
+    loadPage.mockImplementation(async (page) => {
+      if (page !== 2) return true;
+      scriptStore.damagedPages = [2];
+      return false;
+    });
+    const w = await mountEditor();
+
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    expect(w.find('[role="alert"]').text()).toContain('Page 2 is damaged');
+
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+  });
+
   it('says the cue types could not be loaded, rather than telling someone to add some', async () => {
     const { showStore } = setup({ cueTypes: [] });
     const getCueTypes = vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(false);

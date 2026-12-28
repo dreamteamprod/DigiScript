@@ -253,6 +253,22 @@ describe('show store: updateSessionTags', () => {
   });
 });
 
+describe('show store revision change', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('reloads the script pages held, which belong to the old revision', async () => {
+    const showStore = useShowStore();
+    vi.spyOn(showStore, 'getScriptRevisions').mockResolvedValue(true);
+    const reload = vi.spyOn(useScriptStore(), 'reloadPages').mockResolvedValue();
+
+    await showStore.scriptRevisionChanged();
+
+    expect(reload).toHaveBeenCalled();
+  });
+});
+
 describe('show store orderedScenes', () => {
   beforeEach(() => {
     setActivePinia(createPinia());

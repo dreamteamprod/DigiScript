@@ -364,6 +364,48 @@ describe('script store cue loading and results', () => {
     expect(store.incompletePages).toEqual([]);
   });
 
+  it('a refused page is dropped, and listed as damaged only if its line order is why', async () => {
+    const store = useScriptStore();
+    stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));
+    await store.loadScriptPage(2);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: async () => ({ message: 'broken', broken_page: 2 }),
+      })
+    );
+    await expect(store.loadScriptPage(2)).resolves.toBe(false);
+    expect(store.script['2']).toBeUndefined();
+    expect(store.damagedPages).toEqual([2]);
+
+    stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));
+    await store.loadScriptPage(2);
+    expect(store.damagedPages).toEqual([]);
+  });
+
+  it('a revision change reloads the pages held, keeping nothing a reload cannot fetch', async () => {
+    const store = useScriptStore();
+    const config = useScriptConfigStore();
+    store.script = { '1': [makeLine(1)], '2': [makeLine(2)] };
+    config.addPage(2, [makeLine(2)]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url.includes('page=1')
+          ? { ok: true, json: async () => ({ page: 1, lines: [{ id: 9 }] }) }
+          : { ok: false, status: 500 }
+      )
+    );
+
+    await store.reloadPages();
+
+    expect(store.script).toEqual({ '1': [{ id: 9 }] });
+    expect(config.tmpScript['2']).toBeUndefined();
+  });
+
   it('a failed strict load keeps the lines of a sound page', async () => {
     const store = useScriptStore();
     stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));

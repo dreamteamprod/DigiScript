@@ -850,6 +850,7 @@ export const useShowStore = defineStore('show', {
 
     async scriptRevisionChanged(): Promise<void> {
       await this.getScriptRevisions();
+      await useScriptStore().reloadPages();
     },
 
     clearCurrentShow(): void {

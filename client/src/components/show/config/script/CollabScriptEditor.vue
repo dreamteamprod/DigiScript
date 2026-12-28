@@ -378,6 +378,7 @@ import { useLeaveWarning } from '@/composables/useLeaveWarning';
 import { useConfirm } from '@/composables/useConfirm';
 import log from 'loglevel';
 import { toast } from '@/js/toast';
+import { damagedPageMessage } from '@/js/damagedPage';
 import { snapshotPagesToScriptLines } from '@/js/yjs/draftAdapter';
 import { firstInvalidDraftLine } from '@/js/scriptDraftValidation';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
@@ -1000,7 +1001,11 @@ function insertLineAt(index: number, lineType: LineType): void {
 async function loadViewerPage(page: number): Promise<void> {
   if (page > 1) await scriptStore.loadScriptPage(page - 1);
   if (!(await scriptStore.loadScriptPage(page))) {
-    toast.error(`Unable to load page ${page}. Please try again.`);
+    toast.error(
+      scriptStore.damagedPages.includes(page)
+        ? damagedPageMessage(page)
+        : `Unable to load page ${page}. Please try again.`
+    );
   }
 }
 
