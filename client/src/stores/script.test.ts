@@ -346,6 +346,186 @@ describe('script store cue loading and results', () => {
     expect(store.script['4']).toBeUndefined();
   });
 
+  it('a partial load marks a damaged page, and a strict load then drops its lines', async () => {
+    const store = useScriptStore();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ page: 2, lines: [{ id: 1 }], incomplete: true }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(store.loadScriptPage(2, { partial: true })).resolves.toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toContain('page=2&partial=true');
+    expect(store.incompletePages).toEqual([2]);
+
+    stubFetch(() => failed);
+    await expect(store.loadScriptPage(2)).resolves.toBe(false);
+    expect(store.script['2']).toBeUndefined();
+    expect(store.incompletePages).toEqual([]);
+  });
+
+  it('a refused page is dropped, and listed as damaged only if its line order is why', async () => {
+    const store = useScriptStore();
+    stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));
+    await store.loadScriptPage(2);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: async () => ({ message: 'broken', broken_page: 2 }),
+      })
+    );
+    await expect(store.loadScriptPage(2)).resolves.toBe(false);
+    expect(store.script['2']).toBeUndefined();
+    expect(store.damagedPages).toEqual([2]);
+
+    stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));
+    await store.loadScriptPage(2);
+    expect(store.damagedPages).toEqual([]);
+  });
+
+  it('a revision change reloads the pages held, keeping nothing a reload cannot fetch', async () => {
+    const store = useScriptStore();
+    const config = useScriptConfigStore();
+    store.script = { '1': [makeLine(1)], '2': [makeLine(2)] };
+    config.addPage(2, [makeLine(2)]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url.includes('page=1')
+          ? { ok: true, json: async () => ({ page: 1, lines: [{ id: 9 }] }) }
+          : { ok: false, status: 500 }
+      )
+    );
+
+    await store.reloadPages();
+
+    expect(store.script).toEqual({ '1': [{ id: 9 }] });
+    expect(config.tmpScript['2']).toBeUndefined();
+  });
+
+  const respond = (status: number, body: object = {}) =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: status === 200, status, json: async () => body })
+    );
+  const damaged = () => respond(400, { broken_page: 1 });
+  const sound = (id: number) => respond(200, { page: 1, lines: [makeLine(id)] });
+
+  it('a page damaged in one revision is fetched again from the next', async () => {
+    const store = useScriptStore();
+    sound(1);
+    await store.loadScriptPage(1);
+
+    damaged();
+    await store.reloadPages();
+    expect(store.failedPages).toEqual([1]);
+
+    sound(2);
+    await store.reloadPages();
+    expect(store.script['1']).toEqual([makeLine(2)]);
+    expect(store.failedPages).toEqual([]);
+  });
+
+  it('a revision change reloads the editor copy, but not under its own unsaved changes', async () => {
+    const store = useScriptStore();
+    const config = useScriptConfigStore();
+    config.addPage(1, [makeLine(1)]);
+    sound(2);
+
+    await store.reloadPages();
+    expect(config.tmpScript['1']).toEqual([makeLine(2)]);
+
+    useWebSocketStore().internalUUID = 'me';
+    config.setEditStatus({ canRequestEdit: false, currentEditor: 'me' });
+    sound(3);
+    await store.reloadPages();
+    expect(config.tmpScript['1']).toEqual([makeLine(2)]);
+  });
+
+  it.each([
+    ['a server error keeps the editor copy', () => respond(500), null, true],
+    ['a damaged page drops a viewer copy', damaged, null, false],
+    ['a damaged page keeps the copy being edited', damaged, 'me', true],
+  ])('after another save, %s', async (_name, fail, currentEditor, kept) => {
+    const store = useScriptStore();
+    const config = useScriptConfigStore();
+    useWebSocketStore().internalUUID = 'me';
+    config.setEditStatus({ canRequestEdit: false, currentEditor });
+    store.script = { '1': [makeLine(1)] };
+    config.addPage(1, [makeLine(1)]);
+    fail();
+
+    await store.scriptPageChanged({ page: 1 });
+
+    expect(config.tmpScript['1']).toEqual(kept ? [makeLine(1)] : undefined);
+    // Only a refusal says the stored lines are out of date
+    if (kept && currentEditor === null) expect(store.script['1']).toEqual([makeLine(1)]);
+  });
+
+  it('a revision change also refreshes cues, cuts and the page count', async () => {
+    const store = useScriptStore();
+    store.cuesLoaded = true;
+    const cues = vi.spyOn(store, 'loadCues').mockRejectedValue(new TypeError('offline'));
+    const cuts = vi.spyOn(store, 'getCuts').mockResolvedValue(true);
+    const maxPage = vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+
+    await store.reloadRevisionData();
+
+    expect(cues).toHaveBeenCalled();
+    expect(cuts).toHaveBeenCalled();
+    expect(maxPage).toHaveBeenCalled();
+  });
+
+  it('a page which fails offline is listed until a later load succeeds', async () => {
+    const store = useScriptStore();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    await store.loadScriptPage(1);
+    expect(store.failedPages).toEqual([1]);
+
+    sound(1);
+    await store.loadScriptPage(1);
+    expect(store.failedPages).toEqual([]);
+  });
+
+  it('a save elsewhere fetches a failed page again', async () => {
+    const store = useScriptStore();
+    store.failedPages = [1];
+    sound(4);
+
+    await store.scriptPageChanged({ page: 1 });
+
+    expect(store.script['1']).toEqual([makeLine(4)]);
+  });
+
+  it.each([
+    ['refused', () => Promise.resolve(false), 1],
+    ['unreachable', () => Promise.reject(new TypeError('offline')), 1],
+    ['fetched', () => Promise.resolve(true), 0],
+  ])('after a revision change, cuts which are %s toast %i times', async (_name, cuts, times) => {
+    const store = useScriptStore();
+    vi.mocked(toast.error).mockClear();
+    vi.spyOn(store, 'getCuts').mockImplementation(cuts);
+    vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+
+    await store.reloadRevisionData();
+
+    expect(toast.error).toHaveBeenCalledTimes(times);
+  });
+
+  it('a failed strict load keeps the lines of a sound page', async () => {
+    const store = useScriptStore();
+    stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));
+    await store.loadScriptPage(2);
+
+    stubFetch(() => failed);
+    await store.loadScriptPage(2);
+
+    expect(store.script['2']).toEqual([{ id: 1 }]);
+  });
+
   // [action, payload, method, URL matcher, expected body (null for a DELETE)]
   it.each([
     ['addNewCue', { cueType: 1, ident: '1', lineId: 2 }, 'POST', /\/show\/cues$/, true],

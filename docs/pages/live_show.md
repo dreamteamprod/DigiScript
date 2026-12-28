@@ -18,6 +18,10 @@ When script content is loaded, you'll see the lines and their associated cues:
 
 ![](../images/live_show/live_with_script.png)
 
+#### Damaged Pages
+
+If the stored line order of a page is broken, the live view shows a warning above it: **Page N is damaged: its lines may be incomplete or out of order.** The show can carry on, but check that page against another copy of the script. See [Broken Line Order](./script_config.md#broken-line-order).
+
 ### Script Display Modes
 
 Your show's script mode (selected during show creation) affects how the script appears during live shows:

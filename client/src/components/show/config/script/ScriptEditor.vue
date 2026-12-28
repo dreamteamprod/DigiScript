@@ -118,7 +118,11 @@
     <BRow v-if="!pageLoaded && !reloadingPage" class="script-row">
       <BCol cols="12">
         <BAlert variant="danger" :model-value="true">
-          Unable to load page {{ currentPage }}.
+          {{
+            scriptStore.damagedPages.includes(currentPage)
+              ? damagedPageMessage(currentPage)
+              : `Unable to load page ${currentPage}.`
+          }}
           <BButton variant="outline-light" size="sm" class="ms-2" @click="retryPageLoad">
             Retry
           </BButton>
@@ -286,6 +290,7 @@ import {
 } from '@/js/scriptSaveFailure';
 import type { SavePageResult } from '@/stores/script';
 import { toast } from '@/js/toast';
+import { damagedPageMessage } from '@/js/damagedPage';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
 import { nextSelectionRange, type SelectionRange } from '@/js/scriptSelectionModel';
@@ -547,14 +552,19 @@ async function loadPage(page: number): Promise<boolean> {
 }
 
 function pageLoadErrorToast(page: number): void {
-  toast.error(`Unable to load page ${page}. Please try again.`);
+  toast.error(
+    scriptStore.damagedPages.includes(page)
+      ? damagedPageMessage(page)
+      : `Unable to load page ${page}. Please try again.`
+  );
 }
 
 async function decrPage(): Promise<void> {
   const from = currentPage.value;
   if (from <= 1) return;
   clearSelection();
-  if (!(await loadPage(from - 1))) {
+  // A damaged page is stepped onto, so that the pages beyond it can be reached
+  if (!(await loadPage(from - 1)) && !scriptStore.damagedPages.includes(from - 1)) {
     pageLoadErrorToast(from - 1);
     return;
   }
@@ -573,7 +583,7 @@ async function decrPage(): Promise<void> {
 async function incrPage(): Promise<void> {
   const from = currentPage.value;
   clearSelection();
-  if (!(await loadPage(from + 1))) {
+  if (!(await loadPage(from + 1)) && !scriptStore.damagedPages.includes(from + 1)) {
     pageLoadErrorToast(from + 1);
     return;
   }
@@ -615,7 +625,9 @@ async function goToPage(): Promise<void> {
     if (await goToPageInner(target)) {
       goToPageModal.value?.hide();
     } else {
-      pageError.value = 'Could not load that page — check the connection and try again.';
+      pageError.value = scriptStore.damagedPages.includes(target)
+        ? damagedPageMessage(target)
+        : 'Could not load that page — check the connection and try again.';
     }
   } finally {
     changingPage.value = false;
@@ -1213,6 +1225,18 @@ watch(
     () => autoSaveSettings(userStore.userSettings).intervalMinutes,
   ],
   () => setupAutoSave()
+);
+
+// A page dropped for being damaged can be loaded again by someone else's fetch, such as
+// after a revision change. Only a new fetch counts: after a failed reload of a save, the
+// lines the store still holds are out of date
+watch(
+  [currentPage, () => scriptStore.script[String(currentPage.value)]],
+  ([page, lines], [previousPage]) => {
+    if (page !== previousPage || !lines || !loaded.value) return;
+    if (pageLoaded.value || reloadingPage.value || isEditor.value) return;
+    scriptConfigStore.addPage(page, scriptStore.getScriptPage(page));
+  }
 );
 
 watch(currentPage, (val) => {
