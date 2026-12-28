@@ -145,13 +145,9 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
      * server sets it before this client's join even starts (the REQUEST_SCRIPT_EDIT
      * round trip's GET_SCRIPT_CONFIG_STATUS precedes JOIN_SCRIPT_ROOM — see D3), so by
      * the time yjsSync resets isDraftDirty, hasDraft is already correct.
-     *
-     * Neither covers someone joining before any checkpoint has succeeded, so
-     * `checkpointFailing` (which implies unsaved changes) lets them save too.
      */
     canSaveDraft: (state): boolean =>
-      (state.isDraftDirty || state.checkpointFailing || useScriptConfigStore().hasDraft) &&
-      !state.isDraftSaving,
+      (state.isDraftDirty || useScriptConfigStore().hasDraft) && !state.isDraftSaving,
   },
 
   actions: {

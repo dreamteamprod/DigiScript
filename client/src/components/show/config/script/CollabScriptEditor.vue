@@ -1176,7 +1176,7 @@ function sendStop(): void {
 // D9: with nothing unsaved, stop immediately (today's behaviour) — only an actually
 // dirty or previously-kept draft needs the keep-or-discard choice.
 function stopEditing(): void {
-  if (!draftStore.isDraftDirty && !draftStore.checkpointFailing && !scriptConfigStore.hasDraft) {
+  if (!draftStore.isDraftDirty && !scriptConfigStore.hasDraft) {
     sendStop();
     return;
   }

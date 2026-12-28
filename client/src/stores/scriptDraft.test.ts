@@ -1013,13 +1013,12 @@ describe('scriptDraft store', () => {
       return store;
     }
 
-    it('records that checkpoints are failing, and allows the draft to be saved', () => {
+    it('records that checkpoints are failing', () => {
       const store = joinAs(['me']);
 
       store.checkpointStatus({ failing: true });
 
       expect(store.checkpointFailing).toBe(true);
-      expect(store.canSaveDraft).toBe(true);
     });
 
     it('tells an editor when the draft is being written again', () => {
