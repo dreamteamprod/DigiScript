@@ -145,7 +145,11 @@ export const useUserStore = defineStore('user', {
 
     async logout(): Promise<void> {
       // A refused request and a refused socket can each end the same session
-      if (!this.authToken && !this.currentUser) return;
+      if (!this.authToken && !this.currentUser) {
+        // WS_AUTH_ERROR clears this just before calling here, and the next login needs it
+        useWebSocketStore().$patch({ pendingAuthentication: true });
+        return;
+      }
       this._stopTokenRefresh();
 
       const token = this.authToken;

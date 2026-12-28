@@ -51,6 +51,8 @@ export const useShowStore = defineStore('show', {
     /** Numbers the session fetches, as they need not be answered in order. */
     sessionRequest: 0,
     sessionAppliedRequest: 0,
+    /** The session the mounted live view loaded its script and timers for. */
+    liveViewSessionId: null as number | null,
     currentInterval: null as Interval | null,
     sessionFollowData: {} as Record<string, unknown>,
     microphones: [] as Microphone[],

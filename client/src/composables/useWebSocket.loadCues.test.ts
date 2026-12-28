@@ -325,16 +325,24 @@ describe('reloading what a disconnected client missed', () => {
   const open = () => FakeWebSocket.instances.at(-1)!;
 
   /** Close the live socket, let the reconnect timer run, and open the new one. */
-  async function reconnect({ errored = false } = {}): Promise<void> {
+  async function reconnect({ errored = false, downtime = 60_000 } = {}): Promise<void> {
     const old = open();
     if (errored) old.onerror?.();
     old.readyState = 3;
     old.onclose?.();
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(downtime);
     expect(open()).not.toBe(old);
     open().onopen?.();
     await vi.advanceTimersByTimeAsync(0);
   }
+
+  /** As the live view does once it has loaded this session. */
+  function onLiveView(sessionId: number): void {
+    router.currentRoute.value.path = '/live';
+    useShowStore().$patch({ currentSession: { id: sessionId }, liveViewSessionId: sessionId });
+  }
+
+  const sessionRequests = () => fetched.filter((path) => path.endsWith('/sessions')).length;
 
   /** The server accepting the socket, which clears the count of errors. */
   const authenticate = () =>
@@ -441,15 +449,14 @@ describe('reloading what a disconnected client missed', () => {
     await reconnect();
     await vi.advanceTimersByTimeAsync(120_000);
 
-    expect(fetched.filter((path) => path.endsWith('/sessions'))).toHaveLength(1);
+    expect(sessionRequests()).toBe(1);
   });
 
   it.each([
     ['stopped', null],
     ['replaced', { id: 4, client_internal_id: null }],
   ])('moves a live view on when its session was %s while away', async (_, now) => {
-    useShowStore().currentSession = session as never;
-    router.currentRoute.value.path = '/live';
+    onLiveView(session.id);
     running = now;
 
     await reconnect();
@@ -460,8 +467,7 @@ describe('reloading what a disconnected client missed', () => {
   });
 
   it('leaves a live view whose session is still running alone', async () => {
-    useShowStore().currentSession = session as never;
-    router.currentRoute.value.path = '/live';
+    onLiveView(session.id);
 
     await reconnect();
 
@@ -470,8 +476,7 @@ describe('reloading what a disconnected client missed', () => {
   });
 
   it('moves a live view on once a retried request succeeds', async () => {
-    useShowStore().currentSession = session as never;
-    router.currentRoute.value.path = '/live';
+    onLiveView(session.id);
     running = null;
     failures = [502];
 
@@ -480,5 +485,95 @@ describe('reloading what a disconnected client missed', () => {
     await vi.advanceTimersByTimeAsync(20_000);
 
     expect(router.push).toHaveBeenCalledWith('/');
+  });
+
+  it('leaves a live view which has since loaded the new session alone', async () => {
+    onLiveView(session.id);
+    running = { id: 4, client_internal_id: null };
+    failures = [502];
+    await reconnect();
+
+    // Mounted again on the new session before the retry
+    onLiveView(4);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(forceReload).not.toHaveBeenCalled();
+  });
+
+  it('reloads a live view showing an older session than the one already stored', async () => {
+    onLiveView(session.id);
+    running = { id: 4, client_internal_id: null };
+    // As a broadcast would, without the view being mounted again
+    useShowStore().currentSession = running as never;
+
+    await reconnect();
+
+    expect(forceReload).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays on another page when no session is running', async () => {
+    router.currentRoute.value.path = '/show-config';
+    running = null;
+
+    await reconnect();
+
+    expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it('waits longer between each retry, up to a minute', async () => {
+    failures = Array(20).fill(502);
+    await reconnect();
+
+    for (const seconds of [5, 10, 20, 40, 60, 60]) {
+      const before = sessionRequests();
+      await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+      expect(sessionRequests()).toBe(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sessionRequests()).toBe(before + 1);
+    }
+  });
+
+  it('drops a pending retry at the next reconnect', async () => {
+    failures = [502];
+    await reconnect();
+
+    // Back before the retry is due
+    await reconnect({ downtime: 1_000 });
+    const after = sessionRequests();
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(sessionRequests()).toBe(after);
+  });
+
+  it('does not retry a request which fails after a later reconnect', async () => {
+    let fail: () => void = () => {};
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementationOnce((url) => {
+      // Only the session request is held, and no settings are asked for
+      void answer(url);
+      return new Promise((_, reject) => (fail = () => reject(new TypeError('offline'))));
+    });
+    useUserStore().authToken = null;
+    await reconnect();
+    await reconnect();
+
+    fail();
+    const after = sessionRequests();
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(sessionRequests()).toBe(after);
+  });
+
+  it('does not ask for the session while a password change is required', async () => {
+    useUserStore().currentUser = { requires_password_change: true } as never;
+
+    await reconnect();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sessionRequests()).toBe(0);
+
+    useUserStore().currentUser = { requires_password_change: false } as never;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(useShowStore().currentSession).toEqual(session);
   });
 });

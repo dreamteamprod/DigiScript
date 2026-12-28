@@ -35,3 +35,24 @@ describe('ShowLiveView current cue footer', () => {
     wrapper.unmount();
   });
 });
+
+describe('ShowLiveView loaded session', () => {
+  it('records the session it loaded until it is left', async () => {
+    setActivePinia(createPinia());
+    const showStore = useShowStore();
+    vi.spyOn(showStore, 'getShowSessionData').mockImplementation(async () => {
+      showStore.currentSession = { id: 7 } as never;
+      return true;
+    });
+    vi.spyOn(showStore, 'getActList').mockResolvedValue(true);
+
+    const wrapper = shallowMount(ShowLiveView, {
+      global: { stubs: { Splitpanes: slot, Pane: slot } },
+    });
+    await flushPromises();
+    expect(showStore.liveViewSessionId).toBe(7);
+
+    wrapper.unmount();
+    expect(showStore.liveViewSessionId).toBeNull();
+  });
+});

@@ -84,4 +84,17 @@ describe('logout', () => {
 
     expect(toast.success).toHaveBeenCalledTimes(1);
   });
+
+  // The WS_AUTH_ERROR handler clears the flag and then logs out, possibly a second time
+  it('leaves the socket waiting for the next login when ended twice', async () => {
+    const wsStore = useWebSocketStore();
+    const userStore = useUserStore();
+    userStore._setToken('old-token');
+    await userStore.logout();
+
+    wsStore.$patch({ pendingAuthentication: false });
+    await userStore.logout();
+
+    expect(wsStore.pendingAuthentication).toBe(true);
+  });
 });

@@ -216,39 +216,34 @@ async function dispatchAction(action: string, data: Record<string, unknown>): Pr
  * enough if its session has gone. Staying put to protect unsaved work does not apply here, as
  * there is no longer a session to work on.
  */
-function leaveStaleLiveView(previousSessionId: number | null): void {
+function leaveStaleLiveView(): void {
   if (router.currentRoute.value.path !== '/live') return;
-  const sessionId = useShowStore().currentSession?.id ?? null;
-  if (sessionId === null) {
+  const { currentSession, liveViewSessionId } = useShowStore();
+  if (currentSession == null) {
     void forceLeave(() => router.push('/'));
-  } else if (previousSessionId !== null && sessionId !== previousSessionId) {
+  } else if (liveViewSessionId !== null && currentSession.id !== liveViewSessionId) {
     forceReload();
   }
 }
 
 /** Retries until the server answers, as nothing else would prompt this client to ask again. */
-async function reloadShowSession(
-  previousSessionId: number | null,
-  reload: number,
-  retryDelay = SESSION_RETRY_MS
-): Promise<void> {
+async function reloadShowSession(reload: number, retryDelay = SESSION_RETRY_MS): Promise<void> {
   let loaded = false;
-  try {
-    loaded = await useShowStore().getShowSessionData();
-  } catch (e) {
-    log.error('Unable to reload the show session after reconnecting:', e);
+  // The server refuses a user who must change their password, so wait until they have
+  if (!useUserStore().currentUser?.requires_password_change) {
+    try {
+      loaded = await useShowStore().getShowSessionData();
+    } catch (e) {
+      log.error('Unable to reload the show session after reconnecting:', e);
+    }
   }
   if (reload !== sessionReload) return;
   if (loaded) {
-    leaveStaleLiveView(previousSessionId);
+    leaveStaleLiveView();
     return;
   }
   sessionRetryTimer = setTimeout(() => {
-    void reloadShowSession(
-      previousSessionId,
-      reload,
-      Math.min(retryDelay * 2, SESSION_RETRY_MAX_MS)
-    );
+    void reloadShowSession(reload, Math.min(retryDelay * 2, SESSION_RETRY_MAX_MS));
   }, retryDelay);
 }
 
@@ -267,7 +262,7 @@ function reloadAfterReconnect(): void {
   // Never rejects, and retries by itself
   if (userStore.authToken) void userStore.getUserSettings();
   stopSessionReload();
-  void reloadShowSession(useShowStore().currentSession?.id ?? null, sessionReload);
+  void reloadShowSession(sessionReload);
 }
 
 function connect(): void {
