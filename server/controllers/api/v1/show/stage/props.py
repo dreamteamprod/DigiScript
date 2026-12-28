@@ -182,7 +182,6 @@ class PropsController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-                    entry.name = name
 
                     prop_type_id = data.get("prop_type_id", None)
                     if not prop_type_id:
@@ -204,10 +203,12 @@ class PropsController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": "Invalid prop type for show"})
                         return
-                    entry.prop_type_id = prop_type.id
 
-                    description = data.get("description", "")
-                    entry.description = description
+                    # Nothing is assigned until everything is valid, as leaving the
+                    # session saves whatever has changed
+                    entry.name = name
+                    entry.prop_type_id = prop_type.id
+                    entry.description = data.get("description", "")
 
                     session.commit()
 

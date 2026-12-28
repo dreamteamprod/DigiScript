@@ -767,6 +767,10 @@ class TestPropsController(DigiScriptTestCase):
 
     # PATCH tests
 
+    def _assert_name(self, entry_id, name):
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(name, session.get(Props, entry_id).name)
+
     def test_update_props_success(self):
         """Test PATCH updates an existing prop."""
         # Create a prop first
@@ -880,6 +884,7 @@ class TestPropsController(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Prop type ID missing", response_body["message"])
+        self._assert_name(prop_id, "Sword")
 
     def test_update_props_invalid_prop_type_id(self):
         """Test PATCH returns 400 for non-integer prop_type_id."""
@@ -907,6 +912,7 @@ class TestPropsController(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Invalid prop type ID", response_body["message"])
+        self._assert_name(prop_id, "Sword")
 
     def test_update_props_prop_type_not_found(self):
         """Test PATCH returns 404 for non-existent prop type."""
@@ -934,6 +940,7 @@ class TestPropsController(DigiScriptTestCase):
         self.assertEqual(404, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Prop type not found", response_body["message"])
+        self._assert_name(prop_id, "Sword")
 
     def test_update_props_prop_type_wrong_show(self):
         """Test PATCH returns 400 for prop type from different show."""
@@ -973,6 +980,7 @@ class TestPropsController(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Invalid prop type for show", response_body["message"])
+        self._assert_name(prop_id, "Sword")
 
     def test_update_props_no_show(self):
         """Test PATCH returns 400 when no show is loaded."""

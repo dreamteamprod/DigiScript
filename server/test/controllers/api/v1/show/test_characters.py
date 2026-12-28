@@ -12,6 +12,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.show import Act, Character, CharacterGroup, Scene, Show, ShowScriptType
+from models.user import User
 from test.conftest import DigiScriptTestCase
 
 
@@ -444,3 +445,55 @@ class TestCharacterStatsWithoutShow(DigiScriptTestCase):
     def test_no_show_loaded_is_a_client_error(self):
         response = self.fetch("/api/v1/show/character/stats")
         self.assertEqual(400, response.code)
+
+
+class TestRejectedCharacterEdits(DigiScriptTestCase):
+    """A rejected edit of a character or character group saves none of it."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+            admin = User(username="admin", is_admin=True, password="test")
+            session.add_all([show, admin])
+            session.flush()
+            character = Character(show_id=show.id, name="Hero", description="Old")
+            group = CharacterGroup(show_id=show.id, name="Chorus", description="Old")
+            session.add_all([character, group])
+            session.flush()
+            show_id, user_id = show.id, admin.id
+            self.character_id, self.group_id = character.id, group.id
+
+        self._app.digi_settings.settings["current_show"].set_value(show_id)
+        self.token = self._app.jwt_service.create_access_token({"user_id": user_id})
+
+    def _assert_rejected(self, path, body, model, entry_id, name):
+        response = self.fetch(
+            path,
+            method="PATCH",
+            body=tornado.escape.json_encode({"id": entry_id, **body}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(404, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            entry = session.get(model, entry_id)
+            self.assertEqual((name, "Old"), (entry.name, entry.description))
+
+    def test_character_with_unknown_cast_member(self):
+        self._assert_rejected(
+            "/api/v1/show/character",
+            {"name": "New", "description": "New", "played_by": 999},
+            Character,
+            self.character_id,
+            "Hero",
+        )
+
+    def test_group_with_unknown_character(self):
+        self._assert_rejected(
+            "/api/v1/show/character/group",
+            {"name": "New", "description": "New", "characters": [999]},
+            CharacterGroup,
+            self.group_id,
+            "Chorus",
+        )
