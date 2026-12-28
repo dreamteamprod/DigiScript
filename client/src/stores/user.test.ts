@@ -692,7 +692,7 @@ describe('user store: updateTablePageSize', () => {
     const store = useUserStore();
     store.userSettings = settings;
 
-    await store.updateTablePageSize('config_acts', 25);
+    await expect(store.updateTablePageSize('config_acts', 25)).resolves.toBe(true);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(makeURL('/api/v1/user/settings'));
@@ -717,7 +717,7 @@ describe('user store: updateTablePageSize', () => {
   ])('warns when %s', async (_, outcome) => {
     fetchMock.mockImplementationOnce(outcome);
 
-    await expect(useUserStore().updateTablePageSize('config_acts', 25)).resolves.toBeUndefined();
+    await expect(useUserStore().updateTablePageSize('config_acts', 25)).resolves.toBe(false);
 
     expect(toast.warning).toHaveBeenCalledWith(warning);
   });

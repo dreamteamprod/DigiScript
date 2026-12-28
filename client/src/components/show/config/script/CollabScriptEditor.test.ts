@@ -2061,10 +2061,37 @@ describe('CollabScriptEditor', () => {
         expect(sentOps()).toContain('SAVE_SCRIPT_DRAFT');
 
         sendObj.mockClear();
-        useUserStore().userSettings = { enable_script_auto_save: false };
+        // Only the switch changes, as in a real refetch
+        useUserStore().userSettings = {
+          enable_script_auto_save: false,
+          script_auto_save_interval: 1,
+        };
         await nextTick();
         vi.advanceTimersByTime(5 * 60_000);
         expect(sentOps()).not.toContain('SAVE_SCRIPT_DRAFT');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not restart the auto-save interval when an unrelated setting is saved', async () => {
+      const w = await mountSyncedDraft();
+      useScriptDraftStore().isDraftDirty = true;
+      await flushPromises();
+
+      vi.useFakeTimers();
+      try {
+        const settings = { enable_script_auto_save: true, script_auto_save_interval: 1 };
+        useUserStore().userSettings = settings;
+        await nextTick();
+        vi.advanceTimersByTime(40_000);
+
+        // A refetch replaces the whole object
+        useUserStore().userSettings = { ...settings, table_page_sizes: { config_acts: 25 } };
+        await nextTick();
+        vi.advanceTimersByTime(20_000);
+
+        expect(sentOps()).toContain('SAVE_SCRIPT_DRAFT');
       } finally {
         vi.useRealTimers();
       }

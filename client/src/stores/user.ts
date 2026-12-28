@@ -416,7 +416,8 @@ export const useUserStore = defineStore('user', {
       return false;
     },
 
-    async updateTablePageSize(tableKey: string, value: number): Promise<void> {
+    /** Resolves to false if the size could not be saved. */
+    async updateTablePageSize(tableKey: string, value: number): Promise<boolean> {
       const failure = "Couldn't remember your page size";
       // Never rejects, as the table has already changed size and nothing awaits this
       try {
@@ -426,12 +427,13 @@ export const useUserStore = defineStore('user', {
           // Only the changed table: the server merges it, and our copy may be out of date
           body: JSON.stringify({ table_page_sizes: { [tableKey]: value } }),
         });
-        if (response.ok) return;
+        if (response.ok) return true;
         await errorMessage(response, failure); // for its logging
       } catch (error) {
         log.error(`${failure}:`, error);
       }
       toast.warning(failure);
+      return false;
     },
 
     /**

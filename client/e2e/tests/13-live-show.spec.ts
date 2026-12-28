@@ -438,6 +438,19 @@ test('current cue footer still shows exactly one badge for the cue type after gr
   });
 });
 
+test('current cue footer is shown to a guest', async ({ browser }) => {
+  const context = await newContext(browser);
+  try {
+    const page = await context.newPage();
+    await page.goto(`${UI_BASE}/live`);
+    await waitForAppReady(page);
+    await expect(page.locator('.current-cue-footer')).toBeInViewport({ timeout: 15_000 });
+    await expect(page.locator('.current-cue-footer .cue-button')).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
+
 test('cue group buttons in live view are non-interactive display-only buttons', async () => {
   // Group buttons in live view should NOT open an edit modal — editing is blocked server-side
   // during live sessions. Verify clicking doesn't open any modal.

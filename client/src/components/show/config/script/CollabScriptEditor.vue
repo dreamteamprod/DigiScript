@@ -1468,7 +1468,10 @@ watch(
 
 watch(canEditDraft, () => setupAutoSave());
 watch(
-  () => userStore.userSettings,
+  [
+    () => autoSaveSettings(userStore.userSettings).enabled,
+    () => autoSaveSettings(userStore.userSettings).intervalMinutes,
+  ],
   () => setupAutoSave()
 );
 

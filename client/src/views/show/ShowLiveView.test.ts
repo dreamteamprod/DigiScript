@@ -19,7 +19,7 @@ describe('ShowLiveView current cue footer', () => {
   it.each([
     { name: 'hidden when turned off', token: 'token', stored: false, shown: false },
     { name: 'shown until the settings load', token: 'token', stored: undefined, shown: true },
-    { name: 'hidden from guests', token: null, stored: undefined, shown: false },
+    { name: 'shown to guests', token: null, stored: undefined, shown: true },
   ])('is $name', async ({ token, stored, shown }) => {
     const userStore = useUserStore();
     userStore.authToken = token;

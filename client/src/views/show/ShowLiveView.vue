@@ -100,12 +100,10 @@ const systemStore = useSystemStore();
 const userStore = useUserStore();
 const wsStore = useWebSocketStore();
 
-// Guests have no settings, and are not shown the footer
+// Guests have no settings, so they get the default
 const showCueFooter = computed(
   () =>
-    userStore.isAuthenticated &&
-    (userStore.userSettings.show_current_cue_footer ??
-      DEFAULT_USER_SETTINGS.show_current_cue_footer)
+    userStore.userSettings.show_current_cue_footer ?? DEFAULT_USER_SETTINGS.show_current_cue_footer
 );
 const { sendObj } = useWebSocket();
 
