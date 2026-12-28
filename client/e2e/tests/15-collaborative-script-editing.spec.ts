@@ -1031,23 +1031,87 @@ test('warns editors while the draft cannot be backed up, until it is saved (#176
     await page.reload();
     await waitForAppReady(page);
     await expect(warning).toBeVisible({ timeout: 15_000 });
+
+    // Saved with the folder still broken, so that only the save can clear the warning
+    await waitForToastsToClear(page);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await waitForModal(page, 'Saving Script');
+    await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(warning).not.toBeVisible();
+    await expect(
+      page.locator('.v-toast__item', { hasText: 'The draft is being backed up again' })
+    ).toBeVisible();
+    await confirmModal(page);
+    await waitForModalClosed(page);
   } finally {
     restoreDraftFolder();
   }
+});
 
-  await waitForToastsToClear(page);
-  const saveButton = page.getByRole('button', { name: 'Save', exact: true });
-  await saveButton.click();
-  await waitForModal(page, 'Saving Script');
-  await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
-    timeout: 15_000,
+test('loading another show keeps the unsaved draft, and reports nothing lost (#1753)', async () => {
+  const other = 'Draft Keeping Show';
+  await addDialogueLine(page, {
+    act: 'Act 1',
+    scene: 'Scene 1',
+    character: 'Alice',
+    text: 'A line kept across shows',
   });
-  await expect(warning).not.toBeVisible();
-  await expect(
-    page.locator('.v-toast__item', { hasText: 'The draft is being backed up again' })
-  ).toBeVisible();
-  await confirmModal(page);
+
+  const loader = await ctx.newPage();
+  // Read off the socket, as the reload which follows a show change wipes any toast
+  const actions: string[] = [];
+  loader.on('websocket', (ws) => {
+    ws.on('framereceived', ({ payload }) => {
+      const { ACTION } = JSON.parse(String(payload)) as { ACTION?: string };
+      if (ACTION) actions.push(ACTION);
+    });
+  });
+  const row = (name: string) =>
+    loader.locator('tr', { has: loader.locator(`td:text-is("${name}")`) });
+  const load = async (name: string) => {
+    actions.length = 0;
+    // Waited for, or the reload could take the next dialog with it
+    const reloaded = loader.waitForEvent('load');
+    await row(name).getByRole('button', { name: 'Load Show' }).click();
+    await reloaded;
+    await expect.poll(() => actions, { timeout: 15_000 }).toContain('SHOW_CHANGED');
+    expect(actions).not.toContain('COLLAB_ERROR');
+    await expect(row(name).getByRole('button', { name: 'Loaded' })).toBeVisible({
+      timeout: 15_000,
+    });
+  };
+
+  await loader.goto(`${UI_BASE}/config`);
+  await waitForAppReady(loader);
+  await loader.click('button:has-text("Setup New Show")');
+  await waitForModal(loader, 'Setup New Show');
+  await loader.fill('#show-name-input', other);
+  await loader.fill('#show-start-input', '2025-01-01');
+  await loader.fill('#show-end-input', '2025-03-31');
+  await loader.locator('.modal.show').getByRole('button', { name: 'Save', exact: true }).click();
+  await waitForModalClosed(loader);
+
+  await load(other);
+  await load('E2E Test Show');
+
+  await row(other).getByRole('button', { name: 'Delete' }).click();
+  await confirmDialog(loader);
+  await expect(row(other)).toHaveCount(0);
+  await loader.close();
+
+  // The draft is where it was left, and is discarded to leave the script as it was
+  await openScriptEditor(page);
+  await editButton(page).click();
+  const kept = page.locator('.script-line-row').filter({ hasText: 'A line kept across shows' });
+  await expect(kept).toBeVisible({ timeout: 15_000 });
+  await stopEditing(page).click();
+  await waitForModal(page, 'Stop Editing');
+  await page.click('.modal.show button:has-text("Discard")');
   await waitForModalClosed(page);
+  await editButton(page).click();
+  await expect(stopEditing(page)).toBeVisible({ timeout: 10_000 });
 });
 
 test('Stop Editing returns to Edit', async () => {
