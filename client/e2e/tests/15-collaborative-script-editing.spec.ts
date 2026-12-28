@@ -15,6 +15,8 @@
  * non-boolean value, refusing a change mid-edit) exercise the REST contract itself,
  * which does not need the UI.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test';
 import {
   UI_BASE,
@@ -30,6 +32,7 @@ import {
   expectCardLineKeyboardNavigation,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
+import { STATE_FILE, type RunState } from '../env.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
@@ -126,6 +129,23 @@ async function closeMarkerLine(
   await expect(viewerPage.locator('.script-line-row').filter({ hasText: markerText })).toHaveCount(
     0
   );
+}
+
+/**
+ * Makes the server's draft checkpoints fail, returning the function which undoes it. The
+ * draft folder is swapped for a plain file, as removing write permission would not stop
+ * a server running as root.
+ */
+function breakDraftFolder(): () => void {
+  const { tempDir } = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as RunState;
+  const folder = path.join(tempDir, 'draft_scripts');
+  const aside = `${folder}.aside`;
+  fs.renameSync(folder, aside);
+  fs.writeFileSync(folder, '');
+  return () => {
+    fs.rmSync(folder);
+    fs.renameSync(aside, folder);
+  };
 }
 
 /** Turn the setting on via the real Settings page UI (System Config > Settings). */
@@ -990,10 +1010,75 @@ test('a stalled save surfaces an error, not a stuck spinner (#1522)', async ({ b
   }
 });
 
+test('warns editors while the draft cannot be backed up, until it is saved (#1765)', async () => {
+  // The server checkpoints every 30s, so the first failure can take up to a minute
+  test.setTimeout(150_000);
+  const warning = page.locator('.checkpoint-warning');
+  const restoreDraftFolder = breakDraftFolder();
+  try {
+    await addDialogueLine(page, {
+      act: 'Act 1',
+      scene: 'Scene 1',
+      character: 'Alice',
+      text: 'A line which cannot be backed up',
+    });
+    await expect(warning).toContainText('The server cannot back up this draft', {
+      timeout: 75_000,
+    });
+    await docShot(page, 'config_show/script_collab_checkpoint_warning');
+
+    // Someone arriving during the failure is warned too
+    await page.reload();
+    await waitForAppReady(page);
+    await expect(warning).toBeVisible({ timeout: 15_000 });
+  } finally {
+    restoreDraftFolder();
+  }
+
+  await waitForToastsToClear(page);
+  const saveButton = page.getByRole('button', { name: 'Save', exact: true });
+  await saveButton.click();
+  await waitForModal(page, 'Saving Script');
+  await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(warning).not.toBeVisible();
+  await expect(
+    page.locator('.v-toast__item', { hasText: 'The draft is being backed up again' })
+  ).toBeVisible();
+  await confirmModal(page);
+  await waitForModalClosed(page);
+});
+
 test('Stop Editing returns to Edit', async () => {
   await stopEditing(page).click();
 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
+test('viewers follow when the current revision is created or deleted (#1752)', async () => {
+  const revisions = `${UI_BASE}/api/v1/show/script/revisions`;
+  const headers = { Authorization: `Bearer ${await token(page)}` };
+  const closed = page.locator('.v-toast__item', { hasText: 'Collaborative draft closed' });
+  // Shown once this page is in a draft room, here as its only viewer
+  const inRoom = page.locator('.presence-toggle');
+  await expect(inRoom).toBeVisible({ timeout: 15_000 });
+  await waitForToastsToClear(page);
+
+  const created = await page.request.post(revisions, {
+    headers,
+    data: { description: 'Followed by viewers' },
+  });
+  expect(created.ok()).toBe(true);
+  await expect(closed).toBeVisible();
+  await waitForToastsToClear(page);
+  await expect(inRoom).toBeVisible({ timeout: 15_000 });
+
+  const { id } = (await created.json()) as { id: number };
+  const deleted = await page.request.delete(`${revisions}?rev_id=${id}`, { headers });
+  expect(deleted.ok()).toBe(true);
+  await expect(closed).toBeVisible();
+  await expect(inRoom).toBeVisible({ timeout: 15_000 });
 });
 
 async function deleteTempAct() {

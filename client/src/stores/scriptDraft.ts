@@ -20,6 +20,7 @@ import type {
   RoomMembersMessage,
   CollabErrorMessage,
   CollabWarningMessage,
+  CheckpointStatusMessage,
   ScriptSavedMessage,
   SaveProgressMessage,
   AwarenessState,
@@ -94,6 +95,8 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
     // is rejoined — those edits exist only in this browser and will not survive that.
     hasUnsentChanges: false,
     draftLastSavedAt: null as string | null,
+    // The server cannot currently write the draft to disk (#1765).
+    checkpointFailing: false,
     lastCollabError: null as string | null,
     members: [] as RoomMember[],
     // Phase 4 Step C (extended for presence): the last-known awareness snapshot each
@@ -142,9 +145,13 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
      * server sets it before this client's join even starts (the REQUEST_SCRIPT_EDIT
      * round trip's GET_SCRIPT_CONFIG_STATUS precedes JOIN_SCRIPT_ROOM — see D3), so by
      * the time yjsSync resets isDraftDirty, hasDraft is already correct.
+     *
+     * Neither covers someone joining before any checkpoint has succeeded, so
+     * `checkpointFailing` (which implies unsaved changes) lets them save too.
      */
     canSaveDraft: (state): boolean =>
-      (state.isDraftDirty || useScriptConfigStore().hasDraft) && !state.isDraftSaving,
+      (state.isDraftDirty || state.checkpointFailing || useScriptConfigStore().hasDraft) &&
+      !state.isDraftSaving,
   },
 
   actions: {
@@ -323,6 +330,7 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
       this.isDraftDirty = false;
       this.hasUnsentChanges = false;
       this.draftLastSavedAt = null;
+      this.checkpointFailing = false;
       this.pageSnapshots = {};
       this.deletedLineIds = [];
       this.members = [];
@@ -615,6 +623,16 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
       this.pageSaveProgress = data;
       // Progress is a sign of life, so restart the stall timer.
       if (this.isDraftSaving) this._armSaveWatchdog();
+    },
+
+    /** Sent when checkpoints start or stop failing, and on joining while they are. */
+    checkpointStatus(data: CheckpointStatusMessage): void {
+      const recovered = this.checkpointFailing && !data.failing;
+      this.checkpointFailing = data.failing;
+      const { internalUUID } = useWebSocketStore();
+      if (recovered && this.editors.some((e) => e.internal_id === internalUUID)) {
+        toast.success('The draft is being backed up again');
+      }
     },
 
     collabError(data: CollabErrorMessage): void {

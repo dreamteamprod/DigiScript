@@ -1,6 +1,14 @@
 <template>
   <BContainer v-if="loaded" class="mx-0 px-0 script-editor-container" fluid>
     <div class="sticky-header" :style="{ top: navbarHeight + 'px' }">
+      <BAlert
+        :model-value="isEditor && draftStore.checkpointFailing"
+        variant="danger"
+        class="mb-2 checkpoint-warning"
+      >
+        The server cannot back up this draft, so unsaved changes could be lost. Save the script now,
+        and ask an administrator to check the server's disk space and logs.
+      </BAlert>
       <BRow class="script-row">
         <BCol cols="2">
           <BButton variant="success" @click="openGoToPage">Go to Page</BButton>
@@ -1168,7 +1176,7 @@ function sendStop(): void {
 // D9: with nothing unsaved, stop immediately (today's behaviour) — only an actually
 // dirty or previously-kept draft needs the keep-or-discard choice.
 function stopEditing(): void {
-  if (!draftStore.isDraftDirty && !scriptConfigStore.hasDraft) {
+  if (!draftStore.isDraftDirty && !draftStore.checkpointFailing && !scriptConfigStore.hasDraft) {
     sendStop();
     return;
   }

@@ -8,6 +8,8 @@ The **Revisions** tab is where you can manage script revisions. The table shows 
 
 ![](../images/config_show/script_revisions.png)
 
+**With collaborative editing on**: when the current revision changes, anyone who is only viewing the script is moved to the new one.
+
 **With collaborative editing on**: if the current revision has an unsaved collaborative draft, loading, creating, or deleting revisions is blocked (with a tooltip explaining why) until the draft is saved or discarded. A banner at the top of this page offers a **Discard Draft** button for exactly this case — it warns if anyone is currently editing, since discarding reverts everyone's unsaved work, not just yours.
 
 ![](../images/config_show/script_collab_discard_draft_banner.png)
@@ -143,6 +145,10 @@ Once editing, you get the same add-line controls and line selection (tick line n
 - If one of your own edits ever leaves a page corrupted (extremely rare — e.g. a connection glitch mid-edit), you'll see a warning naming the affected page: that page has been reset to empty, and whatever content it held is lost. Everyone else only sees the page reset itself, with no warning, since it wasn't their change.
 
 The draft is written to disk every 30 seconds, when the last person leaves it, and when the server is shut down normally. A crash or power cut can lose the edits made since the last of these. If the draft cannot be written as it closes, for example because the disk is full, the people in it, and those who made the edits and are still connected, are told that the latest changes have been lost.
+
+While the server cannot write the draft to disk, everyone editing it sees a warning at the top of the editor, including anyone who joins in the meantime. **Save** the script straight away, as unsaved changes could otherwise be lost, and ask an administrator to check the server's disk space and logs. The warning goes once the draft is written or saved again.
+
+![](../images/config_show/script_collab_checkpoint_warning.png)
 
 Cut mode (see below) is unavailable while a draft exists, and vice versa — editing and cutting are mutually exclusive in both modes.
 

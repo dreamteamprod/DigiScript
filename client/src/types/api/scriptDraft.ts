@@ -18,6 +18,10 @@ export interface CollabWarningMessage {
   warning: string;
 }
 
+export interface CheckpointStatusMessage {
+  failing: boolean;
+}
+
 export interface ScriptSavedMessage {
   last_saved_at: string;
 }
