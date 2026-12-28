@@ -26,7 +26,12 @@ from models.session import Session
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import ScriptLineSchema
-from utils.script.line_helpers import create_new_line, validate_line
+from utils.script.line_helpers import (
+    MAX_DB_INTEGER,
+    create_new_line,
+    line_shape_error,
+    validate_line,
+)
 from utils.script.line_order import (
     PAGE_ORDER_ERROR,
     LineOrderError,
@@ -45,8 +50,15 @@ from utils.web.web_decorators import (
 )
 
 
-# The largest integer SQLite can hold, so larger page numbers can't be queried
-MAX_PAGE_NUMBER = 2**63 - 1
+# Larger page numbers can't be queried
+MAX_PAGE_NUMBER = MAX_DB_INTEGER
+
+LINE_CHANGES = ("added", "updated", "deleted", "inserted")
+
+
+def _is_list_of(value, item_type) -> bool:
+    # Not isinstance, which would let booleans through as ints
+    return type(value) is list and all(type(item) is item_type for item in value)
 
 
 @ApiRoute("/show/script", ApiVersion.V1)
@@ -126,6 +138,13 @@ class ScriptController(BaseAPIController):
 
         return page_number
 
+    def _json_body(self):
+        """The request body, or None if it is not JSON."""
+        try:
+            return escape.json_decode(self.request.body)
+        except ValueError:
+            return None
+
     @staticmethod
     def _log_line_order_error(revision_id, page, error):
         # A neighbouring page may be the one which could not be read
@@ -141,6 +160,8 @@ class ScriptController(BaseAPIController):
         :param page: The page number given in the request.
         :returns: ``(is_valid, error_message)`` tuple.
         """
+        if shape_error := line_shape_error(line_json):
+            return False, shape_error
         valid_status, valid_reason = validate_line(show, line_json)
         # A line is stored under its own page number, not the requested one
         if valid_status and line_json.get("page") != page:
@@ -214,8 +235,16 @@ class ScriptController(BaseAPIController):
                     )
                     return
 
+                lines = self._json_body()
+                if not _is_list_of(lines, dict):
+                    self.set_status(400)
+                    await self.finish(
+                        {"message": "Malformed request body, expected a list of lines"}
+                    )
+                    return
+
                 new_lines = []
-                for line in escape.json_decode(self.request.body):
+                for line in lines:
                     # Validate each line before we do anything with it
                     valid_status, valid_reason = self._validate_line(show, line, page)
                     if not valid_status:
@@ -330,7 +359,13 @@ class ScriptController(BaseAPIController):
                     )
                     return
 
-                request_body = escape.json_decode(self.request.body)
+                request_body = self._json_body()
+                if not isinstance(request_body, dict):
+                    self.set_status(400)
+                    await self.finish(
+                        {"message": "Malformed request body, expected an object"}
+                    )
+                    return
 
                 lines = request_body.get("page", None)
                 if lines is None:
@@ -348,6 +383,25 @@ class ScriptController(BaseAPIController):
                     await self.finish(
                         {
                             "message": "Malformed request body, could not find `status` data"
+                        }
+                    )
+                    return
+
+                if not _is_list_of(lines, dict):
+                    self.set_status(400)
+                    await self.finish(
+                        {"message": "Malformed request body, `page` must list lines"}
+                    )
+                    return
+                # A request which changes nothing may leave any of these out
+                if not isinstance(status, dict) or not all(
+                    _is_list_of(status.get(change, []), int) for change in LINE_CHANGES
+                ):
+                    self.set_status(400)
+                    await self.finish(
+                        {
+                            "message": "Malformed request body, `status` must list "
+                            "line numbers"
                         }
                     )
                     return
@@ -376,10 +430,8 @@ class ScriptController(BaseAPIController):
                     )
                     return
 
-                # A request which changes nothing may leave any of these out
                 changes = {
-                    change: set(status.get(change, []))
-                    for change in ("added", "updated", "deleted", "inserted")
+                    change: set(status.get(change, [])) for change in LINE_CHANGES
                 }
 
                 try:
