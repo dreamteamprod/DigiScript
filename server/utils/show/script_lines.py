@@ -5,7 +5,7 @@ A line stores its act as well as its scene, and the act is always the scene's.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Iterator, Mapping
+from typing import TYPE_CHECKING, Mapping
 
 from sqlalchemy import ColumnElement, or_, select
 
@@ -94,28 +94,78 @@ def revisions_with_lines(session: Session, condition: ColumnElement[bool]) -> li
     )
 
 
-def _lines_in_order(session: Session, revision_id: int) -> Iterator[ScriptLine]:
+def _entries_in_order(
+    session: Session, revision_id: int, line_column: str
+) -> list[int]:
     """
-    Read a revision's lines in script order, by following its linked list.
+    Read the acts or scenes of a revision's lines in script order.
+
+    Only the columns needed are read, as this is done for every revision while a
+    request waits.
 
     :param session: Database session
     :param revision_id: ID of the revision
-    :returns: The lines. A broken list is read as far as each of its heads reaches
+    :param line_column: ``act_id`` or ``scene_id``
+    :returns: The entries, with each run of lines in one reduced to one. A broken
+        linked list is read as far as each of its heads reaches
     """
     rows = session.execute(
-        select(ScriptLineRevisionAssociation, ScriptLine)
+        select(
+            ScriptLineRevisionAssociation.line_id,
+            ScriptLineRevisionAssociation.previous_line_id,
+            ScriptLineRevisionAssociation.next_line_id,
+            getattr(ScriptLine, line_column),
+        )
         .join(ScriptLine, ScriptLine.id == ScriptLineRevisionAssociation.line_id)
         .where(ScriptLineRevisionAssociation.revision_id == revision_id)
     ).all()
-    by_id = {association.line_id: (association, line) for association, line in rows}
+    by_id = {line_id: (next_id, entry) for line_id, _, next_id, entry in rows}
     visited = set()
-    for head, _ in rows:
-        line_id = head.line_id if head.previous_line_id is None else None
+    entries: list[int] = []
+    for head_id, previous_id, _, _ in rows:
+        line_id = head_id if previous_id is None else None
         while line_id in by_id and line_id not in visited:
             visited.add(line_id)
-            association, line = by_id[line_id]
-            yield line
-            line_id = association.next_line_id
+            line_id, entry = by_id[line_id]
+            if entry is not None and (not entries or entries[-1] != entry):
+                entries.append(entry)
+    return entries
+
+
+def _script_pairs(entries: list[int]) -> dict[tuple[int, int], None]:
+    """
+    Find which entries a script has before which.
+
+    :param entries: Acts or scenes in the order their lines come
+    :returns: ``(earlier, later)`` pairs, as the keys of a dict to keep their order
+    """
+    pairs: dict[tuple[int, int], None] = {}
+    seen: dict[int, None] = {}
+    for later in entries:
+        pairs.update(dict.fromkeys((earlier, later) for earlier in seen))
+        seen[later] = None
+    return pairs
+
+
+def _reaches(follows: Mapping[int, set[int]], start: int, end: int) -> bool:
+    """
+    Whether the scripts lead from one entry to another, directly or through others.
+
+    :param follows: The entries which come after each entry in any revision
+    :param start: ID of the act or scene to start from
+    :param end: ID of the act or scene looked for
+    :returns: True if it can be reached
+    """
+    waiting = [start]
+    visited = set()
+    while waiting:
+        current = waiting.pop()
+        if current == end:
+            return True
+        if current not in visited:
+            visited.add(current)
+            waiting.extend(follows.get(current, ()))
+    return False
 
 
 def _comes_before(previous: Mapping[int, int | None], first: int, second: int) -> bool:
@@ -149,44 +199,53 @@ def order_reversal(
 
     Only an order which says the opposite of the script counts. Entries which an
     order doesn't relate say nothing, as reordering passes through such states.
+    Where the scripts themselves disagree, whether within a revision, between two or
+    round a longer circle, no order could satisfy them, so none is enforced.
 
     :param session: Database session
     :param show_id: ID of the show
     :param line_column: ``act_id`` or ``scene_id``, naming what is being ordered
     :param before: The entry each act or scene follows now
     :param after: The entry each would follow after the change
-    :returns: The numbers of the revisions concerned, and the IDs of the two entries
-        in the order the script has them, or None if the change contradicts nothing
+    :returns: The IDs of the first two entries contradicted, in the order the script
+        has them, after the numbers of the revisions which have them that way. There
+        may be other pairs. None if the change contradicts nothing
     """
-    revisions = session.scalars(
-        select(ScriptRevision)
+    revisions = session.execute(
+        select(ScriptRevision.id, ScriptRevision.revision)
         .join(Script, Script.id == ScriptRevision.script_id)
         .where(Script.show_id == show_id)
         .order_by(ScriptRevision.revision)
     ).all()
-    found: tuple[int, int] | None = None
-    numbers = []
-    for revision in revisions:
-        seen: dict[int, None] = {}
-        last = None
-        for line in _lines_in_order(session, revision.id):
-            later = getattr(line, line_column)
-            # A run of lines in one act or scene adds no new pairs after its first
-            if later not in after or later == last:
-                continue
-            last = later
-            for earlier in seen:
-                pair = (earlier, later)
-                if (
-                    found in (None, pair)
-                    and _comes_before(after, later, earlier)
-                    and not _comes_before(before, later, earlier)
-                ):
-                    found = pair
-                    if revision.revision not in numbers:
-                        numbers.append(revision.revision)
-            seen[later] = None
-    return (numbers, *found) if found else None
+    pairs_by_number = {
+        number: _script_pairs(
+            [
+                entry
+                for entry in _entries_in_order(session, revision_id, line_column)
+                if entry in after
+            ]
+        )
+        for revision_id, number in revisions
+    }
+    follows: dict[int, set[int]] = {}
+    for pairs in pairs_by_number.values():
+        for earlier, later in pairs:
+            follows.setdefault(earlier, set()).add(later)
+
+    for pairs in pairs_by_number.values():
+        for earlier, later in pairs:
+            if (
+                _comes_before(after, later, earlier)
+                and not _comes_before(before, later, earlier)
+                and not _reaches(follows, later, earlier)
+            ):
+                numbers = [
+                    number
+                    for number, others in pairs_by_number.items()
+                    if (earlier, later) in others
+                ]
+                return numbers, earlier, later
+    return None
 
 
 def order_reversal_error(
@@ -196,7 +255,7 @@ def order_reversal_error(
     Explain why an act or scene order would contradict the script.
 
     :param entry_type: ``act`` or ``scene``
-    :param revisions: Revision numbers which would be contradicted
+    :param revisions: Revision numbers which have the two the other way round
     :param earlier: Name of the one whose lines come first in the script
     :param later: Name of the one whose lines come after them
     :returns: The message shown to the user
@@ -206,7 +265,8 @@ def order_reversal_error(
     return (
         f"The {entry_type} order can't be changed like this, as script "
         f"revision{plural} {numbers} has lines in {entry_type} {earlier} before "
-        f"lines in {entry_type} {later}"
+        f"lines in {entry_type} {later}. To allow it, load that revision and move "
+        "those lines"
     )
 
 
@@ -257,8 +317,9 @@ def moved_line_error(
             scene = session.get(Scene, line.scene_id)
             return (
                 f"Scene {scene.name} is now in {scene.act.name}, so the line in it "
-                f"on page {line.page} would leave the acts out of order. Move that "
-                "line to another scene, then save again"
+                f"on page {line.page} would leave the acts out of order. Use Move to "
+                "Scene to pick its scene again under that act, or another scene, "
+                "then save again"
             )
     return None
 
@@ -275,6 +336,9 @@ def page_start_error(
     Pages are saved one at a time and in order, so a line which was acceptable with
     nothing after it can be followed by one from an editor which didn't know it had
     changed act. The page after isn't checked, as it may be about to be saved too.
+
+    Only for a first line which this save added, or gave another act: one which a
+    deletion brought to the top, or whose text changed, has made nothing worse.
 
     :param session: Database session
     :param show_id: ID of the show
@@ -295,11 +359,13 @@ def page_start_error(
         return None
     if not _comes_before(order, first.line.act_id, previous.act_id):
         return None
+    act = session.get(Act, first.line.act_id).name
+    previous_act = session.get(Act, previous.act_id).name
     return (
-        f"The lines on page {first.line.page} would start in "
-        f"{session.get(Act, first.line.act_id).name}, after lines in "
-        f"{session.get(Act, previous.act_id).name} on the page before. Move them to "
-        "a scene in that act or a later one, then save again"
+        f"The lines on page {first.line.page} would start in {act}, after lines in "
+        f"{previous_act} on page {previous.page}. Move the lines at the start of "
+        f"page {first.line.page} to a scene in {previous_act} or a later act, or "
+        f"correct page {previous.page}, then save again"
     )
 
 

@@ -395,30 +395,32 @@ class SceneController(BaseAPIController):
                             self.set_status(409)
                             await self.finish({"message": ERROR_SCRIPT_IN_USE})
                             return
-                        order = {
-                            s.id: s.previous_scene_id for s in entry.act.scene_list
-                        }
-                        reversal = order_reversal(
-                            session,
-                            show.id,
-                            "scene_id",
-                            order,
-                            {**order, entry.id: previous_scene_id},
-                        )
-                        if reversal:
-                            revisions, earlier, later = reversal
-                            self.set_status(409)
-                            await self.finish(
-                                {
-                                    "message": order_reversal_error(
-                                        "scene",
-                                        revisions,
-                                        session.get(Scene, earlier).name,
-                                        session.get(Scene, later).name,
-                                    )
-                                }
+                        # Taking it out of the order can't contradict anything
+                        if previous_scene_id is not None:
+                            order = {
+                                s.id: s.previous_scene_id for s in entry.act.scene_list
+                            }
+                            reversal = order_reversal(
+                                session,
+                                show.id,
+                                "scene_id",
+                                order,
+                                {**order, entry.id: previous_scene_id},
                             )
-                            return
+                            if reversal:
+                                revisions, earlier, later = reversal
+                                self.set_status(409)
+                                await self.finish(
+                                    {
+                                        "message": order_reversal_error(
+                                            "scene",
+                                            revisions,
+                                            session.get(Scene, earlier).name,
+                                            session.get(Scene, later).name,
+                                        )
+                                    }
+                                )
+                                return
                     if act_changed:
                         new_act: Act = get_in_show(session, Act, act_id, show.id)
                         if not new_act:

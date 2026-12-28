@@ -443,6 +443,8 @@ class ScriptController(BaseAPIController):
                 removed_line_ids = []
                 removed_cue_ids = []
                 corrected: List[ScriptLineRevisionAssociation] = []
+                # Lines which are new, or which this save gives another act
+                moved: List[ScriptLineRevisionAssociation] = []
                 for index, line in enumerate(lines):
                     is_new = line.get("id") is None
                     if not is_new:
@@ -480,11 +482,14 @@ class ScriptController(BaseAPIController):
                         await self.finish({"message": valid_reason})
                         return
 
+                    old_act_id = None if is_new else association.line.act_id
                     if is_new:
                         association, _ = create_new_line(session, revision, line, None)
                     else:
                         removed_line_ids.append(association.line_id)
                         self._replace_line(session, revision, association, line)
+                    if association.line.act_id != old_act_id:
+                        moved.append(association)
                     page_lines.append(association)
                     if association.line.act_id != line["act_id"]:
                         corrected.append(association)
@@ -501,7 +506,7 @@ class ScriptController(BaseAPIController):
                 session.flush()
 
                 error = moved_line_error(session, show.id, corrected)
-                if not error and page_lines:
+                if not error and page_lines and page_lines[0] in moved:
                     error = page_start_error(
                         session, show.id, page_lines[0], old_first_act_id
                     )

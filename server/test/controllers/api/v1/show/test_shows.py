@@ -263,7 +263,7 @@ class TestShowCreateAndLoad(DigiScriptTestCase):
 
         self.assertEqual(409, response.code)
         self.assertEqual(
-            "Current session in progress",
+            "Current session in progress. Stop the show session, then try again",
             tornado.escape.json_decode(response.body)["message"],
         )
         self.assertEqual(
@@ -271,6 +271,21 @@ class TestShowCreateAndLoad(DigiScriptTestCase):
         )
         with self._app.get_db().sessionmaker() as session:
             self.assertEqual(1, len(session.scalars(select(Show)).all()))
+
+    def test_a_live_session_refuses_loading_through_the_settings(self):
+        live_show = self._start_live_session()
+
+        response = self.fetch(
+            "/api/v1/settings",
+            method="PATCH",
+            body=tornado.escape.json_encode({"current_show": None}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            live_show, self._app.digi_settings.settings["current_show"].get_value()
+        )
 
     def test_a_live_session_allows_a_plain_save(self):
         live_show = self._start_live_session()
@@ -291,7 +306,7 @@ class TestShowCreateAndLoad(DigiScriptTestCase):
 
         self.assertEqual(409, response.code)
         self.assertEqual(
-            "Current session in progress",
+            "Current session in progress. Stop the show session, then try again",
             tornado.escape.json_decode(response.body)["message"],
         )
 
@@ -693,7 +708,8 @@ class TestShowDeletionController(DigiScriptTestCase):
         response = self._delete(show_b_id)
         self.assertEqual(400, response.code)
         self.assertEqual(
-            "No show loaded", tornado.escape.json_decode(response.body)["message"]
+            "No show loaded. Load a show in System Config, then try again",
+            tornado.escape.json_decode(response.body)["message"],
         )
 
     def test_delete_show_with_live_session(self):

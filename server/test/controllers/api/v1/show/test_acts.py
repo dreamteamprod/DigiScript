@@ -453,6 +453,38 @@ class TestActScriptLines(ScriptedShow, DigiScriptTestCase):
         self.assertEqual(200, (await pending).code)
 
 
+class TestActPatchLock(ScriptedShow, DigiScriptTestCase):
+    """An act's order can't change while a draft is being opened or saved."""
+
+    def setUp(self):
+        super().setUp()
+        self.create_scripted_show()
+
+    @gen_test
+    async def test_patch_waits_for_the_script_lock(self):
+        async with self._app.room_manager.script_lock:
+            pending = asyncio.ensure_future(
+                self.http_client.fetch(
+                    self.get_url("/api/v1/show/act"),
+                    method="PATCH",
+                    body=tornado.escape.json_encode(
+                        {
+                            "id": self.acts["2"],
+                            "name": "Renamed",
+                            "interval_after": False,
+                            "previous_act_id": self.acts["1"],
+                        }
+                    ),
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    raise_error=False,
+                )
+            )
+            done, _ = await asyncio.wait({pending}, timeout=0.5)
+            self.assertFalse(done, "The request did not wait for the script lock")
+
+        self.assertEqual(200, (await pending).code)
+
+
 class TestActReordering(ScriptedShow, DigiScriptTestCase):
     """Reordering acts which have script lines (#1757).
 

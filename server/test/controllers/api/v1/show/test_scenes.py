@@ -855,6 +855,54 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self.assertEqual(200, response.code, response.body)
 
+    def test_deleting_a_page_s_first_line_is_not_refused(self):
+        self.write_page(("2", "Z"))
+        # The script already goes back an act in the middle of page 2
+        self.write_page(("2", "Z"), ("1", "X"), page=2)
+        second, third = self.current_line_ids()[1:]
+
+        response = self.request(
+            "PATCH",
+            "/api/v1/show/script?page=2",
+            {
+                "page": [
+                    self.line("2", "Z", 2, line_id=second),
+                    self.line("1", "X", 2, line_id=third),
+                ],
+                "status": {
+                    "added": [],
+                    "updated": [],
+                    "deleted": [0],
+                    "inserted": [],
+                },
+            },
+        )
+
+        self.assertEqual(200, response.code, response.body)
+
+    def test_stale_classic_edit_after_a_move_to_an_earlier_act(self):
+        with self._app.get_db().sessionmaker() as session:
+            scene = Scene(
+                show_id=self.show_id,
+                act_id=self.acts["2"],
+                name="V",
+                previous_scene_id=self.scenes["Z"],
+            )
+            session.add(scene)
+            session.flush()
+            self.scenes["V"] = scene.id
+        self.write_page(("2", "Z"))
+        first = self.current_line_ids()[0]
+        self.assertEqual(200, self._move("V", "1").code)
+        before = self.stored_script()
+
+        response = self.edit_page(
+            [self.line("2", "Z", line_id=first), self.line("2", "V")], [1]
+        )
+
+        self._assert_refused(response, "Scene V is now in Act 1")
+        self.assertEqual(before, self.stored_script())
+
     def test_move_and_delete_refused_while_a_room_has_unsaved_edits(self):
         manager = self._app.room_manager
         room = self.io_loop.run_sync(
@@ -1073,3 +1121,57 @@ class TestSceneReordering(ScriptedShow, DigiScriptTestCase):
 
         self._assert_refused(self._follow("W", None), "being edited")
         self.assertEqual(200, self._follow("W", "Y", "Renamed").code)
+
+    def _add_loose_scene(self, name):
+        with self._app.get_db().sessionmaker() as session:
+            scene = Scene(show_id=self.show_id, act_id=self.acts["1"], name=name)
+            session.add(scene)
+            session.flush()
+            self.scenes[name] = scene.id
+
+    def _rewrite_in_new_revision(self, *scenes):
+        """Branch the script, and move its lines to these scenes."""
+        self.new_revision()
+        response = self.edit_page(
+            [
+                self.line("1", scene, line_id=line_id)
+                for scene, line_id in zip(scenes, self.current_line_ids())
+            ],
+            list(range(len(scenes))),
+        )
+        self.assertEqual(200, response.code, response.body)
+
+    def _assert_can_be_taken_out_and_put_back(self):
+        self.assertEqual(200, self._follow("Y", None).code)
+        self.assertEqual(200, self._follow("Y", "X").code)
+
+    def test_a_scene_can_be_put_back_when_the_script_goes_both_ways(self):
+        self.write_page(("1", "X"), ("1", "Y"), ("1", "X"))
+
+        self._assert_can_be_taken_out_and_put_back()
+
+    def test_a_scene_can_be_put_back_when_revisions_disagree(self):
+        self.write_page(("1", "X"), ("1", "Y"))
+        self._rewrite_in_new_revision("Y", "X")
+
+        self._assert_can_be_taken_out_and_put_back()
+
+    def test_a_scene_can_be_put_back_when_revisions_disagree_in_a_circle(self):
+        self.write_page(("1", "X"), ("1", "Y"))
+        self._rewrite_in_new_revision("Y", "W")
+        self._rewrite_in_new_revision("W", "X")
+
+        self._assert_can_be_taken_out_and_put_back()
+
+    def test_a_contradiction_already_there_does_not_block_another_change(self):
+        self._add_loose_scene("V")
+        self.write_page(("1", "W"), ("1", "Y"))
+
+        self.assertEqual(200, self._follow("V", "W").code)
+
+    def test_a_reversal_is_found_across_other_scenes(self):
+        self._add_loose_scene("V")
+        self.write_page(("1", "Y"), ("1", "V"), ("1", "W"))
+        self.assertEqual(200, self._follow("W", None).code)
+
+        self._assert_refused(self._follow("Y", "W"), "scene Y before lines in scene W")

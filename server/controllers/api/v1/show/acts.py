@@ -292,32 +292,33 @@ class ActController(BaseAPIController):
                             self.set_status(409)
                             await self.finish({"message": ERROR_SCRIPT_IN_USE})
                             return
-                        acts = session.scalars(
-                            select(Act).where(Act.show_id == show.id)
-                        ).all()
-                        order = {a.id: a.previous_act_id for a in acts}
-                        reversal = order_reversal(
-                            session,
-                            show.id,
-                            "act_id",
-                            order,
-                            {**order, entry.id: previous_act_id},
-                        )
-                        if reversal:
-                            revisions, earlier, later = reversal
-                            self.set_status(409)
-                            await self.finish(
-                                {
-                                    "message": order_reversal_error(
-                                        "act",
-                                        revisions,
-                                        session.get(Act, earlier).name,
-                                        session.get(Act, later).name,
-                                    )
-                                }
+                        # Taking it out of the order can't contradict anything
+                        if previous_act_id is not None:
+                            acts = session.scalars(
+                                select(Act).where(Act.show_id == show.id)
+                            ).all()
+                            order = {a.id: a.previous_act_id for a in acts}
+                            reversal = order_reversal(
+                                session,
+                                show.id,
+                                "act_id",
+                                order,
+                                {**order, entry.id: previous_act_id},
                             )
-                            return
-
+                            if reversal:
+                                revisions, earlier, later = reversal
+                                self.set_status(409)
+                                await self.finish(
+                                    {
+                                        "message": order_reversal_error(
+                                            "act",
+                                            revisions,
+                                            session.get(Act, earlier).name,
+                                            session.get(Act, later).name,
+                                        )
+                                    }
+                                )
+                                return
                     entry.name = name
                     entry.interval_after = interval_after
                     entry.previous_act_id = previous_act_id
