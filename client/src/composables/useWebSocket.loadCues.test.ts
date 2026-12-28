@@ -7,6 +7,8 @@ import { useScriptStore } from '@/stores/script';
 import { useShowStore } from '@/stores/show';
 import { useUserStore } from '@/stores/user';
 import { useWebSocketStore } from '@/stores/websocket';
+import router from '@/router';
+import { forceReload } from '@/js/forcedLeave';
 import { getEventChannel, markEventChannelsStale, resetEventChannels } from '@/js/eventChannel';
 
 // A forked cue or group is only reported to other clients through the DATA of a `LOAD_CUES`
@@ -16,6 +18,10 @@ import { getEventChannel, markEventChannelsStale, resetEventChannels } from '@/j
 // ACTION → camelCase dispatch.
 
 vi.mock('@/router', () => ({ default: { currentRoute: { value: { path: '/' } }, push: vi.fn() } }));
+vi.mock('@/js/forcedLeave', () => ({
+  forceLeave: vi.fn(async (navigate: () => unknown) => navigate()),
+  forceReload: vi.fn(),
+}));
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
 }));
@@ -312,6 +318,9 @@ describe('LOAD_CUES dispatched through the real useWebSocket dispatcher', () => 
 describe('reloading what a disconnected client missed', () => {
   const session = { id: 3, client_internal_id: null };
   let fetched: string[];
+  /** What the server says is running, and how it answers for the next session requests. */
+  let running: typeof session | null;
+  let failures: (number | 'unreachable')[];
 
   const open = () => FakeWebSocket.instances.at(-1)!;
 
@@ -335,29 +344,37 @@ describe('reloading what a disconnected client missed', () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', FakeWebSocket);
     fetched = [];
+    running = session;
+    failures = [];
+    router.currentRoute.value.path = '/';
+    vi.mocked(router.push).mockClear();
+    vi.mocked(forceReload).mockClear();
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
         fetched.push(new URL(url).pathname);
+        if (url.endsWith('/user/settings')) {
+          return { ok: true, json: async () => ({ cue_position_right: true }) };
+        }
+        const failure = failures.shift();
+        if (failure === 'unreachable') throw new TypeError('offline');
+        if (failure) return { ok: false, status: failure, json: async () => ({}) };
         return {
           ok: true,
-          json: async () =>
-            url.endsWith('/user/settings')
-              ? { cue_position_right: true }
-              : { sessions: [session], current_session: session, current_interval: null },
+          json: async () => ({ sessions: [], current_session: running, current_interval: null }),
         };
       })
     );
     setActivePinia(createPinia());
     resetEventChannels();
     resetReconnectStateForTests();
+    useUserStore().authToken = 'token';
     useWebSocket().connect();
     open().onopen?.();
     // Earlier tests leave errors behind, which would make a later close look like one
     authenticate();
     await vi.advanceTimersByTimeAsync(0);
     useShowStore();
-    useUserStore().authToken = 'token';
   });
 
   afterEach(async () => {
@@ -403,5 +420,65 @@ describe('reloading what a disconnected client missed', () => {
 
     expect(useShowStore().currentSession).toEqual(session);
     expect(useUserStore().userSettings).toEqual({ cue_position_right: true });
+  });
+
+  it.each([
+    ['is refused', 502],
+    ['cannot reach the server', 'unreachable' as const],
+  ])('tries again if the session request %s', async (_, failure) => {
+    failures = [failure, failure];
+
+    await reconnect();
+    expect(useShowStore().currentSession).toBeNull();
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(useShowStore().currentSession).toEqual(session);
+  });
+
+  it('does not retry when no show is loaded', async () => {
+    failures = [400];
+
+    await reconnect();
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(fetched.filter((path) => path.endsWith('/sessions'))).toHaveLength(1);
+  });
+
+  it.each([
+    ['stopped', null],
+    ['replaced', { id: 4, client_internal_id: null }],
+  ])('moves a live view on when its session was %s while away', async (_, now) => {
+    useShowStore().currentSession = session as never;
+    router.currentRoute.value.path = '/live';
+    running = now;
+
+    await reconnect();
+
+    expect(useShowStore().currentSession).toEqual(now);
+    expect(router.push).toHaveBeenCalledTimes(now ? 0 : 1);
+    expect(forceReload).toHaveBeenCalledTimes(now ? 1 : 0);
+  });
+
+  it('leaves a live view whose session is still running alone', async () => {
+    useShowStore().currentSession = session as never;
+    router.currentRoute.value.path = '/live';
+
+    await reconnect();
+
+    expect(router.push).not.toHaveBeenCalled();
+    expect(forceReload).not.toHaveBeenCalled();
+  });
+
+  it('moves a live view on once a retried request succeeds', async () => {
+    useShowStore().currentSession = session as never;
+    router.currentRoute.value.path = '/live';
+    running = null;
+    failures = [502];
+
+    await reconnect();
+    expect(router.push).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(router.push).toHaveBeenCalledWith('/');
   });
 });

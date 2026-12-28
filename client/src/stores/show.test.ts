@@ -253,6 +253,42 @@ describe('show store: updateSessionTags', () => {
   });
 });
 
+describe('show store: getShowSessionData', () => {
+  const reply = (current_session: unknown) =>
+    ok({ sessions: [], current_session, current_interval: null });
+
+  beforeEach(() => setActivePinia(createPinia()));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the newer answer when an older one arrives after it', async () => {
+    let answerFirst: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (answerFirst = resolve)))
+        .mockResolvedValueOnce(reply(null))
+    );
+    const store = useShowStore();
+
+    const first = store.getShowSessionData();
+    await store.getShowSessionData();
+    answerFirst(reply({ id: 1 }));
+
+    expect(await first).toBe(true);
+    expect(store.currentSession).toBeNull();
+  });
+
+  it('takes "no show loaded" to mean that no session is running', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+    const store = useShowStore();
+    store.currentSession = { id: 1 } as never;
+
+    expect(await store.getShowSessionData()).toBe(true);
+    expect(store.currentSession).toBeNull();
+  });
+});
+
 describe('show store orderedScenes', () => {
   beforeEach(() => {
     setActivePinia(createPinia());

@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { useUserStore } from './user';
 import { useWebSocketStore } from './websocket';
 import router from '@/router';
+import { toast } from '@/js/toast';
 
 // An in-app logout followed by a login (no page reload) must re-authenticate the
 // existing WebSocket, so the server can settle ownership (and, for a different
@@ -71,5 +72,16 @@ describe('logout', () => {
     reply(new Response('{}', { status: 200 }));
     await loggingOut;
     expect(router.push).toHaveBeenCalledTimes(1);
+  });
+
+  // A refused request and a refused socket can each end the same session
+  it('says so only once when a session is ended twice', async () => {
+    vi.mocked(toast.success).mockClear();
+    const userStore = useUserStore();
+    userStore._setToken('old-token');
+
+    await Promise.all([userStore.logout(), userStore.logout()]);
+
+    expect(toast.success).toHaveBeenCalledTimes(1);
   });
 });

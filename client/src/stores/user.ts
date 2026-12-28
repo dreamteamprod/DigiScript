@@ -144,6 +144,8 @@ export const useUserStore = defineStore('user', {
     },
 
     async logout(): Promise<void> {
+      // A refused request and a refused socket can each end the same session
+      if (!this.authToken && !this.currentUser) return;
       this._stopTokenRefresh();
 
       const token = this.authToken;

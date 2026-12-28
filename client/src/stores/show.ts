@@ -48,6 +48,9 @@ export const useShowStore = defineStore('show', {
     cueTypesLoaded: false,
     sessions: [] as ShowSession[],
     currentSession: null as ShowSession | null,
+    /** Numbers the session fetches, as they need not be answered in order. */
+    sessionRequest: 0,
+    sessionAppliedRequest: 0,
     currentInterval: null as Interval | null,
     sessionFollowData: {} as Record<string, unknown>,
     microphones: [] as Microphone[],
@@ -605,9 +608,16 @@ export const useShowStore = defineStore('show', {
 
     // Sessions
     async getShowSessionData(): Promise<boolean> {
+      const request = ++this.sessionRequest;
       const response = await fetch(makeURL('/api/v1/show/sessions'));
-      if (response.ok) {
-        const data = await response.json();
+      // The endpoint's 400 means that no show is loaded, so there are no sessions
+      if (response.ok || response.status === 400) {
+        const data = response.ok
+          ? await response.json()
+          : { sessions: [], current_session: null, current_interval: null };
+        // What is held came from a later fetch
+        if (request < this.sessionAppliedRequest) return true;
+        this.sessionAppliedRequest = request;
         this.sessions = data.sessions;
         this.currentSession = data.current_session;
         this.currentInterval = data.current_interval;

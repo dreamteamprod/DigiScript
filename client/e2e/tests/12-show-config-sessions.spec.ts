@@ -148,6 +148,21 @@ test('a client which reconnects catches up with a session started or stopped', a
     await network.reconnect();
 
     await expect(editShow).toBeEnabled();
+
+    // One on the live view is taken off it, as its session is over
+    await page.goto(`${UI_BASE}/show-config/sessions`);
+    await waitForAppReady(page);
+    await page.click('button.btn-success:has-text("Start Session")');
+    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+    await away.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+    await network.disconnect();
+    await page.locator('text=Live Config').click();
+    await page.click('button:has-text("Stop Session")');
+    await confirmDialog(page);
+    await page.waitForURL(`${UI_BASE}/`, { timeout: 10_000 });
+    await network.reconnect();
+
+    await away.waitForURL(`${UI_BASE}/`, { timeout: 10_000 });
   } finally {
     await awayCtx.close();
   }
