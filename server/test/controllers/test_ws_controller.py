@@ -28,7 +28,6 @@ from tornado.websocket import WebSocketClosedError, websocket_connect
 from controllers.ws_controller import WebSocketController
 from digi_server.logger import get_logger
 from digi_server.settings import get_version
-from models import models
 from models.script import (
     Script,
     ScriptLine,
@@ -4817,15 +4816,6 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
         with open(self.settings_path, "w", encoding="UTF-8") as file_pointer:
             json.dump(settings, file_pointer)
         return super().get_app()
-
-    def tearDown(self):
-        # Creating a fresh file database defines an ``alembic_version`` model on
-        # the shared metadata (DigiScriptServer.__init__); drop it so the next
-        # file-database app in this worker can define it again.
-        table = models.db.metadata.tables.get("alembic_version")
-        if table is not None:
-            models.db.metadata.remove(table)
-        super().tearDown()
 
     async def _editor_leader(self, user_id):
         ws, uuid = await self._connect_and_auth(user_id)
