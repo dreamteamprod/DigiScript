@@ -17,6 +17,7 @@ from controllers.api.constants import (
     ERROR_ID_MISSING,
     ERROR_IDENTIFIER_MISSING,
     ERROR_INVALID_ID,
+    ERROR_LINE_ID_INVALID,
     ERROR_LINE_ID_MISSING,
     ERROR_PREFIX_MISSING,
     ERROR_SHOW_NOT_FOUND,
@@ -511,7 +512,7 @@ class CueController(BaseAPIController):
                 line = _line_in_revision(session, revision.id, line_id)
                 if not line:
                     self.set_status(400)
-                    await self.finish({"message": "Line ID is not valid"})
+                    await self.finish({"message": ERROR_LINE_ID_INVALID})
                     return
                 if line.line_type == ScriptLineType.SPACING:
                     self.set_status(400)
@@ -1002,7 +1003,7 @@ class CueGroupController(BaseAPIController):
             line = _line_in_revision(session, revision.id, line_id)
             if not line:
                 self.set_status(400)
-                await self.finish({"message": "Line ID is not valid"})
+                await self.finish({"message": ERROR_LINE_ID_INVALID})
                 return
             if line.line_type == ScriptLineType.SPACING:
                 self.set_status(400)
@@ -1104,7 +1105,7 @@ class CueGroupController(BaseAPIController):
             # Before any change, as returning early still commits
             if not _line_in_revision(session, revision.id, line_id):
                 self.set_status(400)
-                await self.finish({"message": "Line ID is not valid"})
+                await self.finish({"message": ERROR_LINE_ID_INVALID})
                 return
 
             cues_data: list = data.get("cues", [])

@@ -83,6 +83,7 @@ ERROR_PREFIX_MISSING = "Prefix missing"
 ERROR_CUE_TYPE_MISSING = "Cue Type missing"
 ERROR_CUE_ID_MISSING = "Cue ID missing"
 ERROR_IDENTIFIER_MISSING = "Identifier missing"
+ERROR_LINE_ID_INVALID = "Line ID is not valid"
 ERROR_LINE_ID_MISSING = "Line ID missing"
 
 # Stage direction styles
