@@ -239,6 +239,15 @@ describe('CollabScriptEditor', () => {
     expect(toast.error).toHaveBeenCalledWith('Unable to load page 1. Please try again.');
   });
 
+  it('keeps saying so while the saved page it is showing is not held', async () => {
+    const w = await mountEditor();
+
+    useScriptStore().failedPages = [1];
+    await flushPromises();
+
+    expect(w.text()).toContain('Unable to load page 1.');
+  });
+
   it('sends the collab flag when Edit is pressed', async () => {
     const system = useSystemStore();
     vi.spyOn(system, 'isScriptEditor', 'get').mockReturnValue(true);

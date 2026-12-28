@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+from unittest.mock import patch
 
 import tornado.escape
 from sqlalchemy import create_engine, select
@@ -913,6 +914,16 @@ class TestCompileBrokenScript(ScriptedShow, DigiScriptTestCase):
 
         with self._app.get_db().sessionmaker() as session:
             self.assertIsNone(session.get(CompiledScript, self.revision_id))
+
+    def test_a_failed_removal_does_not_stop_startup_and_keeps_the_cause(self):
+        self.assertEqual(200, self.compile().code)
+        self.set_links(0, next_line_id=None)
+
+        with patch("sqlalchemy.orm.Session.delete", side_effect=OSError("disk full")):
+            self._app.remove_unreadable_compiled_scripts()
+
+        self.assertEqual(1, len(self._app._compiled_script_warnings))
+        self.assertIn("disk full", self._app._compiled_script_warnings[0])
 
     def test_startup_keeps_copies_of_sound_scripts(self):
         self.assertEqual(200, self.compile().code)

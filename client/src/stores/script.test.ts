@@ -406,6 +406,79 @@ describe('script store cue loading and results', () => {
     expect(config.tmpScript['2']).toBeUndefined();
   });
 
+  const respond = (status: number, body: object = {}) =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: status === 200, status, json: async () => body })
+    );
+  const damaged = () => respond(400, { broken_page: 1 });
+  const sound = (id: number) => respond(200, { page: 1, lines: [makeLine(id)] });
+
+  it('a page damaged in one revision is fetched again from the next', async () => {
+    const store = useScriptStore();
+    sound(1);
+    await store.loadScriptPage(1);
+
+    damaged();
+    await store.reloadPages();
+    expect(store.failedPages).toEqual([1]);
+
+    sound(2);
+    await store.reloadPages();
+    expect(store.script['1']).toEqual([makeLine(2)]);
+    expect(store.failedPages).toEqual([]);
+  });
+
+  it('a revision change reloads the editor copy, but not under its own unsaved changes', async () => {
+    const store = useScriptStore();
+    const config = useScriptConfigStore();
+    config.addPage(1, [makeLine(1)]);
+    sound(2);
+
+    await store.reloadPages();
+    expect(config.tmpScript['1']).toEqual([makeLine(2)]);
+
+    useWebSocketStore().internalUUID = 'me';
+    config.setEditStatus({ canRequestEdit: false, currentEditor: 'me' });
+    sound(3);
+    await store.reloadPages();
+    expect(config.tmpScript['1']).toEqual([makeLine(2)]);
+  });
+
+  it.each([
+    ['a server error keeps the editor copy', () => respond(500), null, true],
+    ['a damaged page drops a viewer copy', damaged, null, false],
+    ['a damaged page keeps the copy being edited', damaged, 'me', true],
+  ])('after another save, %s', async (_name, fail, currentEditor, kept) => {
+    const store = useScriptStore();
+    const config = useScriptConfigStore();
+    useWebSocketStore().internalUUID = 'me';
+    config.setEditStatus({ canRequestEdit: false, currentEditor });
+    store.script = { '1': [makeLine(1)] };
+    config.addPage(1, [makeLine(1)]);
+    fail();
+
+    await store.scriptPageChanged({ page: 1 });
+
+    expect(config.tmpScript['1']).toEqual(kept ? [makeLine(1)] : undefined);
+    // Only a refusal says the stored lines are out of date
+    if (kept && currentEditor === null) expect(store.script['1']).toEqual([makeLine(1)]);
+  });
+
+  it('a revision change also refreshes cues, cuts and the page count', async () => {
+    const store = useScriptStore();
+    store.cuesLoaded = true;
+    const cues = vi.spyOn(store, 'loadCues').mockRejectedValue(new TypeError('offline'));
+    const cuts = vi.spyOn(store, 'getCuts').mockResolvedValue(true);
+    const maxPage = vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+
+    await store.reloadRevisionData();
+
+    expect(cues).toHaveBeenCalled();
+    expect(cuts).toHaveBeenCalled();
+    expect(maxPage).toHaveBeenCalled();
+  });
+
   it('a failed strict load keeps the lines of a sound page', async () => {
     const store = useScriptStore();
     stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));

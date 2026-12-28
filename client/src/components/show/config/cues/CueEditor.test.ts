@@ -838,14 +838,20 @@ describe('CueEditor paging, loading and vanished lines', () => {
   });
 
   it('keeps the editor usable when the page it starts on cannot be loaded', async () => {
-    const { loadPage } = setup();
-    loadPage.mockImplementation(async (page) => page !== 1);
+    const { loadPage, scriptStore } = setup();
+    loadPage.mockImplementation(async (page) => {
+      scriptStore.failedPages = page === 1 ? [1] : [];
+      return page !== 1;
+    });
     const w = await mountEditor();
 
     expect(toolbar(w).exists()).toBe(true);
     expect(w.find('[role="alert"]').text()).toContain('Unable to load page 1');
 
-    loadPage.mockResolvedValue(true);
+    loadPage.mockImplementation(async () => {
+      scriptStore.failedPages = [];
+      return true;
+    });
     await w.find('[role="alert"] button').trigger('click');
     await flushPromises();
 
@@ -853,7 +859,8 @@ describe('CueEditor paging, loading and vanished lines', () => {
   });
 
   it('blocks other navigation while Retry is loading the page', async () => {
-    const { loadPage } = setup();
+    const { loadPage, scriptStore } = setup();
+    scriptStore.failedPages = [1];
     loadPage.mockResolvedValue(false);
     const w = await mountEditor();
     let finish: (loaded: boolean) => void = () => {};
@@ -868,12 +875,37 @@ describe('CueEditor paging, loading and vanished lines', () => {
     expect(toolbar(w).props('busy')).toBe(false);
   });
 
+  it('says so when a page it is showing fails to reload', async () => {
+    const { scriptStore } = setup();
+    const w = await mountEditor();
+
+    scriptStore.failedPages = [1];
+    await flushPromises();
+
+    expect(w.find('[role="alert"]').text()).toContain('Unable to load page 1');
+  });
+
+  it('moves back to the last page when the script gets shorter', async () => {
+    const { loadPage, scriptStore } = setup();
+    const w = await mountEditor();
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    loadPage.mockClear();
+
+    scriptStore.maxPage = 1;
+    await flushPromises();
+
+    expect(toolbar(w).props('maxPage')).toBe(1);
+    expect(toolbar(w).props('currentPage')).toBe(1);
+  });
+
   it('steps onto a damaged page, so that the pages beyond it can be reached', async () => {
     const { loadPage, scriptStore } = setup();
     scriptStore.script = { '1': [line(1, 1)] };
     loadPage.mockImplementation(async (page) => {
       if (page !== 2) return true;
       scriptStore.damagedPages = [2];
+      scriptStore.failedPages = [2];
       return false;
     });
     const w = await mountEditor();

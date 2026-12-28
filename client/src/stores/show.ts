@@ -849,8 +849,13 @@ export const useShowStore = defineStore('show', {
     },
 
     async scriptRevisionChanged(): Promise<void> {
-      await this.getScriptRevisions();
-      await useScriptStore().reloadPages();
+      try {
+        await this.getScriptRevisions();
+      } catch (error) {
+        // The revision has changed whether or not its details could be fetched
+        log.error('Unable to get script revisions', error);
+      }
+      await useScriptStore().reloadRevisionData();
     },
 
     clearCurrentShow(): void {

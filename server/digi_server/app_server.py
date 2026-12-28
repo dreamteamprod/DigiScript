@@ -456,30 +456,39 @@ class DigiScriptServer(PrometheusMixIn, Application):
 
         Copies made before such pages were refused may be short or out of date.
         """
-        with self._db.sessionmaker() as session:
-            for compiled_script in session.scalars(select(CompiledScript)).all():
-                revision_id = compiled_script.revision_id
-                try:
-                    check_pages(session, revision_id)
-                except LineOrderError as exc:
-                    message = (
-                        f"Removing compiled script for revision {revision_id}: "
-                        f"page {exc.page} is broken"
-                    )
-                    get_logger().warning(message)
-                    self._compiled_script_warnings.append(message)
-                    # __init__ runs the compiled script tidy-up after this, which
-                    # removes the now unreferenced file
-                    session.delete(compiled_script)
-                    session.commit()
-                except Exception:
-                    # Tidying a cache must never stop the server from starting
-                    message = (
-                        f"Unable to check compiled script for revision {revision_id}"
-                    )
-                    get_logger().exception(message)
-                    self._compiled_script_warnings.append(message)
-                    session.rollback()
+        # Tidying a cache must never stop the server from starting
+        try:
+            with self._db.sessionmaker() as session:
+                for revision_id in session.scalars(
+                    select(CompiledScript.revision_id)
+                ).all():
+                    try:
+                        self._remove_if_unreadable(session, revision_id)
+                    except Exception as exc:
+                        session.rollback()
+                        self._note_unchecked(f"script for revision {revision_id}", exc)
+        except Exception as exc:
+            self._note_unchecked("scripts", exc)
+
+    def _note_unchecked(self, what: str, exc: Exception):
+        message = f"Unable to check compiled {what}: {exc!r}"
+        get_logger().exception(message)
+        self._compiled_script_warnings.append(message)
+
+    def _remove_if_unreadable(self, session, revision_id: int):
+        try:
+            check_pages(session, revision_id)
+        except LineOrderError as exc:
+            # __init__ runs the compiled script tidy-up after this, which removes
+            # the now unreferenced file
+            session.delete(session.get(CompiledScript, revision_id))
+            session.commit()
+            message = (
+                f"Removed compiled script for revision {revision_id}: "
+                f"page {exc.page} is broken"
+            )
+            get_logger().warning(message)
+            self._compiled_script_warnings.append(message)
 
     @property
     def _alembic_config(self):

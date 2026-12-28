@@ -143,7 +143,7 @@ const { isLiveSession, canAddCues } = useCuePermissions();
 
 const loaded = ref(false);
 const currentEditPage = ref(1);
-const currentMaxPage = ref(1);
+const currentMaxPage = computed(() => scriptStore.maxPage);
 const changingPage = ref(false);
 const pageInputNo = ref(1);
 const goToPageModal = ref<InstanceType<typeof BModal> | null>(null);
@@ -198,12 +198,8 @@ function readStoredPage(): string | null {
 }
 
 const loadError = ref(false);
-/** The page being shown could not be loaded. The rest of the editor still works. */
-const pageLoadFailed = ref(false);
-/** Includes a page found to be damaged when the revision changed under the editor. */
-const pageFailed = computed(
-  () => pageLoadFailed.value || scriptStore.damagedPages.includes(currentEditPage.value)
-);
+/** Also true when a reload fails under the editor, such as after a revision change. */
+const pageFailed = computed(() => scriptStore.failedPages.includes(currentEditPage.value));
 const pageErrorText = computed(() =>
   scriptStore.damagedPages.includes(currentEditPage.value)
     ? damagedPageMessage(currentEditPage.value)
@@ -248,7 +244,6 @@ async function loadEverything(): Promise<void> {
       scriptStore.getStageDirectionStyles(),
       scriptStore.getMaxPage().then((ok) => {
         maxPageLoaded = ok;
-        currentMaxPage.value = scriptStore.maxPage;
       }),
     ]);
     // Showing "no cues" (or "add your cue types first") for things that simply did not
@@ -259,7 +254,8 @@ async function loadEverything(): Promise<void> {
 
     const storedPage = readStoredPage();
     currentEditPage.value = clampPage(storedPage == null ? 1 : Number.parseInt(storedPage, 10));
-    pageLoadFailed.value = !(await goToPageInner(currentEditPage.value));
+    // A page which can't be loaded says so itself. The rest of the editor still works
+    await goToPageInner(currentEditPage.value);
     loaded.value = true;
   } catch (error) {
     log.error('Unable to load the cue editor', error);
@@ -268,6 +264,12 @@ async function loadEverything(): Promise<void> {
 }
 
 onBeforeMount(loadEverything);
+
+// Another revision may be shorter than the page being shown
+watch(currentMaxPage, async (max) => {
+  const last = Math.max(1, max);
+  if (loaded.value && currentEditPage.value > last) await goToPageInner(last);
+});
 
 // Cue and group ids replaced in one revision mean nothing in another. Only a switch from one
 // revision to another counts: the revision going from unknown to loaded (or being reset and
@@ -284,7 +286,6 @@ async function goToPageInner(pageNo: number): Promise<boolean> {
   if (pageNo > 1) await scriptStore.loadScriptPage(pageNo - 1);
   if (!(await scriptStore.loadScriptPage(pageNo))) return false;
   currentEditPage.value = pageNo;
-  pageLoadFailed.value = false;
   await scriptStore.loadScriptPage(pageNo + 1);
   return true;
 }
@@ -471,7 +472,7 @@ async function goToPage(): Promise<void> {
   }
 }
 
-/** Step to a neighbouring page, staying where we are if it cannot be loaded. */
+/** Step to a neighbouring page. Stays put if it cannot be loaded, unless it is damaged. */
 async function stepPage(by: -1 | 1): Promise<void> {
   const target = currentEditPage.value + by;
   if (target < 1 || target > currentMaxPage.value || !(await leaveCard())) return;
@@ -487,7 +488,6 @@ async function stepPage(by: -1 | 1): Promise<void> {
       return;
     }
     currentEditPage.value = target;
-    pageLoadFailed.value = !loaded;
     const ahead = target + by;
     if (ahead >= 1) await scriptStore.loadScriptPage(ahead);
   } finally {

@@ -260,6 +260,13 @@
           </template>
         </template>
         <template v-else>
+          <BAlert :model-value="scriptStore.failedPages.includes(currentPage)" variant="danger">
+            {{
+              scriptStore.damagedPages.includes(currentPage)
+                ? damagedPageMessage(currentPage)
+                : `Unable to load page ${currentPage}.`
+            }}
+          </BAlert>
           <ScriptLineViewer
             v-for="(line, index) in viewerLines"
             :key="`page_${currentPage}_line_${index}`"

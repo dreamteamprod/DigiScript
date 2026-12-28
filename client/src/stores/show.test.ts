@@ -258,10 +258,13 @@ describe('show store revision change', () => {
     setActivePinia(createPinia());
   });
 
-  it('reloads the script pages held, which belong to the old revision', async () => {
+  it.each([
+    ['the revisions load', () => Promise.resolve(true)],
+    ['the revisions cannot be fetched', () => Promise.reject(new TypeError('offline'))],
+  ])('reloads what belongs to the old revision when %s', async (_name, fetched) => {
     const showStore = useShowStore();
-    vi.spyOn(showStore, 'getScriptRevisions').mockResolvedValue(true);
-    const reload = vi.spyOn(useScriptStore(), 'reloadPages').mockResolvedValue();
+    vi.spyOn(showStore, 'getScriptRevisions').mockImplementation(fetched);
+    const reload = vi.spyOn(useScriptStore(), 'reloadRevisionData').mockResolvedValue();
 
     await showStore.scriptRevisionChanged();
 
