@@ -37,22 +37,50 @@ describe('ShowLiveView current cue footer', () => {
 });
 
 describe('ShowLiveView loaded session', () => {
-  it('records the session it loaded until it is left', async () => {
+  beforeEach(() => {
     setActivePinia(createPinia());
-    const showStore = useShowStore();
-    vi.spyOn(showStore, 'getShowSessionData').mockImplementation(async () => {
-      showStore.currentSession = { id: 7 } as never;
-      return true;
-    });
-    vi.spyOn(showStore, 'getActList').mockResolvedValue(true);
+    useShowStore().currentSession = { id: 7 } as never;
+    vi.spyOn(useShowStore(), 'getShowSessionData').mockResolvedValue(true);
+    vi.spyOn(useShowStore(), 'getActList').mockResolvedValue(true);
+  });
 
-    const wrapper = shallowMount(ShowLiveView, {
-      global: { stubs: { Splitpanes: slot, Pane: slot } },
+  const mount = (errorHandler?: () => void) =>
+    shallowMount(ShowLiveView, {
+      global: { stubs: { Splitpanes: slot, Pane: slot }, config: { errorHandler } },
     });
+
+  it('records the session it loaded until it is left', async () => {
+    const wrapper = mount();
     await flushPromises();
-    expect(showStore.liveViewSessionId).toBe(7);
+    expect(useShowStore().liveViewSessionId).toBe(7);
 
     wrapper.unmount();
-    expect(showStore.liveViewSessionId).toBeNull();
+    expect(useShowStore().liveViewSessionId).toBeNull();
+  });
+
+  // So that a later reconnect can still reload a view which only half loaded
+  it('records the session even if one of its requests fails', async () => {
+    vi.mocked(useShowStore().getActList).mockRejectedValue(new TypeError('offline'));
+    const failed = vi.fn();
+
+    const wrapper = mount(failed);
+    await flushPromises();
+
+    expect(useShowStore().liveViewSessionId).toBe(7);
+    expect(failed).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('records nothing if it is left before it has loaded', async () => {
+    let load: (answered: boolean) => void = () => {};
+    vi.mocked(useShowStore().getActList).mockReturnValue(
+      new Promise((resolve) => (load = resolve))
+    );
+
+    mount().unmount();
+    load(true);
+    await flushPromises();
+
+    expect(useShowStore().liveViewSessionId).toBeNull();
   });
 });

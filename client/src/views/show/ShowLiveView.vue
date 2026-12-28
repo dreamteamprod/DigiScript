@@ -218,9 +218,13 @@ watch(() => showStore.currentInterval, setupIntervalTimer);
 let unmounted = false;
 
 onMounted(async () => {
-  await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);
+  try {
+    await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);
+  } finally {
+    // Even after a failure, so that a reconnect can tell that this view's session has gone
+    if (!unmounted) showStore.liveViewSessionId = showStore.currentSession?.id ?? null;
+  }
   loadedSessionData.value = true;
-  if (!unmounted) showStore.liveViewSessionId = showStore.currentSession?.id ?? null;
 
   if (showStore.currentInterval != null) setupIntervalTimer();
 

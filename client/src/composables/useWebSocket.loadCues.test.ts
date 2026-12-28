@@ -511,6 +511,15 @@ describe('reloading what a disconnected client missed', () => {
     expect(forceReload).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a live view which is still loading alone', async () => {
+    router.currentRoute.value.path = '/live';
+
+    await reconnect();
+
+    expect(router.push).not.toHaveBeenCalled();
+    expect(forceReload).not.toHaveBeenCalled();
+  });
+
   it('stays on another page when no session is running', async () => {
     router.currentRoute.value.path = '/show-config';
     running = null;
