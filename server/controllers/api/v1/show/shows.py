@@ -8,6 +8,7 @@ from tornado import escape
 from controllers.api.constants import (
     ERROR_ID_MISSING,
     ERROR_INVALID_ID,
+    ERROR_LIVE_SESSION,
     ERROR_SHOW_NOT_FOUND,
 )
 from digi_server.logger import get_logger
@@ -120,6 +121,15 @@ class ShowController(BaseAPIController):
             return
 
         with self.make_session() as session:
+            # Read here, as a session may have started during the wait above
+            current_show = self.get_current_show()
+            if should_load and current_show:
+                loaded = session.get(Show, current_show["id"])
+                if loaded and loaded.current_session_id:
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_LIVE_SESSION})
+                    return
+
             now_time = datetime.now(UTC)
             show = Show(
                 name=show_name,

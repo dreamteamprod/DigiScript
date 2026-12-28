@@ -7,6 +7,7 @@ from tornado.web import HTTPError
 
 from controllers.api.constants import (
     ERROR_COLLAB_EDITING_ENABLED,
+    ERROR_LIVE_SESSION,
     ERROR_SCRIPT_DRAFT_ACTIVE,
 )
 from digi_server.settings import COLLAB_EDITING_SETTING
@@ -49,7 +50,9 @@ def no_live_session(
     def wrapper(self: BaseController, *args, **kwargs):
         current_show = self.get_current_show()
         if current_show and current_show["current_session_id"]:
-            raise HTTPError(409, log_message="Current session in progress")
+            self.set_status(409)
+            self.finish({"message": ERROR_LIVE_SESSION})
+            return None
         return method(self, *args, **kwargs)
 
     return wrapper
@@ -144,7 +147,9 @@ def holds_script_lock(
             with self.make_session() as session:
                 show = session.get(Show, self.get_current_show()["id"])
                 if show and show.current_session_id:
-                    raise HTTPError(409, log_message="Current session in progress")
+                    self.set_status(409)
+                    self.finish({"message": ERROR_LIVE_SESSION})
+                    return
             await method(self, *args, **kwargs)
 
     return wrapper
