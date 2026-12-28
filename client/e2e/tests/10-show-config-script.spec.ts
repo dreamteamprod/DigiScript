@@ -790,6 +790,29 @@ test('gives up the cut lock if it cannot be confirmed', async () => {
     .toBe(0);
 });
 
+test('gives up the edit lock if it cannot be confirmed', async () => {
+  await waitForToastsToClear(page);
+  const editButton = page.getByRole('button', { name: 'Edit', exact: true });
+  // Enabled once the refresh after the last stop is in, so the route cannot catch it
+  await expect(editButton).toBeEnabled();
+  await page.route('**/api/v1/show/script/config', (route) => route.fulfill({ status: 500 }));
+
+  await editButton.click();
+
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: 'Could not check that you are editing' })
+  ).toBeVisible({ timeout: 15_000 });
+  await page.unroute('**/api/v1/show/script/config');
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const response = await fetch('/api/v1/show/script/config');
+        return (await response.json()).editors.length;
+      })
+    )
+    .toBe(0);
+});
+
 // ── Stage Direction Styles ────────────────────────────────────────────────
 
 test('switches to Stage Direction Styles sub-tab', async () => {
@@ -1361,4 +1384,12 @@ test('dialogue line with removed part saves correctly', async () => {
   await expect(
     page.locator('.viewable-line').filter({ hasText: 'Surviving part text' })
   ).toBeVisible({ timeout: 10_000 });
+});
+
+test('releases the edit lock for the specs which follow', async () => {
+  // The revision cannot be changed while anyone holds it
+  await page.click('button:has-text("Stop Editing")');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
 });

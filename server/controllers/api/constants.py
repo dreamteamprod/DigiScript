@@ -131,10 +131,6 @@ ERROR_CUT_LOCK_NOT_HELD = (
 ERROR_SCRIPT_DRAFT_ACTIVE = (
     "409 cannot modify script while collaborative edit in progress"
 )
-ERROR_SCRIPT_BEING_CUT = (
-    "The script is being cut, possibly in one of your own tabs. Stop cutting, then "
-    "try again"
-)
 ERROR_SCRIPT_IN_USE = (
     "The script is being edited or has an unsaved draft. Save or discard the "
     "changes and stop editing, then try again"
@@ -149,6 +145,10 @@ ERROR_ROOM_OPEN_LOAD = (
 )
 ERROR_ROOM_OPEN_OR_DRAFT = (
     "Cannot perform this operation: target revision has an active room or unsaved draft"
+)
+ERROR_REVISION_CHANGE_LOCKED = (
+    "Cannot change the current revision while someone is editing or cutting the "
+    "script. Stop editing or cutting first"
 )
 ERROR_EDIT_BLOCKED_BY_LIVE_SESSION = (
     "Cannot edit script while a live session is in progress"

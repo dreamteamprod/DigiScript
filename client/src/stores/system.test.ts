@@ -60,3 +60,18 @@ describe('system store: the current show being removed', () => {
     expect(forced).toEqual([true]);
   });
 });
+
+describe('system store: draft edits lost as the room closed', () => {
+  it('says so until the user dismisses it', async () => {
+    setActivePinia(createPinia());
+    const { toast } = await import('@/js/toast');
+    const error = vi.spyOn(toast, 'error');
+
+    useSystemStore().draftEditsLost({ error: 'Changes have been lost' });
+
+    expect(error).toHaveBeenCalledWith('Changes have been lost', {
+      duration: 0,
+      dismissible: true,
+    });
+  });
+});

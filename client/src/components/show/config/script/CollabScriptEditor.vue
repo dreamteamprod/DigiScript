@@ -445,11 +445,11 @@ let jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 // Cut mode (D11): REST, exclusive with draft mode, entered via REQUEST_SCRIPT_CUTS
 // rather than REQUEST_SCRIPT_EDIT. scriptConfigStore.cutMode is a local-only flag
 // shared with the classic editor and ScriptLineViewer (which reads it directly to
-// decide whether to render its cut-clickable UI) — not derived from the server's
-// `cutters` list, matching the classic editor's own optimistic set-then-roll-back
-// pattern (requestEditFailure already resets it to false on a rejected request). Though
-// cutMode is set optimistically, lines are only clickable once `cutters` lists this
-// client and the cuts have loaded (see useCutEditing).
+// decide whether to render its cut-clickable UI). It is set optimistically, matching the
+// classic editor's set-then-roll-back pattern (requestEditFailure resets it on a rejected
+// request), and is only derived from the server's `cutters` list after a page reload (see
+// `adoptCutLock` in the store). Lines are only clickable once `cutters` lists this client
+// and the cuts have loaded (see useCutEditing).
 const {
   linePartCuts,
   cutsReady,
@@ -1101,7 +1101,11 @@ async function goToPage(): Promise<void> {
 function requestEdit(): void {
   if (!sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: { collab: true } })) {
     toast.error('Cannot edit script: not connected to the server');
+    return;
   }
+  // A lock asked for again must not be released as one given up earlier
+  scriptConfigStore.editReleaseUnconfirmed = false;
+  scriptConfigStore.editRequested = true;
 }
 
 function requestCuts(): void {
@@ -1133,6 +1137,7 @@ async function stopCutting(): Promise<boolean> {
     toast.error('Cannot stop cutting: not connected to the server');
     return false;
   }
+  scriptConfigStore.editRequested = false;
   scriptConfigStore.setCutMode(false);
   return true;
 }

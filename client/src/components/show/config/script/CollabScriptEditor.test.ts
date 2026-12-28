@@ -758,6 +758,205 @@ describe('CollabScriptEditor', () => {
     expect(useScriptConfigStore().cutMode).toBe(false);
   });
 
+  it('can stop cutting again after the tab is reloaded while cutting (#1749)', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    const status = { editors: [], cutters: [{ internal_id: 'me', username: 'admin' }] };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => new Response(JSON.stringify(status)))
+    );
+
+    const w = await mountEditor();
+
+    expect(button(w, 'Stop Cutting')).toBeDefined();
+    expect(useScriptStore().getCuts).toHaveBeenCalled();
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  /** An editor whose Edit request the server grants, with status refreshes under test control. */
+  async function pressEdit(...responses: Response[]) {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 500 }));
+    for (const response of responses) fetchMock.mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch', fetchMock);
+    sendObj.mockImplementation(() => true);
+    sendObj.mockClear();
+    vi.useFakeTimers();
+    await button(w, 'Edit')!.trigger('click');
+    // As the server's GET_SCRIPT_CONFIG_STATUS message does
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+    return w;
+  }
+
+  const listsMeAsEditor = () =>
+    new Response(JSON.stringify({ editors: [{ internal_id: 'me' }], cutters: [] }));
+
+  it('retries a status refresh which fails after Edit (#1744)', async () => {
+    const w = await pressEdit(new Response(null, { status: 500 }), listsMeAsEditor());
+
+    expect(button(w, 'Stop Editing')).toBeDefined();
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('gives up the edit lock, and says so, if the refresh keeps failing (#1744)', async () => {
+    const { toast } = await import('@/js/toast');
+
+    await pressEdit();
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('editing has been stopped'));
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+    expect(useScriptConfigStore().editReleaseUnconfirmed).toBe(true);
+  });
+
+  it('releases an edit lock still held after giving up', async () => {
+    await pressEdit();
+    sendObj.mockClear();
+
+    useScriptConfigStore().editors = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('keeps an edit lock asked for again after giving up', async () => {
+    const w = await pressEdit();
+    await button(w, 'Edit')!.trigger('click');
+    sendObj.mockClear();
+
+    useScriptConfigStore().editors = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('still releases a cut lock given up earlier after Edit is pressed', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    useScriptConfigStore().releaseUnconfirmed = true;
+    // The frame is written, but the server never acts on it or the STOP before it
+    sendObj.mockImplementation(() => true);
+    await button(w, 'Edit')!.trigger('click');
+    sendObj.mockClear();
+
+    useScriptConfigStore().cutters = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('checks an edit request again on reconnecting, as its status may be lost', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    const fetchMock = vi.fn().mockImplementation(async () => listsMeAsEditor());
+    vi.stubGlobal('fetch', fetchMock);
+    sendObj.mockImplementation(() => true);
+    await button(w, 'Edit')!.trigger('click');
+
+    useWebSocketStore().authenticated = false;
+    await flushPromises();
+    useWebSocketStore().authenticated = true;
+    await flushPromises();
+
+    expect(button(w, 'Stop Editing')).toBeDefined();
+  });
+
+  it('leaves a granted edit lock alone when later refreshes fail', async () => {
+    const w = await pressEdit(listsMeAsEditor());
+    expect(button(w, 'Stop Editing')).toBeDefined();
+
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('still chases an edit request after Cuts is pressed and refused', async () => {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+    sendObj.mockImplementation(() => true);
+    vi.useFakeTimers();
+    await button(w, 'Edit')!.trigger('click');
+    // The server has granted the edit lock, so refuses the cut
+    await button(w, 'Cuts')!.trigger('click');
+    sendObj.mockClear();
+    await useScriptConfigStore().requestEditFailure({ reason: 'Someone is editing' });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
+  /** Press Edit then Cuts, with neither answered and every status refresh failing. */
+  async function pressEditThenCuts(): Promise<VueWrapper> {
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 500 })));
+    sendObj.mockImplementation(() => true);
+    vi.useFakeTimers();
+    await button(w, 'Edit')!.trigger('click');
+    await button(w, 'Cuts')!.trigger('click');
+    sendObj.mockClear();
+    return w;
+  }
+
+  it('keeps a granted cut lock when an earlier Edit was never answered', async () => {
+    await pressEditThenCuts();
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ editors: [], cutters: [{ internal_id: 'me' }] }))
+    );
+    await useScriptConfigStore().getScriptConfigStatus();
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(sentOps()).not.toContain('STOP_SCRIPT_EDIT');
+    expect(useScriptConfigStore().cutMode).toBe(true);
+  });
+
+  it('releases an edit lock still held after giving up on Edit and Cuts together', async () => {
+    await pressEditThenCuts();
+    await useScriptConfigStore().getScriptConfigStatus();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+    sendObj.mockClear();
+
+    useScriptConfigStore().editors = [{ internal_id: 'me', username: 'admin' }];
+    useScriptConfigStore().statusResult = { ok: true };
+    await flushPromises();
+
+    expect(sentOps()).toContain('STOP_SCRIPT_EDIT');
+  });
+
+  it('says so when an edit request is found not to have gone through', async () => {
+    const { toast } = await import('@/js/toast');
+    vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(true);
+    const w = await mountEditor();
+    vi.mocked(useScriptConfigStore().getScriptConfigStatus).mockRestore();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ editors: [], cutters: [] })))
+    );
+    sendObj.mockImplementation(() => true);
+    await button(w, 'Edit')!.trigger('click');
+
+    useWebSocketStore().authenticated = false;
+    await flushPromises();
+    useWebSocketStore().authenticated = true;
+    await flushPromises();
+
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('did not go through'));
+    expect(useScriptConfigStore().editRequested).toBe(false);
+  });
+
   it.each([
     ['nothing is pressed', null],
     ['Edit could not be sent', 'Edit'],
