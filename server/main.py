@@ -59,6 +59,10 @@ async def wait_for_shutdown_signal():
 
     def force_exit(signum, _frame):
         if time.monotonic() - stopped_at > REPEAT_SIGNAL_SECONDS:
+            # Not logged, as the logger is not safe to call from a signal handler
+            os.write(
+                2, b"Forced exit during shutdown; unsaved draft edits may be lost\n"
+            )
             os._exit(128 + signum)
 
     for signum in SHUTDOWN_SIGNALS:

@@ -2838,23 +2838,26 @@ class TestServerShutdown:
         assert stored.get("meta", type=pycrdt.Map)["unsaved"] == "kept"
 
     @staticmethod
-    def _signal_twice(stop_signal, pause, write_seconds):
+    def _signal_twice(stop_signal, pause, write_seconds, repeat_seconds=1):
         """Signal a process waiting for shutdown, and again while it is writing.
 
         :param stop_signal: The signal to send both times.
         :param pause: Seconds between the write starting and the second signal.
         :param write_seconds: How long the write takes.
-        :returns: ``(exit code, output after the second signal)``.
+        :param repeat_seconds: How long a repeated signal is ignored for.
+        :returns: ``(exit code, stdout and stderr after the second signal)``.
         """
         script = textwrap.dedent(
             f"""
             import asyncio, time
-            from main import wait_for_shutdown_signal
+            import main
+
+            main.REPEAT_SIGNAL_SECONDS = {repeat_seconds}
 
             async def run():
                 loop = asyncio.get_running_loop()
                 loop.call_soon(print, "waiting")
-                await wait_for_shutdown_signal()
+                await main.wait_for_shutdown_signal()
                 write = loop.run_in_executor(None, time.sleep, {write_seconds})
                 print("writing")
                 await write
@@ -2867,10 +2870,12 @@ class TestServerShutdown:
             [sys.executable, "-u", "-c", script],
             cwd=SERVER_DIR,
             stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
         )
         try:
-            assert process.stdout.readline().strip() == "waiting"
+            # Importing main may warn on stderr first
+            assert "waiting\n" in iter(process.stdout.readline, "")
             process.send_signal(stop_signal)
             assert process.stdout.readline().strip() == "writing"
             time.sleep(pause)
@@ -2889,7 +2894,10 @@ class TestServerShutdown:
         """A onefile build's bootloader passes on a signal which its child, in the
         same process group, has already had.
         """
-        code, output = self._signal_twice(stop_signal, pause=0, write_seconds=1)
+        # A wide window, so that a stalled runner still sends the repeat within it
+        code, output = self._signal_twice(
+            stop_signal, pause=0, write_seconds=1, repeat_seconds=60
+        )
         assert (code, output) == (0, "written")
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
@@ -2897,4 +2905,5 @@ class TestServerShutdown:
     def test_a_later_signal_ends_a_shutdown_which_hangs(self, stop_signal):
         code, output = self._signal_twice(stop_signal, pause=1.2, write_seconds=30)
         # Exited by the handler, which unlike SIG_DFL also works for PID 1
-        assert (code, output) == (128 + stop_signal, "")
+        assert code == 128 + stop_signal
+        assert output.startswith("Forced exit during shutdown")
