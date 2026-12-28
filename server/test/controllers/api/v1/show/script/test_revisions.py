@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock, MagicMock
+
 import tornado.escape
 from sqlalchemy import select
 
@@ -1581,6 +1583,53 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
         body = tornado.escape.json_decode(response.body)
         self.assertIn("editing or cutting", body["message"])
         self.assertEqual(self.revision1_id, self._current_revision())
+
+    def _open_viewer_room(self, revision_id):
+        """Open a real draft room on a revision, with just a viewer in it."""
+        # Flush setUp's deferred show_changed callback, which closes any room
+        self.fetch("/api/v1/show/script/revisions")
+        room = self.io_loop.run_sync(
+            lambda: self._app.room_manager.get_or_create_room(revision_id)
+        )
+        viewer = MagicMock()
+        viewer.write_message = AsyncMock()
+        viewer.internal_id = "viewer"
+        room.add_client(viewer, "viewer")
+        return viewer
+
+    def _assert_room_closed(self, viewer):
+        self.assertIsNone(self._app.room_manager.get_active_room())
+        viewer.write_message.assert_any_await(
+            {"OP": "NOOP", "ACTION": "ROOM_CLOSED", "DATA": {}}
+        )
+
+    def _assert_room_open(self, revision_id):
+        room = self._app.room_manager.get_active_room()
+        self.assertIsNotNone(room)
+        self.assertEqual(revision_id, room.revision_id)
+
+    def test_create_current_revision_closes_viewer_room(self):
+        """Viewers must not stay on the revision which was replaced (#1752)."""
+        viewer = self._open_viewer_room(self.revision1_id)
+        self.assertEqual(200, self._create_revision().code)
+        self._assert_room_closed(viewer)
+
+    def test_create_revision_not_set_as_current_keeps_viewer_room(self):
+        self._open_viewer_room(self.revision1_id)
+        self.assertEqual(200, self._create_revision(set_as_current=False).code)
+        self._assert_room_open(self.revision1_id)
+
+    def test_delete_current_revision_closes_viewer_room(self):
+        """Viewers must not stay on a revision which no longer exists (#1752)."""
+        self._make_current(self.revision2_id)
+        viewer = self._open_viewer_room(self.revision2_id)
+        self.assertEqual(200, self._delete_revision(self.revision2_id).code)
+        self._assert_room_closed(viewer)
+
+    def test_delete_other_revision_keeps_viewer_room(self):
+        self._open_viewer_room(self.revision1_id)
+        self.assertEqual(200, self._delete_revision(self.revision2_id).code)
+        self._assert_room_open(self.revision1_id)
 
     def test_load_revision_while_cutting_returns_409(self):
         """A cutter's save must not be able to land on another revision (#1689)."""

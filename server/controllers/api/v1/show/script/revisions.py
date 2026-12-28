@@ -79,6 +79,26 @@ def _script_lock_held(session) -> bool:
     return holder is not None
 
 
+async def _close_replaced_room(application, current_revision_id: int) -> None:
+    """Close a draft room left open on a revision which is no longer current.
+
+    Call after committing a change of current revision. The caller has already
+    refused the change if that room was in use, so only viewers are in it, and
+    closing it lets them rejoin on the new revision.
+
+    :param application: Tornado application instance.
+    :param current_revision_id: The revision which is now current.
+    """
+    room_manager = getattr(application, "room_manager", None)
+    if not room_manager:
+        return
+    room = room_manager.get_active_room()
+    if room:
+        # Re-checks the room under the room lock, so that a room a client is
+        # opening on the new revision meanwhile is not the one closed
+        await room_manager.close_room_if_stale_revision(room, current_revision_id)
+
+
 @ApiRoute("show/script/revisions", ApiVersion.V1)
 class ScriptRevisionsController(BaseAPIController):
     @requires_show
@@ -240,6 +260,9 @@ class ScriptRevisionsController(BaseAPIController):
 
                 session.commit()
 
+                if set_as_current:
+                    await _close_replaced_room(self.application, new_rev.id)
+
                 # Create a new compiled version of the script
                 await CompiledScript.compile_script(self.application, new_rev.id)
 
@@ -346,6 +369,11 @@ class ScriptRevisionsController(BaseAPIController):
 
                 session.commit()
 
+                if changed_rev:
+                    await _close_replaced_room(
+                        self.application, script.current_revision
+                    )
+
                 self.set_status(200)
                 await self.finish({"message": "Successfully deleted script revision"})
                 if changed_rev:
@@ -443,22 +471,7 @@ class ScriptCurrentRevisionController(BaseAPIController):
                 script.current_revision = new_rev.id
                 session.commit()
 
-                # A viewer-only room (no editor — _revision_is_locked above already
-                # confirmed that) left open on the just-replaced revision would keep
-                # every viewer watching a Y.Doc for a revision that's no longer
-                # current. Close it so they drop back to REST and can rejoin fresh
-                # against the new revision. close_room_if_stale_revision re-checks
-                # identity and the revision mismatch under the room lock, rather
-                # than checking here and closing separately — closing unlocked
-                # could otherwise race a concurrent JOIN_SCRIPT_ROOM building the
-                # new revision's own room and close that fresh one instead.
-                room_manager = getattr(self.application, "room_manager", None)
-                if room_manager:
-                    room = room_manager.get_active_room()
-                    if room:
-                        await room_manager.close_room_if_stale_revision(
-                            room, new_rev.id
-                        )
+                await _close_replaced_room(self.application, new_rev.id)
 
                 # If there isn't a compiled script or there is one but it was last updated
                 # before the revision was updated, then create a compiled script
