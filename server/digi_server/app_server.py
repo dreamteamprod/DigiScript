@@ -48,6 +48,7 @@ from utils.pyinstaller_utils import (
     is_frozen,
     remove_startup_log_handler,
 )
+from utils.script.line_order import LineOrderError, check_pages
 from utils.script_room_manager import RoomManager
 from utils.version_checker import VersionChecker
 from utils.web import app_metrics
@@ -160,6 +161,8 @@ class DigiScriptServer(PrometheusMixIn, Application):
 
         # Brute-force protection for login (per server instance, never global)
         self.login_throttle = LoginThrottle()
+
+        self.remove_unreadable_compiled_scripts()
 
         # On startup, perform the following checks/operations with the database:
         with self._db.sessionmaker() as session:
@@ -446,6 +449,24 @@ class DigiScriptServer(PrometheusMixIn, Application):
                 "remote_ip": handler.request.remote_ip,
             },
         )
+
+    def remove_unreadable_compiled_scripts(self):
+        """Remove compiled copies of revisions which have a page that can't be read.
+
+        Copies made before such pages were refused may be short or out of date.
+        """
+        with self._db.sessionmaker() as session:
+            for compiled_script in session.scalars(select(CompiledScript)).all():
+                try:
+                    check_pages(session, compiled_script.revision_id)
+                except LineOrderError as exc:
+                    get_logger().warning(
+                        f"Removing compiled script for revision "
+                        f"{compiled_script.revision_id}: page {exc.page} is broken"
+                    )
+                    # Its file is then removed below, as unreferenced
+                    session.delete(compiled_script)
+            session.commit()
 
     @property
     def _alembic_config(self):

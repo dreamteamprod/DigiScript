@@ -33,6 +33,7 @@ from utils.script.line_order import (
     link_lines,
     load_page,
     page_neighbours,
+    read_page,
 )
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
@@ -77,17 +78,25 @@ class ScriptController(BaseAPIController):
                     self.finish({"message": "Script does not have a current revision"})
                     return
 
-                try:
-                    associations = load_page(session, revision.id, page)
-                except LineOrderError as exc:
-                    self._log_line_order_error(revision.id, page, exc)
-                    self.set_status(400)
-                    self.finish({"message": str(exc)})
-                    return
-                lines = [line_schema.dump(a.line) for a in associations]
+                associations, sound = read_page(session, revision.id, page)
+                if not sound:
+                    error = LineOrderError(PAGE_ORDER_ERROR, page)
+                    self._log_line_order_error(revision.id, page, error)
+                    # Only for showing a running show, where some of a page in a
+                    # doubtful order is better than none of it
+                    if self.get_query_argument("partial", None) != "true":
+                        self.set_status(400)
+                        self.finish({"message": str(error)})
+                        return
+                response = {
+                    "lines": [line_schema.dump(a.line) for a in associations],
+                    "page": page,
+                }
+                if not sound:
+                    response["incomplete"] = True
 
                 self.set_status(200)
-                self.finish({"lines": lines, "page": page})
+                self.finish(response)
             else:
                 self.set_status(404)
                 self.finish({"message": ERROR_SHOW_NOT_FOUND})
@@ -345,7 +354,11 @@ class ScriptController(BaseAPIController):
 
                 # Every existing line must already be on this page. Otherwise a line
                 # could be moved, or new ones added after it, on any page number
-                sent_ids = {line["id"] for line in lines if line.get("id") is not None}
+                sent_ids = [line["id"] for line in lines if line.get("id") is not None]
+                if any(type(line_id) is not int for line_id in sent_ids):
+                    self.set_status(400)
+                    await self.finish({"message": "Line id must be a whole number"})
+                    return
                 page_ids = set(
                     session.scalars(
                         select(ScriptLineRevisionAssociation.line_id).where(
@@ -356,7 +369,7 @@ class ScriptController(BaseAPIController):
                         )
                     )
                 )
-                if not sent_ids <= page_ids:
+                if not page_ids.issuperset(sent_ids):
                     self.set_status(400)
                     await self.finish(
                         {"message": "Line is not stored on the requested page"}
@@ -371,8 +384,6 @@ class ScriptController(BaseAPIController):
 
                 try:
                     stored = load_page(session, revision.id, page)
-                    if len(stored) != len(page_ids):
-                        raise LineOrderError(PAGE_ORDER_ERROR)
 
                     # The page is relinked from the request, so it must hold each of
                     # the page's lines once, in order. Any line without an id is new,

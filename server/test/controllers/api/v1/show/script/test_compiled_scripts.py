@@ -6,11 +6,17 @@ from sqlalchemy import select
 from tornado.httpclient import HTTPRequest
 from tornado.testing import gen_test
 
-from models.script import CompiledScript, Script, ScriptRevision
+from models.script import (
+    CompiledScript,
+    Script,
+    ScriptLineRevisionAssociation,
+    ScriptRevision,
+)
 from models.show import Show, ShowScriptType
 from models.user import User
 from rbac.role import Role
 from test.conftest import DigiScriptTestCase
+from test.helpers.script_fixtures import ScriptedShow
 
 
 class TestCompiledScriptsGET(DigiScriptTestCase):
@@ -809,3 +815,87 @@ class TestCompiledScriptsIntegration(DigiScriptTestCase):
                 self.assertEqual(initial_path, compiled.data_path)
                 # File should still exist
                 self.assertTrue(os.path.exists(compiled.data_path))
+
+
+class TestCompileBrokenScript(ScriptedShow, DigiScriptTestCase):
+    """Compiling a script whose line order is broken (#1732, #1733)."""
+
+    def setUp(self):
+        super().setUp()
+        self.create_scripted_show()
+        self.write_page(("1", "X"), ("1", "X"), ("1", "X"))
+        self.line_ids = self.current_line_ids()
+
+    def compile(self):
+        return self.request(
+            "POST",
+            "/api/v1/show/script/compiled_scripts",
+            {"revision_id": self.revision_id},
+        )
+
+    def compiled_page(self):
+        response = self.request("GET", "/api/v1/show/script/compiled")
+        if response.code != 200:
+            return None
+        return tornado.escape.json_decode(response.body)["1"]
+
+    def set_links(self, line_index, **links):
+        with self._app.get_db().sessionmaker() as session:
+            association = session.get(
+                ScriptLineRevisionAssociation,
+                (self.revision_id, self.line_ids[line_index]),
+            )
+            for name, value in links.items():
+                setattr(association, name, value)
+            session.commit()
+
+    def test_compile_does_not_store_a_short_page(self):
+        self.assertEqual(200, self.compile().code)
+        self.set_links(0, next_line_id=None)
+
+        response = self.compile()
+
+        self.assertNotEqual(200, response.code)
+        page = self.compiled_page()
+        self.assertNotEqual(1, len(page or []))
+
+    def test_failed_compile_is_reported_and_the_old_copy_not_served(self):
+        self.assertEqual(200, self.compile().code)
+        # A second first line, which reading the page has always refused
+        self.set_links(1, previous_line_id=None)
+
+        response = self.compile()
+
+        self.assertNotEqual(200, response.code)
+        self.assertIsNone(self.compiled_page())
+
+    def test_revisions_can_still_be_created_and_switched_to(self):
+        """Their own change is saved before the compile, which must not fail them."""
+        first_revision = self.revision_id
+        self.set_links(0, next_line_id=None)
+
+        self.new_revision()
+        response = self.request(
+            "POST",
+            "/api/v1/show/script/revisions/current",
+            {"new_rev_id": first_revision},
+        )
+
+        self.assertEqual(200, response.code, response.body)
+
+    def test_startup_removes_copies_of_unreadable_scripts(self):
+        self.assertEqual(200, self.compile().code)
+        self.set_links(0, next_line_id=None)
+
+        self._app.remove_unreadable_compiled_scripts()
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(CompiledScript, self.revision_id))
+
+    def test_startup_keeps_copies_of_sound_scripts(self):
+        self.assertEqual(200, self.compile().code)
+
+        self._app.remove_unreadable_compiled_scripts()
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNotNone(session.get(CompiledScript, self.revision_id))
