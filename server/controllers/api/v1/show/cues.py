@@ -67,6 +67,12 @@ async def _finish_with_cue_event(
     await controller.application.ws_send_event(event)
 
 
+def _line_in_revision(session, revision_id: int, line_id: int) -> ScriptLine | None:
+    """The line, if it is part of the revision."""
+    association = session.get(ScriptLineRevisionAssociation, (revision_id, line_id))
+    return association.line if association else None
+
+
 @ApiRoute("show/cues/types", ApiVersion.V1)
 class CueTypesController(BaseAPIController):
     @requires_show
@@ -502,7 +508,7 @@ class CueController(BaseAPIController):
                     await self.finish({"message": ERROR_LINE_ID_MISSING})
                     return
 
-                line: ScriptLine = session.get(ScriptLine, line_id)
+                line = _line_in_revision(session, revision.id, line_id)
                 if not line:
                     self.set_status(400)
                     await self.finish({"message": "Line ID is not valid"})
@@ -993,7 +999,7 @@ class CueGroupController(BaseAPIController):
                 await self.finish({"message": ERROR_LINE_ID_MISSING})
                 return
 
-            line: ScriptLine = session.get(ScriptLine, line_id)
+            line = _line_in_revision(session, revision.id, line_id)
             if not line:
                 self.set_status(400)
                 await self.finish({"message": "Line ID is not valid"})
@@ -1093,6 +1099,12 @@ class CueGroupController(BaseAPIController):
             if not line_id:
                 self.set_status(400)
                 await self.finish({"message": ERROR_LINE_ID_MISSING})
+                return
+
+            # Before any change, as returning early still commits
+            if not _line_in_revision(session, revision.id, line_id):
+                self.set_status(400)
+                await self.finish({"message": "Line ID is not valid"})
                 return
 
             cues_data: list = data.get("cues", [])
