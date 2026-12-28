@@ -24,6 +24,14 @@
             >
               Page {{ page }} is damaged: its lines may be incomplete or out of order.
             </BAlert>
+            <BAlert
+              v-if="missingPages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="failed-page-notice"
+            >
+              Page {{ page }} could not be loaded. Retrying…
+            </BAlert>
             <ScriptLineViewerCompact
               v-for="(line, index) in scriptStore.getScriptPage(page)"
               v-show="
@@ -64,6 +72,14 @@
               class="incomplete-page-warning"
             >
               Page {{ page }} is damaged: its lines may be incomplete or out of order.
+            </BAlert>
+            <BAlert
+              v-if="missingPages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="failed-page-notice"
+            >
+              Page {{ page }} could not be loaded. Retrying…
             </BAlert>
             <ScriptLineViewer
               v-for="(line, index) in scriptStore.getScriptPage(page)"
@@ -309,6 +325,14 @@ const currentFirstPage = ref(1);
 const currentLastPage = ref(1);
 const currentMinLoadedPage = ref<number | null>(null);
 const pageBatchSize = 3;
+// How long to wait before asking for a failed page again. The last is repeated
+const retryDelaysMs = [2000, 4000, 8000, 15000];
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retrying = false;
+let retryCount = 0;
+let unmounted = false;
+// Where the view should be, while the page it is on has not arrived
+let awaitedPosition: { page: number; line: number } | null = null;
 const assignedLastLine = ref(false);
 
 // Script load state
@@ -364,6 +388,16 @@ const v$ = useVuelidate(rules, { newCueFormState });
 
 // Computed
 const pageIter = computed(() => [...new Array(currentMaxPage.value).keys()].map((i) => i + 1));
+
+/** Pages this view has asked for and does not have. */
+const missingPages = computed(() =>
+  pageIter.value.filter(
+    (page) =>
+      page >= (currentMinLoadedPage.value ?? 1) &&
+      page <= currentLoadedPage.value &&
+      scriptStore.failedPages.includes(page)
+  )
+);
 
 const intervalTimerLength = computed(
   () => intervalHours.value * 3600 + intervalMinutes.value * 60 + intervalSeconds.value
@@ -502,6 +536,7 @@ function navigateTo(targetPage: number, targetLineOnPage: number, preventScroll 
 
   currentPage.value = targetPage;
   currentLineOnPage.value = targetLineOnPage;
+  awaitedPosition = null;
   emit('page-change', targetPage);
   emit('current-line-change', targetLineOnPage);
 
@@ -523,7 +558,7 @@ function navigateTo(targetPage: number, targetLineOnPage: number, preventScroll 
     const contextElement = findContextElement(targetPage, targetLineOnPage, 3);
     scrollToElement(contextElement ?? targetElement);
 
-    if (fullLoad.value) {
+    if (fullLoad.value && props.isScriptLeader) {
       sendObj({
         OP: 'SCRIPT_SCROLL',
         DATA: { previous_line: previousLine.value, current_line: currentLine.value },
@@ -560,6 +595,7 @@ function moveForwardOnePage(
 
 function navigateRelative(deltaLine: number): boolean {
   if (deltaLine === 0) return true;
+  if (deltaLine > 0 && missingPages.value.includes(currentPage.value)) return false;
   const direction = deltaLine > 0 ? 1 : -1;
   let newPage = currentPage.value;
   let newLineOnPage = currentLineOnPage.value;
@@ -637,6 +673,7 @@ function handlePageNavigation(event: KeyboardEvent): void {
     return;
   event.preventDefault();
   const isPageDown = event.key === 'PageDown';
+  if (isPageDown && missingPages.value.includes(currentPage.value)) return;
   let targetPage = currentPage.value + (isPageDown ? 1 : -1);
   if (targetPage < 1) targetPage = 1;
   else if (targetPage > currentLoadedPage.value) return;
@@ -787,6 +824,51 @@ async function loadNextPage(): Promise<void> {
   }
 }
 
+// --- Failed pages ---
+
+function scheduleRetry(): void {
+  if (retryTimer || retrying || unmounted) return;
+  if (missingPages.value.length === 0) {
+    retryCount = 0;
+    return;
+  }
+  const delay = retryDelaysMs[Math.min(retryCount, retryDelaysMs.length - 1)];
+  retryTimer = setTimeout(retryMissingPages, delay);
+}
+
+async function retryMissingPages(): Promise<void> {
+  retryTimer = null;
+  retrying = true;
+  retryCount++;
+  await Promise.all(
+    missingPages.value.map((page) => scriptStore.loadScriptPage(page, { partial: true }))
+  );
+  retrying = false;
+  scheduleRetry();
+}
+
+/** Keep the view where it is as a page arrives, then go to anything which was waiting for it. */
+async function showArrivedPages(): Promise<void> {
+  const container = document.getElementById('script-container');
+  // Measured before the page is drawn, so this must be called ahead of the render
+  const anchor = container?.querySelector('.current-line, .first-script-element');
+  const top = anchor?.getBoundingClientRect().top ?? 0;
+  await nextTick();
+  if (unmounted || !fullLoad.value) return;
+  if (container && anchor) container.scrollTop += anchor.getBoundingClientRect().top - top;
+  if (props.isScriptFollowing && props.sessionFollowData.current_line) {
+    handleFollowDataChange();
+  } else if (awaitedPosition) {
+    navigateTo(awaitedPosition.page, awaitedPosition.line);
+  }
+  computeScriptBoundaries();
+}
+
+watch(missingPages, (pages, before) => {
+  if (before.some((page) => !pages.includes(page))) void showArrivedPages();
+  scheduleRetry();
+});
+
 // --- Lazy-load handlers from line components ---
 
 async function handleLastLineChange(lastPage: number, _lineIndex: number): Promise<void> {
@@ -795,10 +877,11 @@ async function handleLastLineChange(lastPage: number, _lineIndex: number): Promi
   if (lastPage >= cutoffPage && currentLoadedPage.value < currentMaxPage.value) {
     for (let i = 0; i < pageBatchSize; i++) await loadNextPage();
     computeScriptBoundaries();
-    while (!assignedLastLine.value && currentLoadedPage.value <= currentMaxPage.value) {
+    while (!assignedLastLine.value && currentLoadedPage.value < currentMaxPage.value) {
       await loadNextPage();
-      computeScriptBoundaries();
+      // Once drawn, so that the new lines are measured
       await nextTick();
+      computeScriptBoundaries();
     }
   }
   await nextTick();
@@ -930,6 +1013,13 @@ async function stopShow(): Promise<void> {
 
 // --- Lifecycle ---
 
+function goToInitialPosition(page: number, line: number): void {
+  if (navigateTo(page, line) || !missingPages.value.includes(page)) return;
+  currentPage.value = page;
+  currentLineOnPage.value = line;
+  awaitedPosition = { page, line };
+}
+
 onMounted(async () => {
   await Promise.all([
     userStore.getCurrentUser().then(async () => {
@@ -970,12 +1060,12 @@ onMounted(async () => {
     scrollToElement(document.getElementById(props.initialLineRef));
     const parts = props.initialLineRef.split('_');
     if (parts.length >= 4) {
-      navigateTo(Number.parseInt(parts[1], 10), Number.parseInt(parts[3], 10));
+      goToInitialPosition(Number.parseInt(parts[1], 10), Number.parseInt(parts[3], 10));
     }
     await nextTick();
     computeScriptBoundaries();
   } else {
-    navigateTo(1, 0);
+    goToInitialPosition(1, 0);
   }
 
   fullLoad.value = true;
@@ -1000,6 +1090,8 @@ watch(
 );
 
 onUnmounted(() => {
+  unmounted = true;
+  if (retryTimer) clearTimeout(retryTimer);
   footerResizeObserver?.disconnect();
   window.removeEventListener('keydown', handleKeyPress);
   const scriptContainer = document.getElementById('script-container');

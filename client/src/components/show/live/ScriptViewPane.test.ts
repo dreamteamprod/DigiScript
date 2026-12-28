@@ -1,0 +1,272 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h } from 'vue';
+import { mount, type VueWrapper } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import ScriptViewPane from './ScriptViewPane.vue';
+import { makeLine } from './liveViewerTestUtils';
+import { AlertStub, ModalStub, layoutStubs } from '../config/script/testStubs';
+import { useScriptStore } from '@/stores/script';
+import { useShowStore } from '@/stores/show';
+import { useUserStore } from '@/stores/user';
+
+const sendObj = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useWebSocket', () => ({ useWebSocket: () => ({ sendObj }) }));
+
+/** Just enough of a line viewer: the pane finds lines by id and class, and listens to them. */
+const LineStub = defineComponent({
+  props: { line: { type: Object, required: true } },
+  emits: ['last-line-change', 'first-line-change'],
+  render() {
+    return h('div', this.line.line_parts[0].line_text);
+  },
+});
+
+const page = (number: number) => [
+  makeLine(number * 10, 1, `Page ${number} first`, number),
+  makeLine(number * 10 + 1, 1, `Page ${number} second`, number),
+];
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+describe('ScriptViewPane page loading', () => {
+  let wrapper: VueWrapper;
+  let errors: unknown[];
+  /** How many more times each page is to fail. */
+  let failures: Record<number, number>;
+  let requests: number[];
+  let compiled: Record<string, unknown> | null;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setActivePinia(createPinia());
+    errors = [];
+    failures = {};
+    requests = [];
+    compiled = null;
+    sendObj.mockClear();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'http://localhost');
+      if (url.pathname.endsWith('/compiled')) {
+        return compiled ? json(compiled) : json({}, 404);
+      }
+      const number = Number(url.searchParams.get('page'));
+      requests.push(number);
+      if (failures[number]) {
+        failures[number] -= 1;
+        return json({}, 500);
+      }
+      return json({ page: number, lines: page(number) });
+    });
+  });
+
+  afterEach(() => {
+    wrapper.unmount();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function mountPane(maxPage: number, props: Record<string, unknown> = {}) {
+    const scriptStore = useScriptStore();
+    const showStore = useShowStore();
+    const userStore = useUserStore();
+    vi.spyOn(userStore, 'getCurrentUser').mockResolvedValue(undefined as never);
+    for (const action of [
+      'getSceneList',
+      'getCharacterList',
+      'getCharacterGroupList',
+      'getCueTypes',
+    ] as const) {
+      vi.spyOn(showStore, action).mockResolvedValue(undefined as never);
+    }
+    vi.spyOn(scriptStore, 'loadCues').mockResolvedValue(true);
+    vi.spyOn(scriptStore, 'getCuts').mockResolvedValue(true);
+    vi.spyOn(scriptStore, 'getStageDirectionStyles').mockResolvedValue(true);
+    vi.spyOn(scriptStore, 'getMaxPage').mockImplementation(async () => {
+      scriptStore.maxPage = maxPage;
+      return true;
+    });
+
+    wrapper = mount(ScriptViewPane, {
+      attachTo: document.body,
+      props: {
+        isScriptFollowing: false,
+        isScriptLeader: true,
+        sessionFollowData: {},
+        initialLineRef: null,
+        intervalActive: false,
+        scriptMode: 1,
+        stageManagerMode: false,
+        showCurrentCueFooter: false,
+        ...props,
+      },
+      global: {
+        config: { errorHandler: (error) => errors.push(error) },
+        stubs: {
+          ...layoutStubs,
+          BAlert: AlertStub,
+          BModal: ModalStub,
+          ScriptLineViewer: LineStub,
+          BSpinner: true,
+          BForm: true,
+          BFormGroup: true,
+          BFormInput: true,
+          BFormSelect: true,
+          BFormInvalidFeedback: true,
+          BFormText: true,
+          BTabs: true,
+          BTab: true,
+          CueGroupForm: true,
+        },
+      },
+    });
+    await settle();
+  }
+
+  /** Let requests resolve and the pane's short scroll timers run. */
+  const settle = () => vi.advanceTimersByTimeAsync(100);
+
+  const notices = () => wrapper.findAll('.failed-page-notice').map((n) => n.text());
+  const currentLine = () => wrapper.find('.current-line').attributes('id');
+
+  async function press(key: string) {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    await settle();
+  }
+
+  it('stops loading when every page is held, even if the script fits on screen', async () => {
+    compiled = { 1: page(1) };
+    // Everything is above the bottom of the view, so no line is ever the last one on screen
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(1000);
+    let reads = 0;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => {
+      reads += 1;
+      if (reads > 500) throw new Error('Still loading pages');
+      return new DOMRect();
+    });
+    await mountPane(5);
+
+    wrapper.findAllComponents(LineStub)[0].vm.$emit('last-line-change', 1, 0);
+    await settle();
+
+    expect(errors).toEqual([]);
+    expect(requests).toEqual([2, 3, 4, 5]);
+  });
+
+  it('says where a page failed to load, and asks for it until it arrives', async () => {
+    failures = { 2: 2 };
+    await mountPane(3);
+
+    expect(notices()).toEqual(['Page 2 could not be loaded. Retrying…']);
+    expect(wrapper.text()).toMatch(/Page 1 second.*Page 2 could not.*Page 3 first/s);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(requests).toEqual([1, 2, 3, 2]);
+    expect(notices()).toHaveLength(1);
+
+    // The wait grows after each failure
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(requests).toEqual([1, 2, 3, 2]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(requests).toEqual([1, 2, 3, 2, 2]);
+    expect(notices()).toEqual([]);
+    expect(wrapper.text()).toContain('Page 2 first');
+  });
+
+  it('retries a page which failed when scrolling back', async () => {
+    compiled = { 3: page(3) };
+    failures = { 2: 1 };
+    await mountPane(3);
+
+    wrapper.findAllComponents(LineStub)[0].vm.$emit('first-line-change', 3, 0, null);
+    await settle();
+    expect(notices()).toEqual(['Page 2 could not be loaded. Retrying…']);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(notices()).toEqual([]);
+    expect(wrapper.text()).toContain('Page 2 first');
+  });
+
+  it('stops asking once the view has gone', async () => {
+    failures = { 2: 99 };
+    await mountPane(2);
+
+    wrapper.unmount();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(requests).toEqual([1, 2]);
+  });
+
+  it('does not let the leader move past a page which has not arrived', async () => {
+    failures = { 2: 1 };
+    await mountPane(3);
+
+    await press('ArrowDown');
+    await press('ArrowDown');
+    await press('PageDown');
+    expect(currentLine()).toBe('page_1_line_1');
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(currentLine()).toBe('page_1_line_1');
+    await press('ArrowDown');
+    expect(currentLine()).toBe('page_2_line_0');
+  });
+
+  it('moves the leader to where the show is once that page arrives', async () => {
+    failures = { 2: 1 };
+    await mountPane(3, { initialLineRef: 'page_2_line_1' });
+    sendObj.mockClear();
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(currentLine()).toBe('page_2_line_1');
+    expect(sendObj).toHaveBeenCalledWith(expect.objectContaining({ OP: 'SCRIPT_SCROLL' }));
+  });
+
+  it('holds the leader on a failed first page', async () => {
+    failures = { 1: 1 };
+    await mountPane(2);
+
+    await press('ArrowDown');
+    await press('PageDown');
+    expect(wrapper.find('.current-line').exists()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(currentLine()).toBe('page_1_line_0');
+  });
+
+  it("takes a follower to the leader's line once its page arrives", async () => {
+    failures = { 2: 1 };
+    await mountPane(2, { isScriptFollowing: true, isScriptLeader: false });
+    await wrapper.setProps({ sessionFollowData: { current_line: 'page_2_line_1' } });
+    sendObj.mockClear();
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(currentLine()).toBe('page_2_line_1');
+    expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current line still when a page arrives above it', async () => {
+    failures = { 1: 1 };
+    await mountPane(2, { initialLineRef: 'page_2_line_0' });
+    const container = document.getElementById('script-container')!;
+    let scrollTop = 0;
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => (scrollTop = value),
+    });
+    // Each line or notice is 100px tall, in document order
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element
+    ) {
+      const rows = [...container.querySelectorAll('.script-item, .failed-page-notice')];
+      return new DOMRect(0, Math.max(rows.indexOf(this), 0) * 100 - scrollTop);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    // The notice (one row) became page 1's two lines
+    expect(scrollTop).toBe(100);
+  });
+});
