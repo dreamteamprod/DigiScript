@@ -34,6 +34,7 @@ from utils.script.line_order import (
     load_page,
     page_neighbours,
 )
+from utils.show.script_lines import moved_line_error
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import (
@@ -206,6 +207,7 @@ class ScriptController(BaseAPIController):
                     return
 
                 new_lines = []
+                corrected = []
                 for line in escape.json_decode(self.request.body):
                     # Validate each line before we do anything with it
                     valid_status, valid_reason = self._validate_line(show, line, page)
@@ -217,6 +219,8 @@ class ScriptController(BaseAPIController):
 
                     association, _ = create_new_line(session, revision, line, None)
                     new_lines.append(association)
+                    if association.line.act_id != line["act_id"]:
+                        corrected.append(association)
 
                 try:
                     before_id, after_id = page_neighbours(
@@ -228,6 +232,12 @@ class ScriptController(BaseAPIController):
                     self._log_line_order_error(revision.id, page, exc)
                     self.set_status(400)
                     await self.finish({"message": str(exc)})
+                    return
+
+                if error := moved_line_error(session, show.id, corrected):
+                    session.rollback()
+                    self.set_status(409)
+                    await self.finish({"message": error})
                     return
 
                 # Update the revision edit time
@@ -417,6 +427,7 @@ class ScriptController(BaseAPIController):
                 page_lines: List[ScriptLineRevisionAssociation] = []
                 removed_line_ids = []
                 removed_cue_ids = []
+                corrected: List[ScriptLineRevisionAssociation] = []
                 for index, line in enumerate(lines):
                     is_new = line.get("id") is None
                     if not is_new:
@@ -460,6 +471,8 @@ class ScriptController(BaseAPIController):
                         removed_line_ids.append(association.line_id)
                         self._replace_line(session, revision, association, line)
                     page_lines.append(association)
+                    if association.line.act_id != line["act_id"]:
+                        corrected.append(association)
 
                 session.flush()
                 try:
@@ -471,6 +484,12 @@ class ScriptController(BaseAPIController):
                     await self.finish({"message": str(exc)})
                     return
                 session.flush()
+
+                if error := moved_line_error(session, show.id, corrected):
+                    session.rollback()
+                    self.set_status(409)
+                    await self.finish({"message": error})
+                    return
 
                 # Only now that nothing links to them can replaced lines be removed
                 for line_id in removed_line_ids:

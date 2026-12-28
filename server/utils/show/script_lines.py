@@ -16,7 +16,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.session import Session as ClientSession
-from models.show import Scene
+from models.show import Act, Scene
 
 
 if TYPE_CHECKING:
@@ -205,6 +205,50 @@ def order_reversal_error(
         f"revision{plural} {numbers} has lines in {entry_type} {earlier} before "
         f"lines in {entry_type} {later}"
     )
+
+
+def moved_line_error(
+    session: Session,
+    show_id: int,
+    corrected: list[ScriptLineRevisionAssociation],
+) -> str | None:
+    """
+    Check lines whose act was corrected to their scene's when they were saved.
+
+    The sender had the scene in another act, so where it put the line may no longer
+    make sense. Only corrected lines are checked, so that a script which is already
+    out of order can still be saved.
+
+    :param session: Database session
+    :param show_id: ID of the show
+    :param corrected: The corrected lines' associations, linked into the script
+    :returns: Why they can't be saved, or None if the acts are still in order
+    """
+    if not corrected:
+        return None
+    order = {
+        act.id: act.previous_act_id
+        for act in session.scalars(select(Act).where(Act.show_id == show_id))
+    }
+
+    def act_of(line_id: int | None) -> int | None:
+        line = session.get(ScriptLine, line_id) if line_id else None
+        return line.act_id if line else None
+
+    for association in corrected:
+        line = association.line
+        previous = act_of(association.previous_line_id)
+        following = act_of(association.next_line_id)
+        if _comes_before(order, line.act_id, previous) or _comes_before(
+            order, following, line.act_id
+        ):
+            scene = session.get(Scene, line.scene_id)
+            return (
+                f"Scene {scene.name} is now in {scene.act.name}, so the line in it "
+                f"on page {line.page} would leave the acts out of order. Move that "
+                "line to another scene, then save again"
+            )
+    return None
 
 
 def lines_in_use_error(

@@ -696,6 +696,70 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
         chain = self.stored_script()[0][self.revision_id]
         self.assertEqual([(self.acts["2"], self.scenes["Y"])], [c[1:] for c in chain])
 
+    def _assert_save_refused(self, response, before):
+        self.assertEqual(409, response.code, response.body)
+        message = tornado.escape.json_decode(response.body)["message"]
+        self.assertIn("Scene Y is now in Act 2", message)
+        self.assertEqual(before, self.stored_script())
+
+    def test_stale_classic_edit_cannot_put_the_acts_out_of_order(self):
+        self.write_page(("1", "X"), ("1", "X"))
+        first, second = self.current_line_ids()
+        self.assertEqual(200, self._move("Y", "2").code)
+        before = self.stored_script()
+
+        # A new line between two of act 1, in the scene the editor had on that act
+        response = self.edit_page(
+            [
+                self.line("1", "X", line_id=first),
+                self.line("1", "Y"),
+                self.line("1", "X", line_id=second),
+            ],
+            [1],
+        )
+
+        self._assert_save_refused(response, before)
+
+    def test_stale_classic_edit_is_checked_against_the_next_page(self):
+        self.write_page(("1", "X"))
+        self.write_page(("1", "X"), page=2)
+        first = self.current_line_ids()[0]
+        self.assertEqual(200, self._move("Y", "2").code)
+        before = self.stored_script()
+
+        response = self.edit_page(
+            [self.line("1", "X", line_id=first), self.line("1", "Y")], [1]
+        )
+
+        self._assert_save_refused(response, before)
+
+    def test_stale_classic_new_page_cannot_put_the_acts_out_of_order(self):
+        self.write_page(("1", "X"))
+        self.assertEqual(200, self._move("Y", "2").code)
+        before = self.stored_script()
+
+        response = self.request(
+            "POST",
+            "/api/v1/show/script?page=2",
+            [self.line("1", "Y", 2), self.line("1", "X", 2)],
+        )
+
+        self._assert_save_refused(response, before)
+
+    def test_a_script_already_out_of_order_can_still_be_saved(self):
+        self.write_page(("2", "Z"), ("1", "X"))
+        first, second = self.current_line_ids()
+
+        response = self.edit_page(
+            [
+                self.line("2", "Z", line_id=first),
+                self.line("1", "X", line_id=second, text="Changed"),
+            ],
+            [1],
+        )
+
+        self.assertEqual(200, response.code, response.body)
+
     def test_move_and_delete_refused_while_a_room_has_unsaved_edits(self):
         manager = self._app.room_manager
         room = self.io_loop.run_sync(
