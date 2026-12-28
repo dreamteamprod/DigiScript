@@ -1022,9 +1022,9 @@ test('warns editors while the draft cannot be backed up, until it is saved (#176
       character: 'Alice',
       text: 'A line which cannot be backed up',
     });
-    await expect(warning).toContainText('The server cannot back up this draft', {
-      timeout: 75_000,
-    });
+    // Visibility first: the closed alert is already in the page, text and all
+    await expect(warning).toBeVisible({ timeout: 75_000 });
+    await expect(warning).toContainText('The server cannot back up this draft');
     await docShot(page, 'config_show/script_collab_checkpoint_warning');
 
     // Someone arriving during the failure is warned too
