@@ -3126,7 +3126,7 @@ class TestRejectedRequestsChangeNothing(_LineOrderTestSetup):
 
         self.assertEqual(400, response.code)
         self.assertEqual(
-            "Failed to establish page line order",
+            "Failed to establish page line order on page 1",
             tornado.escape.json_decode(response.body)["message"],
         )
 
@@ -3169,7 +3169,42 @@ class TestBrokenScriptPage(ScriptedShow, DigiScriptTestCase):
     def test_get_refuses_a_page_cut_part_way(self):
         self.set_links(0, next_line_id=None)
 
-        self.assertEqual(400, self.get_page().code)
+        response = self.get_page()
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(1, tornado.escape.json_decode(response.body)["broken_page"])
+
+    def test_partial_get_keeps_the_runs_of_a_cut_page_together(self):
+        """A line inserted mid-page has the highest id, but still leads its run."""
+        first, second, third = self.line_ids
+        self.assertEqual(
+            200,
+            self.request(
+                "PATCH",
+                "/api/v1/show/script?page=1",
+                {
+                    "page": [
+                        self.line("1", "X", line_id=first),
+                        self.line("1", "X", text="New"),
+                        self.line("1", "X", line_id=second),
+                        self.line("1", "X", line_id=third),
+                    ],
+                    "status": {
+                        "added": [],
+                        "updated": [],
+                        "deleted": [],
+                        "inserted": [1],
+                    },
+                },
+            ).code,
+        )
+        order = self.current_line_ids()
+        self.set_links(0, next_line_id=None)
+
+        response = self.request("GET", "/api/v1/show/script?page=1&partial=true")
+
+        lines = tornado.escape.json_decode(response.body)["lines"]
+        self.assertEqual(order, [line["id"] for line in lines])
 
     def test_get_refuses_a_page_which_loops_with_no_first_line(self):
         self.set_links(0, previous_line_id=self.line_ids[2])

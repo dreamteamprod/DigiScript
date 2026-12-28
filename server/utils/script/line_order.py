@@ -30,7 +30,7 @@ class LineOrderError(ValueError):
     """
 
     def __init__(self, message: str, page: int | None = None):
-        super().__init__(message)
+        super().__init__(message if page is None else f"{message} on page {page}")
         self.page = page
 
 
@@ -129,9 +129,9 @@ def load_page(
 
 
 def check_pages(session: Session, revision_id: int) -> None:
-    """Make sure every page of a revision can be read.
+    """Make sure every page of a revision can be read, as compiling needs.
 
-    This is what compiling needs, and is less than ``check_revision`` asks for.
+    A different test from ``check_revision``: it checks each page on its own.
 
     :raises LineOrderError: For the first page which can't be.
     """

@@ -102,6 +102,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
         self._db: DigiSQLAlchemy = models.db
         self.jwt_service: JWTService = None
         self._migration_warnings: List[str] = []
+        self._compiled_script_warnings: List[str] = []
         self.room_manager: Optional[RoomManager] = None
         self.version_checker: Optional[VersionChecker] = None
         self.telemetry_service: Optional[TelemetryService] = None
@@ -457,16 +458,28 @@ class DigiScriptServer(PrometheusMixIn, Application):
         """
         with self._db.sessionmaker() as session:
             for compiled_script in session.scalars(select(CompiledScript)).all():
+                revision_id = compiled_script.revision_id
                 try:
-                    check_pages(session, compiled_script.revision_id)
+                    check_pages(session, revision_id)
                 except LineOrderError as exc:
-                    get_logger().warning(
-                        f"Removing compiled script for revision "
-                        f"{compiled_script.revision_id}: page {exc.page} is broken"
+                    message = (
+                        f"Removing compiled script for revision {revision_id}: "
+                        f"page {exc.page} is broken"
                     )
-                    # The tidy-up below removes its file, which is now unreferenced
+                    get_logger().warning(message)
+                    self._compiled_script_warnings.append(message)
+                    # __init__ runs the compiled script tidy-up after this, which
+                    # removes the now unreferenced file
                     session.delete(compiled_script)
-            session.commit()
+                    session.commit()
+                except Exception:
+                    # Tidying a cache must never stop the server from starting
+                    message = (
+                        f"Unable to check compiled script for revision {revision_id}"
+                    )
+                    get_logger().exception(message)
+                    self._compiled_script_warnings.append(message)
+                    session.rollback()
 
     @property
     def _alembic_config(self):
@@ -565,10 +578,14 @@ class DigiScriptServer(PrometheusMixIn, Application):
         await self.start_version_checker()
         await self.start_telemetry_service()
 
-    def _replay_migration_warnings(self):
+    def _replay_startup_warnings(self):
+        """Log again what was found before the log handlers were attached."""
         for message in self._migration_warnings:
             get_logger().warning(f"Database migration: {message}")
         self._migration_warnings.clear()
+        for message in self._compiled_script_warnings:
+            get_logger().warning(message)
+        self._compiled_script_warnings.clear()
 
     async def _configure_logging(self):
         get_logger().info("Reconfiguring logging!")
@@ -620,7 +637,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
             enable_db_logging=use_db_logging,
         )
 
-        self._replay_migration_warnings()
+        self._replay_startup_warnings()
 
     def _configure_rbac(self):
         self._db.register_delete_hook(self.rbac.rbac_db.check_object_deletion)

@@ -86,7 +86,7 @@ class ScriptController(BaseAPIController):
                     # doubtful order is better than none of it
                     if self.get_query_argument("partial", None) != "true":
                         self.set_status(400)
-                        self.finish({"message": str(error)})
+                        self.finish({"message": str(error), "broken_page": page})
                         return
                 response = {
                     "lines": [line_schema.dump(a.line) for a in associations],
