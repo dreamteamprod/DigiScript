@@ -8,6 +8,7 @@ from tornado.web import HTTPError
 from controllers.api.constants import (
     ERROR_COLLAB_EDITING_ENABLED,
     ERROR_LIVE_SESSION,
+    ERROR_NO_SHOW_LOADED,
     ERROR_SCRIPT_DRAFT_ACTIVE,
 )
 from digi_server.settings import COLLAB_EDITING_SETTING
@@ -23,7 +24,9 @@ def requires_show(
     @functools.wraps(method)
     def wrapper(self: BaseController, *args, **kwargs):
         if not self.get_current_show():
-            raise HTTPError(400, log_message="No show loaded")
+            self.set_status(400)
+            self.finish({"message": ERROR_NO_SHOW_LOADED})
+            return None
         return method(self, *args, **kwargs)
 
     return wrapper

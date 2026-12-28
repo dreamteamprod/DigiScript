@@ -168,10 +168,13 @@ def order_reversal(
     numbers = []
     for revision in revisions:
         seen: dict[int, None] = {}
+        last = None
         for line in _lines_in_order(session, revision.id):
             later = getattr(line, line_column)
-            if later not in after:
+            # A run of lines in one act or scene adds no new pairs after its first
+            if later not in after or later == last:
                 continue
+            last = later
             for earlier in seen:
                 pair = (earlier, later)
                 if (
@@ -207,6 +210,18 @@ def order_reversal_error(
     )
 
 
+def _act_order(session: Session, show_id: int) -> dict[int, int | None]:
+    """
+    Read which act each act of a show follows.
+
+    :param session: Database session
+    :param show_id: ID of the show
+    :returns: The act each act follows
+    """
+    acts = session.scalars(select(Act).where(Act.show_id == show_id))
+    return {act.id: act.previous_act_id for act in acts}
+
+
 def moved_line_error(
     session: Session,
     show_id: int,
@@ -226,10 +241,7 @@ def moved_line_error(
     """
     if not corrected:
         return None
-    order = {
-        act.id: act.previous_act_id
-        for act in session.scalars(select(Act).where(Act.show_id == show_id))
-    }
+    order = _act_order(session, show_id)
 
     def act_of(line_id: int | None) -> int | None:
         line = session.get(ScriptLine, line_id) if line_id else None
@@ -249,6 +261,46 @@ def moved_line_error(
                 "line to another scene, then save again"
             )
     return None
+
+
+def page_start_error(
+    session: Session,
+    show_id: int,
+    first: ScriptLineRevisionAssociation,
+    old_first_act_id: int | None,
+) -> str | None:
+    """
+    Check that a saved page doesn't start in an earlier act than the page before ends.
+
+    Pages are saved one at a time and in order, so a line which was acceptable with
+    nothing after it can be followed by one from an editor which didn't know it had
+    changed act. The page after isn't checked, as it may be about to be saved too.
+
+    :param session: Database session
+    :param show_id: ID of the show
+    :param first: The page's first line, linked into the script
+    :param old_first_act_id: The act the page started in before, or None if it's new
+    :returns: Why it can't be saved, or None if it can
+    """
+    previous = (
+        session.get(ScriptLine, first.previous_line_id)
+        if first.previous_line_id
+        else None
+    )
+    if not previous:
+        return None
+    order = _act_order(session, show_id)
+    # A script which was already out of order here can still be edited
+    if _comes_before(order, old_first_act_id, previous.act_id):
+        return None
+    if not _comes_before(order, first.line.act_id, previous.act_id):
+        return None
+    return (
+        f"The lines on page {first.line.page} would start in "
+        f"{session.get(Act, first.line.act_id).name}, after lines in "
+        f"{session.get(Act, previous.act_id).name} on the page before. Move them to "
+        "a scene in that act or a later one, then save again"
+    )
 
 
 def lines_in_use_error(

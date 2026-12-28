@@ -128,6 +128,7 @@ ERROR_CUT_LOCK_NOT_HELD = (
     "Cuts can only be saved while you are cutting the script. Reload the page if "
     "this keeps happening."
 )
+ERROR_NO_SHOW_LOADED = "No show loaded"
 ERROR_LIVE_SESSION = "Current session in progress"
 ERROR_SCRIPT_DRAFT_ACTIVE = (
     "409 cannot modify script while collaborative edit in progress"

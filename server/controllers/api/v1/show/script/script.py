@@ -34,7 +34,7 @@ from utils.script.line_order import (
     load_page,
     page_neighbours,
 )
-from utils.show.script_lines import moved_line_error
+from utils.show.script_lines import moved_line_error, page_start_error
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import (
@@ -234,7 +234,10 @@ class ScriptController(BaseAPIController):
                     await self.finish({"message": str(exc)})
                     return
 
-                if error := moved_line_error(session, show.id, corrected):
+                error = moved_line_error(session, show.id, corrected)
+                if not error and new_lines:
+                    error = page_start_error(session, show.id, new_lines[0], None)
+                if error:
                     session.rollback()
                     self.set_status(409)
                     await self.finish({"message": error})
@@ -424,6 +427,7 @@ class ScriptController(BaseAPIController):
                     await self.finish({"message": str(exc)})
                     return
 
+                old_first_act_id = stored[0].line.act_id if stored else None
                 page_lines: List[ScriptLineRevisionAssociation] = []
                 removed_line_ids = []
                 removed_cue_ids = []
@@ -485,7 +489,12 @@ class ScriptController(BaseAPIController):
                     return
                 session.flush()
 
-                if error := moved_line_error(session, show.id, corrected):
+                error = moved_line_error(session, show.id, corrected)
+                if not error and page_lines:
+                    error = page_start_error(
+                        session, show.id, page_lines[0], old_first_act_id
+                    )
+                if error:
                     session.rollback()
                     self.set_status(409)
                     await self.finish({"message": error})

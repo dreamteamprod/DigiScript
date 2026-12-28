@@ -145,6 +145,20 @@ test('delete button is disabled for the currently loaded show', async () => {
   await expect(loadedRow.locator('button:has-text("Delete")')).toBeDisabled();
 });
 
+test('says why the server refused to load or delete a show', async () => {
+  const targetRow = page.locator('tr', {
+    has: page.locator('td:has-text("E2E Show to Delete")'),
+  });
+  await expectRejectedToast(page, '/api/v1/settings', 'PATCH', async () => {
+    await targetRow.locator('button:has-text("Load Show")').click();
+  });
+  await expectRejectedToast(page, '/api/v1/show?id=*', 'DELETE', async () => {
+    await targetRow.locator('button:has-text("Delete")').click();
+    await confirmDialog(page);
+  });
+  await expect(targetRow).toBeVisible();
+});
+
 test('can delete a show', async () => {
   const targetRow = page.locator('tr', {
     has: page.locator('td:has-text("E2E Show to Delete")'),

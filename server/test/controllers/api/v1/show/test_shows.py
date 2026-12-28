@@ -692,6 +692,9 @@ class TestShowDeletionController(DigiScriptTestCase):
         show_b_id = self._create_show()
         response = self._delete(show_b_id)
         self.assertEqual(400, response.code)
+        self.assertEqual(
+            "No show loaded", tornado.escape.json_decode(response.body)["message"]
+        )
 
     def test_delete_show_with_live_session(self):
         """Deleting while a live session is active on the loaded show returns 409."""

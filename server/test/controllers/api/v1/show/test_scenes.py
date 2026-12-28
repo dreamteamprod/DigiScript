@@ -7,6 +7,7 @@ from sqlalchemy import select
 from tornado.testing import gen_test
 
 from digi_server.logger import get_logger
+from models.script import ScriptLine
 from models.script_draft import ScriptDraft
 from models.session import Session as ClientSession
 from models.session import ShowSession
@@ -440,6 +441,22 @@ class TestSceneChains(DigiScriptTestCase):
         with self._app.get_db().sessionmaker() as session:
             self.assertEqual(self.act_1, session.get(Scene, self.scenes["B"]).act_id)
 
+    def test_move_into_forked_act(self):
+        self.assertEqual(200, self._edit("C", self.act_2, "D").code)
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                Scene(
+                    show_id=session.get(Act, self.act_2).show_id,
+                    act_id=self.act_2,
+                    name="F",
+                    previous_scene_id=self.scenes["D"],
+                )
+            )
+
+        response = self._edit("B", self.act_2)
+
+        self.assertEqual(200, response.code, response.body)
+
     def test_oversized_id_rejected(self):
         self.assertEqual(400, self._edit("B", 2**64).code)
 
@@ -745,6 +762,84 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
         )
 
         self._assert_save_refused(response, before)
+
+    def _add_scene_w(self):
+        """A third scene of act 1, following "Y"."""
+        with self._app.get_db().sessionmaker() as session:
+            scene = Scene(
+                show_id=self.show_id,
+                act_id=self.acts["1"],
+                name="W",
+                previous_scene_id=self.scenes["Y"],
+            )
+            session.add(scene)
+            session.flush()
+            self.scenes["W"] = scene.id
+
+    def test_stale_classic_save_cannot_put_the_acts_out_of_order_across_pages(self):
+        self._add_scene_w()
+        self.write_page(("1", "X"))
+        first = self.current_line_ids()[0]
+        self.assertEqual(200, self._move("Y", "2").code)
+        # Nothing follows the corrected line yet, so this page is in order
+        response = self.edit_page(
+            [self.line("1", "X", line_id=first), self.line("1", "Y")], [1]
+        )
+        self.assertEqual(200, response.code, response.body)
+        before = self.stored_script()
+
+        response = self.request(
+            "POST", "/api/v1/show/script?page=2", [self.line("1", "W", 2)]
+        )
+
+        self._assert_refused(response, "page 2 would start in Act 1")
+        self.assertEqual(before, self.stored_script())
+
+    def test_an_edit_cannot_start_a_page_in_an_earlier_act(self):
+        self.write_page(("2", "Z"))
+        self.write_page(("2", "Z"), page=2)
+        second = self.current_line_ids()[1]
+        before = self.stored_script()
+
+        response = self.edit_page([self.line("1", "X", 2, line_id=second)], [0], page=2)
+
+        self._assert_refused(response, "page 2 would start in Act 1")
+        self.assertEqual(before, self.stored_script())
+
+    def test_a_page_already_starting_in_an_earlier_act_can_still_be_edited(self):
+        self.write_page(("2", "Z"))
+        with self._app.get_db().sessionmaker() as session:
+            line = session.scalar(select(ScriptLine))
+            # Writing page 2 in act 1 would now be refused, so write it first
+            line.act_id, line.scene_id = self.acts["1"], self.scenes["X"]
+        self.write_page(("1", "X"), page=2)
+        with self._app.get_db().sessionmaker() as session:
+            line = session.get(ScriptLine, self.current_line_ids()[0])
+            line.act_id, line.scene_id = self.acts["2"], self.scenes["Z"]
+        second = self.current_line_ids()[1]
+
+        response = self.edit_page(
+            [self.line("1", "X", 2, text="Changed", line_id=second)], [0], page=2
+        )
+
+        self.assertEqual(200, response.code, response.body)
+
+    def test_an_act_break_can_move_back_across_pages(self):
+        self.write_page(("1", "X"), ("1", "X"))
+        self.write_page(("1", "X"), page=2)
+        first, second, third = self.current_line_ids()
+
+        # Page 1 is saved while page 2 still holds the earlier act
+        response = self.edit_page(
+            [
+                self.line("1", "X", line_id=first),
+                self.line("2", "Z", line_id=second),
+            ],
+            [1],
+        )
+        self.assertEqual(200, response.code, response.body)
+        response = self.edit_page([self.line("2", "Z", 2, line_id=third)], [0], page=2)
+        self.assertEqual(200, response.code, response.body)
 
     def test_a_script_already_out_of_order_can_still_be_saved(self):
         self.write_page(("2", "Z"), ("1", "X"))
