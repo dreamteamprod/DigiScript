@@ -294,6 +294,24 @@ test('cut mode recovers when a status refresh fails', async () => {
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
 });
 
+test('reloading while cutting returns to cut mode', async () => {
+  await page.click('button:has-text("Cuts")');
+  // Stop Cutting shows at once. Reloading before the cuts have loaded cuts that load off,
+  // and a failed load releases the lock
+  await expect(firstRow(page).locator('.viewable-line-cut').first()).toBeVisible({
+    timeout: 10_000,
+  });
+
+  await page.reload();
+  await waitForAppReady(page);
+
+  await expect(firstRow(page).locator('.viewable-line-cut').first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.click('button:has-text("Stop Cutting")');
+  await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
 test('closing the editor while it loads does not join the draft room', async ({ browser }) => {
   const ctx3 = await newContext(browser);
   const page3 = await ctx3.newPage();

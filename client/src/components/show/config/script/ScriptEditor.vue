@@ -481,6 +481,8 @@ function requestEdit(): void {
   // same lock, but cut mode itself shows that it is wanted
   if (sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: {} })) {
     scriptConfigStore.releaseUnconfirmed = false;
+    scriptConfigStore.editReleaseUnconfirmed = false;
+    scriptConfigStore.editRequested = true;
   }
 }
 
@@ -516,6 +518,7 @@ async function stopEditing(): Promise<boolean> {
   editingLines.value.clear();
   clearSelection();
   resetCuts();
+  scriptConfigStore.editRequested = false;
   scriptConfigStore.setCutMode(false);
   scriptConfigStore.setEditStatus({
     canRequestEdit: scriptConfigStore.editStatus.canRequestEdit,

@@ -1,12 +1,13 @@
 import os
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from tornado import escape
 from tornado.web import MissingArgumentError
 
 from controllers.api.constants import (
     ERROR_DESCRIPTION_MISSING,
+    ERROR_REVISION_CHANGE_LOCKED,
     ERROR_ROOM_OPEN_LOAD,
     ERROR_ROOM_OPEN_OR_DRAFT,
     ERROR_SCRIPT_NOT_FOUND,
@@ -23,6 +24,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
+from models.session import Session
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import ScriptRevisionsSchema
@@ -57,6 +59,24 @@ def _revision_is_locked(session, application, rev_id: int) -> bool:
         if room and room.revision_id == rev_id and room.is_in_use:
             return True
     return False
+
+
+def _script_lock_held(session) -> bool:
+    """Return True if any client holds the script's edit or cut lock.
+
+    Cuts, and the classic editor's pages, are saved to whichever revision is current
+    when they arrive, so it must not change under whoever is holding the lock (#1689).
+    This is kept apart from :func:`_revision_is_locked`, which also tells the client
+    which revisions have a draft.
+
+    :param session: Active SQLAlchemy session.
+    """
+    holder = session.scalar(
+        select(Session.internal_id)
+        .where(or_(Session.is_editor, Session.is_cutting))
+        .limit(1)
+    )
+    return holder is not None
 
 
 @ApiRoute("show/script/revisions", ApiVersion.V1)
@@ -148,6 +168,19 @@ class ScriptRevisionsController(BaseAPIController):
                     self.set_status(409)
                     await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
                     return
+
+                if set_as_current:
+                    # The revision being replaced, which need not be the parent
+                    if _revision_is_locked(
+                        session, self.application, script.current_revision
+                    ):
+                        self.set_status(409)
+                        await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
+                        return
+                    if _script_lock_held(session):
+                        self.set_status(409)
+                        await self.finish({"message": ERROR_REVISION_CHANGE_LOCKED})
+                        return
 
                 max_rev = session.scalar(
                     select(func.max(ScriptRevision.revision)).where(
@@ -269,6 +302,11 @@ class ScriptRevisionsController(BaseAPIController):
                 if _revision_is_locked(session, self.application, rev.id):
                     self.set_status(409)
                     await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
+                    return
+
+                if script.current_revision == rev.id and _script_lock_held(session):
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_REVISION_CHANGE_LOCKED})
                     return
 
                 changed_rev = False
@@ -395,6 +433,11 @@ class ScriptCurrentRevisionController(BaseAPIController):
                 ):
                     self.set_status(409)
                     await self.finish({"message": ERROR_ROOM_OPEN_LOAD})
+                    return
+
+                if _script_lock_held(session):
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_REVISION_CHANGE_LOCKED})
                     return
 
                 script.current_revision = new_rev.id
