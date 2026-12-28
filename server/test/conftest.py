@@ -68,7 +68,20 @@ class DigiScriptTestCase(AsyncHTTPTestCase):
                 file_pointer,
             )
 
+        # Registered before super().setUp(), which builds the app, so that it runs
+        # even if that, the test or a tearDown fails.
+        self.addCleanup(self._remove_alembic_version_table)
+
         super().setUp()
+
+    @staticmethod
+    def _remove_alembic_version_table():
+        # DigiScriptServer.__init__ defines an ``alembic_version`` model on the
+        # shared metadata when it creates a new database file. Drop it, so the
+        # next such app in this worker process can define it again.
+        table = models.db.metadata.tables.get("alembic_version")
+        if table is not None:
+            models.db.metadata.remove(table)
 
     def tearDown(self):
         try:
