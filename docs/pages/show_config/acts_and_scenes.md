@@ -53,6 +53,8 @@ When you delete a scene, the scenes on either side of it are joined up. If it wa
 
 You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If you leave **Previous Scene** empty, it goes at the end of the new act, or becomes its first scene if the act has none. If the new act's scene order is broken (two scenes follow the same one, or the order loops back on itself), there is no end to add it to and the move is refused: choose a **Previous Scene**, or repair that act's order first.
 
+Changing **Previous Act** or **Previous Scene** doesn't move any script lines, so a change which would make the order say the opposite of the script is refused: if the script has lines in scene A before lines in scene B, B can't be put before A in any script revision. The message names the two scenes (or acts) and the revisions. Changing the order is also refused while someone is editing the script or there is an unsaved draft. Renaming is not affected.
+
 An act's first scene can't be given a **Previous Scene** within the same act. To move another scene in front of it:
 
 1. Edit the scene you are moving and clear its **Previous Scene**.

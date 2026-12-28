@@ -562,6 +562,11 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
         return self.request("DELETE", f"/api/v1/show/scene?id={self.scenes[name]}")
 
     def _move(self, name, act, scene_name=None):
+        # As the UI does: a scene staying in its act keeps its Previous Scene
+        with self._app.get_db().sessionmaker() as session:
+            scene = session.get(Scene, self.scenes[name])
+            stays = scene.act_id == self.acts[act]
+            previous = scene.previous_scene_id if stays else None
         return self.request(
             "PATCH",
             "/api/v1/show/scene",
@@ -569,7 +574,7 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
                 "scene_id": self.scenes[name],
                 "name": scene_name or name,
                 "act_id": self.acts[act],
-                "previous_scene_id": None,
+                "previous_scene_id": previous,
             },
         )
 
@@ -798,3 +803,114 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
             self.assertEqual(
                 self.acts["1"], session.get(Scene, self.scenes["Y"]).act_id
             )
+
+
+class TestSceneReordering(ScriptedShow, DigiScriptTestCase):
+    """Reordering scenes of an act which have script lines (#1757).
+
+    Act "1" holds "X", "Y" and "W" in that order, and each test writes its own script.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.create_scripted_show()
+        with self._app.get_db().sessionmaker() as session:
+            scene = Scene(
+                show_id=self.show_id,
+                act_id=self.acts["1"],
+                name="W",
+                previous_scene_id=self.scenes["Y"],
+            )
+            session.add(scene)
+            session.flush()
+            self.scenes["W"] = scene.id
+
+    def _follow(self, name, previous, new_name=None):
+        return self.request(
+            "PATCH",
+            "/api/v1/show/scene",
+            {
+                "scene_id": self.scenes[name],
+                "name": new_name or name,
+                "act_id": self.acts["1"],
+                "previous_scene_id": self.scenes[previous] if previous else None,
+            },
+        )
+
+    def _previous(self, name):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(Scene, self.scenes[name]).previous_scene_id
+
+    def _assert_refused(self, response, fragment):
+        self.assertEqual(409, response.code, response.body)
+        self.assertIn(fragment, tornado.escape.json_decode(response.body)["message"])
+
+    def test_order_cannot_be_reversed_against_the_script(self):
+        self.write_page(("1", "Y"), ("1", "W"))
+        # Taking a scene out of the order says nothing about where it goes
+        self.assertEqual(200, self._follow("W", None).code)
+
+        self._assert_refused(
+            self._follow("Y", "W"),
+            "script revision 1 has lines in scene Y before lines in scene W",
+        )
+
+        self.assertEqual(self.scenes["X"], self._previous("Y"))
+
+    def test_reorder_refused_for_an_older_revision(self):
+        self.write_page(("1", "Y"), ("1", "W"))
+        line_ids = self.current_line_ids()
+        self.new_revision()
+        response = self.edit_page(
+            [
+                self.line("1", "X", line_id=line_ids[0]),
+                self.line("1", "X", line_id=line_ids[1]),
+            ],
+            [0, 1],
+        )
+        self.assertEqual(200, response.code, response.body)
+        self.assertEqual(200, self._follow("W", None).code)
+
+        self._assert_refused(self._follow("Y", "W"), "script revision 1 has lines")
+
+    def test_reorder_of_scenes_without_lines_is_allowed(self):
+        self.write_page(("1", "Y"))
+        self.assertEqual(200, self._follow("W", None).code)
+
+        self.assertEqual(200, self._follow("Y", "W").code)
+
+    def test_moving_an_empty_scene_cannot_drag_later_scenes_backwards(self):
+        with self._app.get_db().sessionmaker() as session:
+            scene = Scene(show_id=self.show_id, act_id=self.acts["1"], name="V")
+            session.add(scene)
+            session.flush()
+            self.scenes["V"] = scene.id
+        # "Y" has no lines, but "W" follows it
+        self.write_page(("1", "W"), ("1", "V"))
+
+        self._assert_refused(self._follow("Y", "V"), "scene W before lines in scene V")
+
+    def test_an_order_can_be_repaired(self):
+        # The stored order has "Y" before "W", which the script contradicts
+        self.write_page(("1", "W"), ("1", "Y"))
+
+        self.assertEqual(200, self._follow("W", None).code)
+        self.assertEqual(200, self._follow("Y", "W").code)
+
+    def test_rename_allowed_in_an_order_the_script_contradicts(self):
+        self.write_page(("1", "W"), ("1", "Y"))
+
+        self.assertEqual(200, self._follow("W", "Y", "Renamed").code)
+
+    def test_reorder_refused_while_the_script_has_a_draft(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path="x"))
+
+        self._assert_refused(self._follow("W", None), "unsaved draft")
+
+    def test_reorder_refused_while_the_classic_editor_is_in_use(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ClientSession(internal_id="editor", is_editor=True))
+
+        self._assert_refused(self._follow("W", None), "being edited")
+        self.assertEqual(200, self._follow("W", "Y", "Renamed").code)

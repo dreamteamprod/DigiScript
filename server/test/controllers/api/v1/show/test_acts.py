@@ -7,7 +7,7 @@ from tornado.testing import gen_test
 
 from models.script import ScriptLine
 from models.script_draft import ScriptDraft
-from models.show import Act, Show, ShowScriptType
+from models.show import Act, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
 from test.helpers.script_fixtures import ScriptedShow
@@ -451,3 +451,76 @@ class TestActScriptLines(ScriptedShow, DigiScriptTestCase):
             self.assertFalse(done, "The request did not wait for the script lock")
 
         self.assertEqual(200, (await pending).code)
+
+
+class TestActReordering(ScriptedShow, DigiScriptTestCase):
+    """Reordering acts which have script lines (#1757).
+
+    The show's acts are "1", "2" and "3" in that order, with scene "V" in act "3".
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.create_scripted_show()
+        with self._app.get_db().sessionmaker() as session:
+            act = Act(
+                show_id=self.show_id,
+                name="Act 3",
+                interval_after=False,
+                previous_act_id=self.acts["2"],
+            )
+            session.add(act)
+            session.flush()
+            scene = Scene(show_id=self.show_id, act_id=act.id, name="V")
+            session.add(scene)
+            session.flush()
+            act.first_scene_id = scene.id
+            self.acts["3"], self.scenes["V"] = act.id, scene.id
+
+    def _follow(self, name, previous, new_name=None):
+        return self.request(
+            "PATCH",
+            "/api/v1/show/act",
+            {
+                "id": self.acts[name],
+                "name": new_name or f"Act {name}",
+                "interval_after": False,
+                "previous_act_id": self.acts[previous] if previous else None,
+            },
+        )
+
+    def _assert_refused(self, response, fragment):
+        self.assertEqual(409, response.code, response.body)
+        self.assertIn(fragment, tornado.escape.json_decode(response.body)["message"])
+
+    def test_order_cannot_be_reversed_against_the_script(self):
+        self.write_page(("2", "Z"), ("3", "V"))
+        self.assertEqual(200, self._follow("3", None).code)
+
+        self._assert_refused(
+            self._follow("2", "3"),
+            "script revision 1 has lines in act Act 2 before lines in act Act 3",
+        )
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                self.acts["1"], session.get(Act, self.acts["2"]).previous_act_id
+            )
+
+    def test_reorder_of_acts_without_lines_is_allowed(self):
+        self.write_page(("2", "Z"))
+        self.assertEqual(200, self._follow("3", None).code)
+
+        self.assertEqual(200, self._follow("2", "3").code)
+
+    def test_rename_allowed_in_an_order_the_script_contradicts(self):
+        self.write_page(("3", "V"), ("2", "Z"))
+
+        self.assertEqual(200, self._follow("3", "2", "Renamed").code)
+
+    def test_reorder_refused_while_the_script_has_a_draft(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path="x"))
+
+        self._assert_refused(self._follow("3", None), "unsaved draft")
+        self.assertEqual(200, self._follow("3", "2", "Renamed").code)

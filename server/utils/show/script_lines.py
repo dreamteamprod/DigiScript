@@ -5,16 +5,24 @@ A line stores its act as well as its scene, and the act is always the scene's.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterator, Mapping
 
 from sqlalchemy import ColumnElement, or_, select
 
-from models.script import ScriptLine, ScriptLineRevisionAssociation, ScriptRevision
+from models.script import (
+    Script,
+    ScriptLine,
+    ScriptLineRevisionAssociation,
+    ScriptRevision,
+)
+from models.session import Session as ClientSession
 from models.show import Scene
 
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
+
+    from utils.script_room_manager import ScriptRoomManager
 
 
 def lines_in_act(act_id: int) -> ColumnElement[bool]:
@@ -43,6 +51,26 @@ def act_of_scene(
     return scene.act_id if scene and scene.act_id else fallback
 
 
+def script_in_use(
+    session: Session, room_manager: ScriptRoomManager, show_id: int
+) -> bool:
+    """
+    Whether anyone may hold unsaved lines of a show's script.
+
+    The classic editor's are only in the browser, so its lock is all there is to
+    check.
+
+    :param session: Database session
+    :param room_manager: The collaborative editing room manager
+    :param show_id: ID of the show
+    :returns: True if there is a draft, or someone is editing
+    """
+    if room_manager.has_open_draft(session, show_id):
+        return True
+    editors = select(ClientSession).where(ClientSession.is_editor)
+    return session.scalars(editors).first() is not None
+
+
 def revisions_with_lines(session: Session, condition: ColumnElement[bool]) -> list[int]:
     """
     Find the script revisions which hold any line matching a condition.
@@ -63,6 +91,119 @@ def revisions_with_lines(session: Session, condition: ColumnElement[bool]) -> li
             .distinct()
             .order_by(ScriptRevision.revision)
         )
+    )
+
+
+def _lines_in_order(session: Session, revision_id: int) -> Iterator[ScriptLine]:
+    """
+    Read a revision's lines in script order, by following its linked list.
+
+    :param session: Database session
+    :param revision_id: ID of the revision
+    :returns: The lines. A broken list is read as far as each of its heads reaches
+    """
+    rows = session.execute(
+        select(ScriptLineRevisionAssociation, ScriptLine)
+        .join(ScriptLine, ScriptLine.id == ScriptLineRevisionAssociation.line_id)
+        .where(ScriptLineRevisionAssociation.revision_id == revision_id)
+    ).all()
+    by_id = {association.line_id: (association, line) for association, line in rows}
+    visited = set()
+    for head, _ in rows:
+        line_id = head.line_id if head.previous_line_id is None else None
+        while line_id in by_id and line_id not in visited:
+            visited.add(line_id)
+            association, line = by_id[line_id]
+            yield line
+            line_id = association.next_line_id
+
+
+def _comes_before(previous: Mapping[int, int | None], first: int, second: int) -> bool:
+    """
+    Whether an order puts one entry somewhere before another.
+
+    :param previous: The entry each entry follows
+    :param first: ID of the act or scene which may come first
+    :param second: ID of the act or scene which may come after it
+    :returns: True if following the links back from ``second`` reaches ``first``
+    """
+    visited = set()
+    current = previous.get(second)
+    while current is not None and current not in visited:
+        if current == first:
+            return True
+        visited.add(current)
+        current = previous.get(current)
+    return False
+
+
+def order_reversal(
+    session: Session,
+    show_id: int,
+    line_column: str,
+    before: Mapping[int, int | None],
+    after: Mapping[int, int | None],
+) -> tuple[list[int], int, int] | None:
+    """
+    Find where a change of order would newly contradict a script.
+
+    Only an order which says the opposite of the script counts. Entries which an
+    order doesn't relate say nothing, as reordering passes through such states.
+
+    :param session: Database session
+    :param show_id: ID of the show
+    :param line_column: ``act_id`` or ``scene_id``, naming what is being ordered
+    :param before: The entry each act or scene follows now
+    :param after: The entry each would follow after the change
+    :returns: The numbers of the revisions concerned, and the IDs of the two entries
+        in the order the script has them, or None if the change contradicts nothing
+    """
+    revisions = session.scalars(
+        select(ScriptRevision)
+        .join(Script, Script.id == ScriptRevision.script_id)
+        .where(Script.show_id == show_id)
+        .order_by(ScriptRevision.revision)
+    ).all()
+    found: tuple[int, int] | None = None
+    numbers = []
+    for revision in revisions:
+        seen: dict[int, None] = {}
+        for line in _lines_in_order(session, revision.id):
+            later = getattr(line, line_column)
+            if later not in after:
+                continue
+            for earlier in seen:
+                pair = (earlier, later)
+                if (
+                    found in (None, pair)
+                    and _comes_before(after, later, earlier)
+                    and not _comes_before(before, later, earlier)
+                ):
+                    found = pair
+                    if revision.revision not in numbers:
+                        numbers.append(revision.revision)
+            seen[later] = None
+    return (numbers, *found) if found else None
+
+
+def order_reversal_error(
+    entry_type: str, revisions: list[int], earlier: str, later: str
+) -> str:
+    """
+    Explain why an act or scene order would contradict the script.
+
+    :param entry_type: ``act`` or ``scene``
+    :param revisions: Revision numbers which would be contradicted
+    :param earlier: Name of the one whose lines come first in the script
+    :param later: Name of the one whose lines come after them
+    :returns: The message shown to the user
+    """
+    numbers = ", ".join(str(revision) for revision in revisions)
+    plural = "s" if len(revisions) > 1 else ""
+    return (
+        f"The {entry_type} order can't be changed like this, as script "
+        f"revision{plural} {numbers} has lines in {entry_type} {earlier} before "
+        f"lines in {entry_type} {later}"
     )
 
 
