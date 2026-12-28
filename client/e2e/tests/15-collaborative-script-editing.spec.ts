@@ -296,7 +296,11 @@ test('cut mode recovers when a status refresh fails', async () => {
 
 test('reloading while cutting returns to cut mode', async () => {
   await page.click('button:has-text("Cuts")');
-  await expect(page.locator('button:has-text("Stop Cutting")')).toBeVisible({ timeout: 10_000 });
+  // Stop Cutting shows at once. Reloading before the cuts have loaded cuts that load off,
+  // and a failed load releases the lock
+  await expect(firstRow(page).locator('.viewable-line-cut').first()).toBeVisible({
+    timeout: 10_000,
+  });
 
   await page.reload();
   await waitForAppReady(page);
