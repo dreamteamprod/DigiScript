@@ -369,46 +369,52 @@ describe('ScriptEditor', () => {
   });
 
   describe('damaged pages', () => {
-    it('steps onto one with Next, saying it is damaged', async () => {
-      seedSavedPage(1, [makeLine(1)]);
+    /** Mount on `start`, with page 2 refused as damaged. */
+    async function mountBeside(start: number): Promise<VueWrapper> {
+      localStorage.setItem('scriptEditPage', String(start));
+      seedSavedPage(start, [makeLine(1)]);
       const scriptStore = useScriptStore();
       vi.mocked(scriptStore.loadScriptPage).mockImplementation(async (page) => {
         if (page !== 2) return true;
         scriptStore.damagedPages = [2];
         return false;
       });
-      const w = await mountEditor();
+      return mountEditor();
+    }
 
+    const press = async (w: VueWrapper, text: string) => {
       await w
         .findAll('button')
-        .find((b) => b.text() === 'Next Page')!
+        .find((b) => b.text() === text)!
         .trigger('click');
       await flushPromises();
+    };
+
+    afterEach(() => localStorage.removeItem('scriptEditPage'));
+
+    it.each([
+      [1, 'Next Page'],
+      [3, 'Prev Page'],
+    ])('steps from page %i onto one with %s, saying it is damaged', async (start, text) => {
+      const w = await mountBeside(start);
+
+      await press(w, text);
 
       expect(w.text()).toContain('Current Page: 2');
       expect(w.text()).toContain('Page 2 is damaged');
     });
 
-    it('steps back onto one with Previous', async () => {
-      localStorage.setItem('scriptEditPage', '3');
-      seedSavedPage(3, [makeLine(1)]);
-      const scriptStore = useScriptStore();
-      vi.mocked(scriptStore.loadScriptPage).mockImplementation(async (page) => {
-        if (page !== 2) return true;
-        scriptStore.damagedPages = [2];
-        return false;
-      });
-      const w = await mountEditor();
+    it('shows a viewer the page once it has been fetched again', async () => {
+      const w = await mountBeside(1);
+      useScriptConfigStore().setEditStatus({ canRequestEdit: true, currentEditor: null });
+      await flushPromises();
+      await press(w, 'Next Page');
 
-      await w
-        .findAll('button')
-        .find((b) => b.text() === 'Prev Page')!
-        .trigger('click');
+      seedSavedPage(2, [makeLine(5)]);
       await flushPromises();
 
-      expect(w.text()).toContain('Current Page: 2');
-      expect(w.text()).toContain('Page 2 is damaged');
-      localStorage.removeItem('scriptEditPage');
+      expect(w.text()).not.toContain('Page 2 is damaged');
+      expect(useScriptConfigStore().tmpScript['2']).toEqual([makeLine(5)]);
     });
   });
 

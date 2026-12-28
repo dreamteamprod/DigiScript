@@ -548,13 +548,21 @@ export const useScriptStore = defineStore('script', {
 
     /** Fetch again everything held which belongs to a revision, after the current one changed. */
     async reloadRevisionData(): Promise<void> {
-      // Each on its own, so that one failing doesn't stop the rest
-      await Promise.allSettled([
+      // Each on its own, so that one failing doesn't stop the rest. Pages say so themselves
+      const [, ...refreshed] = await Promise.allSettled([
         this.reloadPages(),
         this.cuesLoaded ? this.loadCues() : Promise.resolve(true),
         this.getCuts(),
         this.getMaxPage(),
       ]);
+      for (const result of refreshed) {
+        if (result.status === 'rejected') log.error('Unable to refresh the script', result.reason);
+      }
+      if (refreshed.some((result) => result.status === 'rejected' || !result.value)) {
+        toast.error(
+          'The script revision changed, but not everything could be loaded. Please reload the page.'
+        );
+      }
     },
 
     /**

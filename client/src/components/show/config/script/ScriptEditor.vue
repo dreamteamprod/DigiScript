@@ -1227,6 +1227,18 @@ watch(
   () => setupAutoSave()
 );
 
+// A page dropped for being damaged can be loaded again by someone else's fetch, such as
+// after a revision change. Only a new fetch counts: after a failed reload of a save, the
+// lines the store still holds are out of date
+watch(
+  [currentPage, () => scriptStore.script[String(currentPage.value)]],
+  ([page, lines], [previousPage]) => {
+    if (page !== previousPage || !lines || !loaded.value) return;
+    if (pageLoaded.value || reloadingPage.value || isEditor.value) return;
+    scriptConfigStore.addPage(page, scriptStore.getScriptPage(page));
+  }
+);
+
 watch(currentPage, (val) => {
   localStorage.setItem('scriptEditPage', val.toString());
   hoveredIndex.value = null;

@@ -479,6 +479,42 @@ describe('script store cue loading and results', () => {
     expect(maxPage).toHaveBeenCalled();
   });
 
+  it('a page which fails offline is listed until a later load succeeds', async () => {
+    const store = useScriptStore();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    await store.loadScriptPage(1);
+    expect(store.failedPages).toEqual([1]);
+
+    sound(1);
+    await store.loadScriptPage(1);
+    expect(store.failedPages).toEqual([]);
+  });
+
+  it('a save elsewhere fetches a failed page again', async () => {
+    const store = useScriptStore();
+    store.failedPages = [1];
+    sound(4);
+
+    await store.scriptPageChanged({ page: 1 });
+
+    expect(store.script['1']).toEqual([makeLine(4)]);
+  });
+
+  it.each([
+    ['refused', () => Promise.resolve(false), 1],
+    ['unreachable', () => Promise.reject(new TypeError('offline')), 1],
+    ['fetched', () => Promise.resolve(true), 0],
+  ])('after a revision change, cuts which are %s toast %i times', async (_name, cuts, times) => {
+    const store = useScriptStore();
+    vi.mocked(toast.error).mockClear();
+    vi.spyOn(store, 'getCuts').mockImplementation(cuts);
+    vi.spyOn(store, 'getMaxPage').mockResolvedValue(true);
+
+    await store.reloadRevisionData();
+
+    expect(toast.error).toHaveBeenCalledTimes(times);
+  });
+
   it('a failed strict load keeps the lines of a sound page', async () => {
     const store = useScriptStore();
     stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));

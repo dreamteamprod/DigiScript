@@ -899,6 +899,24 @@ describe('CueEditor paging, loading and vanished lines', () => {
     expect(toolbar(w).props('currentPage')).toBe(1);
   });
 
+  it('moves to the new last page even if it cannot be loaded', async () => {
+    const { loadPage, scriptStore } = setup();
+    const w = await mountEditor();
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    loadPage.mockImplementation(async () => {
+      scriptStore.failedPages = [1];
+      return false;
+    });
+
+    scriptStore.maxPage = 1;
+    await flushPromises();
+
+    expect(toolbar(w).props('currentPage')).toBe(1);
+    expect(toolbar(w).props('busy')).toBe(false);
+    expect(w.find('[role="alert"]').text()).toContain('Unable to load page 1');
+  });
+
   it('steps onto a damaged page, so that the pages beyond it can be reached', async () => {
     const { loadPage, scriptStore } = setup();
     scriptStore.script = { '1': [line(1, 1)] };

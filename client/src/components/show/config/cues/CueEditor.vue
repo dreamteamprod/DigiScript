@@ -268,7 +268,15 @@ onBeforeMount(loadEverything);
 // Another revision may be shorter than the page being shown
 watch(currentMaxPage, async (max) => {
   const last = Math.max(1, max);
-  if (loaded.value && currentEditPage.value > last) await goToPageInner(last);
+  if (!loaded.value || currentEditPage.value <= last) return;
+  changingPage.value = true;
+  try {
+    // Past the end there is nothing to stay on, so move even if it can't be loaded and let
+    // the page show its error
+    if (!(await goToPageInner(last))) currentEditPage.value = last;
+  } finally {
+    changingPage.value = false;
+  }
 });
 
 // Cue and group ids replaced in one revision mean nothing in another. Only a switch from one
