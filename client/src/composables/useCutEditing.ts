@@ -254,6 +254,9 @@ export function useCutEditing(lockListed: () => boolean, leaveCutMode: () => Pro
     }
   }
 
+  // Cuts are also fetched outside this editor, such as after a revision change
+  watch(() => scriptStore.cuts, showStoredCuts);
+
   // Nothing sends the status again after a reconnect
   watch(
     () => wsStore.authenticated,

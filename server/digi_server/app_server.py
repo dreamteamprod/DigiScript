@@ -48,6 +48,7 @@ from utils.pyinstaller_utils import (
     is_frozen,
     remove_startup_log_handler,
 )
+from utils.script.line_order import LineOrderError, check_pages
 from utils.script_room_manager import RoomManager
 from utils.version_checker import VersionChecker
 from utils.web import app_metrics
@@ -101,6 +102,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
         self._db: DigiSQLAlchemy = models.db
         self.jwt_service: JWTService = None
         self._migration_warnings: List[str] = []
+        self._compiled_script_warnings: List[str] = []
         self.room_manager: Optional[RoomManager] = None
         self.version_checker: Optional[VersionChecker] = None
         self.telemetry_service: Optional[TelemetryService] = None
@@ -160,6 +162,8 @@ class DigiScriptServer(PrometheusMixIn, Application):
 
         # Brute-force protection for login (per server instance, never global)
         self.login_throttle = LoginThrottle()
+
+        self.remove_unreadable_compiled_scripts()
 
         # On startup, perform the following checks/operations with the database:
         with self._db.sessionmaker() as session:
@@ -447,6 +451,45 @@ class DigiScriptServer(PrometheusMixIn, Application):
             },
         )
 
+    def remove_unreadable_compiled_scripts(self):
+        """Remove compiled copies of revisions which have a page that can't be read.
+
+        Copies made before such pages were refused may be short or out of date.
+        """
+        # Tidying a cache must never stop the server from starting
+        try:
+            with self._db.sessionmaker() as session:
+                for revision_id in session.scalars(
+                    select(CompiledScript.revision_id)
+                ).all():
+                    try:
+                        self._remove_if_unreadable(session, revision_id)
+                    except Exception as exc:
+                        session.rollback()
+                        self._note_unchecked(f"script for revision {revision_id}", exc)
+        except Exception as exc:
+            self._note_unchecked("scripts", exc)
+
+    def _note_unchecked(self, what: str, exc: Exception):
+        message = f"Unable to check compiled {what}: {exc!r}"
+        get_logger().exception(message)
+        self._compiled_script_warnings.append(message)
+
+    def _remove_if_unreadable(self, session, revision_id: int):
+        try:
+            check_pages(session, revision_id)
+        except LineOrderError as exc:
+            # __init__ runs the compiled script tidy-up after this, which removes
+            # the now unreferenced file
+            session.delete(session.get(CompiledScript, revision_id))
+            session.commit()
+            message = (
+                f"Removed compiled script for revision {revision_id}: "
+                f"page {exc.page} is broken"
+            )
+            get_logger().warning(message)
+            self._compiled_script_warnings.append(message)
+
     @property
     def _alembic_config(self):
         # Handle path differently if running in PyInstaller bundle
@@ -544,10 +587,14 @@ class DigiScriptServer(PrometheusMixIn, Application):
         await self.start_version_checker()
         await self.start_telemetry_service()
 
-    def _replay_migration_warnings(self):
+    def _replay_startup_warnings(self):
+        """Log again what was found before the log handlers were attached."""
         for message in self._migration_warnings:
             get_logger().warning(f"Database migration: {message}")
         self._migration_warnings.clear()
+        for message in self._compiled_script_warnings:
+            get_logger().warning(message)
+        self._compiled_script_warnings.clear()
 
     async def _configure_logging(self):
         get_logger().info("Reconfiguring logging!")
@@ -599,7 +646,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
             enable_db_logging=use_db_logging,
         )
 
-        self._replay_migration_warnings()
+        self._replay_startup_warnings()
 
     def _configure_rbac(self):
         self._db.register_delete_hook(self.rbac.rbac_db.check_object_deletion)

@@ -837,6 +837,106 @@ describe('CueEditor paging, loading and vanished lines', () => {
     expect(toolbar(w).exists()).toBe(true);
   });
 
+  it('keeps the editor usable when the page it starts on cannot be loaded', async () => {
+    const { loadPage, scriptStore } = setup();
+    loadPage.mockImplementation(async (page) => {
+      scriptStore.failedPages = page === 1 ? [1] : [];
+      return page !== 1;
+    });
+    const w = await mountEditor();
+
+    expect(toolbar(w).exists()).toBe(true);
+    expect(w.find('[role="alert"]').text()).toContain('Unable to load page 1');
+
+    loadPage.mockImplementation(async () => {
+      scriptStore.failedPages = [];
+      return true;
+    });
+    await w.find('[role="alert"] button').trigger('click');
+    await flushPromises();
+
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+  });
+
+  it('blocks other navigation while Retry is loading the page', async () => {
+    const { loadPage, scriptStore } = setup();
+    scriptStore.failedPages = [1];
+    loadPage.mockResolvedValue(false);
+    const w = await mountEditor();
+    let finish: (loaded: boolean) => void = () => {};
+    loadPage.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+
+    await w.find('[role="alert"] button').trigger('click');
+
+    expect(toolbar(w).props('busy')).toBe(true);
+    expect(w.find('[role="alert"] button').attributes('disabled')).toBeDefined();
+    finish(false);
+    await flushPromises();
+    expect(toolbar(w).props('busy')).toBe(false);
+  });
+
+  it('says so when a page it is showing fails to reload', async () => {
+    const { scriptStore } = setup();
+    const w = await mountEditor();
+
+    scriptStore.failedPages = [1];
+    await flushPromises();
+
+    expect(w.find('[role="alert"]').text()).toContain('Unable to load page 1');
+  });
+
+  it('moves back to the last page when the script gets shorter', async () => {
+    const { loadPage, scriptStore } = setup();
+    const w = await mountEditor();
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    loadPage.mockClear();
+
+    scriptStore.maxPage = 1;
+    await flushPromises();
+
+    expect(toolbar(w).props('maxPage')).toBe(1);
+    expect(toolbar(w).props('currentPage')).toBe(1);
+  });
+
+  it('moves to the new last page even if it cannot be loaded', async () => {
+    const { loadPage, scriptStore } = setup();
+    const w = await mountEditor();
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    loadPage.mockImplementation(async () => {
+      scriptStore.failedPages = [1];
+      return false;
+    });
+
+    scriptStore.maxPage = 1;
+    await flushPromises();
+
+    expect(toolbar(w).props('currentPage')).toBe(1);
+    expect(toolbar(w).props('busy')).toBe(false);
+    expect(w.find('[role="alert"]').text()).toContain('Unable to load page 1');
+  });
+
+  it('steps onto a damaged page, so that the pages beyond it can be reached', async () => {
+    const { loadPage, scriptStore } = setup();
+    scriptStore.script = { '1': [line(1, 1)] };
+    loadPage.mockImplementation(async (page) => {
+      if (page !== 2) return true;
+      scriptStore.damagedPages = [2];
+      scriptStore.failedPages = [2];
+      return false;
+    });
+    const w = await mountEditor();
+
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    expect(w.find('[role="alert"]').text()).toContain('Page 2 is damaged');
+
+    toolbar(w).vm.$emit('next');
+    await flushPromises();
+    expect(w.find('[role="alert"]').exists()).toBe(false);
+  });
+
   it('says the cue types could not be loaded, rather than telling someone to add some', async () => {
     const { showStore } = setup({ cueTypes: [] });
     const getCueTypes = vi.spyOn(showStore, 'getCueTypes').mockResolvedValue(false);
@@ -851,15 +951,6 @@ describe('CueEditor paging, loading and vanished lines', () => {
 
     expect(w.find('[role="alert"]').exists()).toBe(false);
     expect(w.findComponent(CueEmptyState).exists()).toBe(true);
-  });
-
-  it('also reports a load error when the first page cannot be loaded', async () => {
-    const { loadPage } = setup();
-    loadPage.mockResolvedValue(false);
-    const w = await mountEditor();
-
-    expect(w.find('[role="alert"]').exists()).toBe(true);
-    expect(toolbar(w).exists()).toBe(false);
   });
 
   it('closes the card and says so when someone else’s edit replaces its line', async () => {
