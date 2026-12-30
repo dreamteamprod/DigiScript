@@ -24,8 +24,8 @@
         This revision is ready for a live show.
       </BAlert>
       <template v-else>
-        <h5>Problems</h5>
-        <ul data-testid="repair-problems">
+        <h5 class="text-start">Problems</h5>
+        <ul class="text-start" data-testid="repair-problems">
           <li v-for="(problem, index) in summary.problems" :key="index">{{ problem.message }}</li>
         </ul>
 

@@ -88,7 +88,7 @@
           </BBadge>
           <div v-else data-testid="revision-live-not-ready">
             <BBadge variant="danger">Not ready</BBadge>
-            <ul class="live-problems">
+            <ul class="live-problems list-unstyled">
               <li v-for="(problem, index) in data.item.live_problems" :key="index">
                 {{ problem.message }}
               </li>
@@ -527,7 +527,6 @@ onMounted(async () => {
 <style scoped>
 .live-problems {
   margin: 0.25rem 0 0;
-  padding-left: 1rem;
   font-size: 0.8125rem;
 }
 .collapsed-card :deep(.card-body) {

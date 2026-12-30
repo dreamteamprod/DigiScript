@@ -193,6 +193,9 @@ async function startSessionFromTab(): Promise<void> {
 }
 
 test('a session cannot start on a broken script', async () => {
+  // A window which is editing the script can't also repair it
+  await page.getByRole('button', { name: 'Stop Editing' }).click();
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
   breakLinkBetweenPages();
 
   await startSessionFromTab();
@@ -206,7 +209,18 @@ test('the broken script can be fixed on the repair page', async () => {
   await waitForAppReady(page);
   const unready = page.getByTestId('revision-live-not-ready');
   await expect(unready).toContainText('Page 1 is not linked to page 2');
-  await docShot(page, 'config_show/script_revision_not_ready');
+  await docShot(page, 'config_show/script_revision_not_ready', {
+    fixText: [
+      {
+        locator: page.locator('.tab-pane.active table tbody tr td:nth-child(3)'),
+        text: '2025-01-06T09:30:12.104744',
+      },
+      {
+        locator: page.locator('.tab-pane.active table tbody tr td:nth-child(4)'),
+        text: '2025-01-06T09:41:37.416321',
+      },
+    ],
+  });
 
   await page.getByTestId('revision-fix').click();
   await expect(page.getByTestId('repair-problems')).toBeVisible();

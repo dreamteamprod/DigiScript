@@ -166,7 +166,10 @@ ERROR_COLLAB_EDITING_ENABLED = (
 )
 ERROR_COLLAB_EDITING_DISABLED = "Collaborative editing is disabled"
 ERROR_EDIT_BLOCKED_BY_EDITOR = "Cannot edit: another user is already editing"
-ERROR_REPAIR_BLOCKED_BY_OWN_EDIT = "Cannot repair: this window is editing the script"
+ERROR_REPAIR_BLOCKED_BY_OWN_EDIT = (
+    "Cannot repair while this window is editing the script. Click Stop Editing on "
+    "the Script tab first"
+)
 ERROR_REVISION_ALREADY_READY = "This revision has nothing to repair"
 ERROR_REPAIR_PAGE_CHANGED = (
     "This page no longer matches the saved script. Reload the page and try again"

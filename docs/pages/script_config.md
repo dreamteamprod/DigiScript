@@ -322,7 +322,7 @@ The revision is ready once no problems are listed. Saving one page can change wh
 
 Check the order carefully, especially at each divider. Where the stored order says nothing at all, the lines are roughly in the order they were created, which may not be the order of the script.
 
-The repair page works in both classic and collaborative editing. While it is open nobody else can edit or cut the script, and it cannot be used during a live session, or while the revision has an unsaved collaborative draft: save or discard the draft first.
+The repair page works in both classic and collaborative editing. If you are editing the script, click **Stop Editing** first. While the repair page is open nobody else can edit or cut the script, and it cannot be used during a live session, or while the revision has an unsaved collaborative draft: save or discard the draft first.
 
 The **Fix** button is not offered if a line holds a value which cannot be read. Load an earlier revision which is ready, or have the database corrected.
 
