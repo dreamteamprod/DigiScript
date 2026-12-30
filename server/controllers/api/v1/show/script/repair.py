@@ -197,7 +197,8 @@ class ScriptRepairController(BaseAPIController):
         entry = session.get(Session, client_id) if client_id else None
         # Session ids are visible to other users, so ownership must match too
         return (
-            holds_repair_lock(self.application, entry)
+            entry is not None
+            and holds_repair_lock(self.application, entry)
             and entry.user_id == self.current_user["id"]
         )
 
