@@ -221,7 +221,9 @@ function setSceneCardRef(el: unknown, sceneId: number): void {
 }
 
 const currentSceneId = computed((): number | null => {
-  const lineRef = props.sessionFollowData?.current_line as string | undefined;
+  // No scroll arrives until the leader moves, so start from where the session is
+  const lineRef = (props.sessionFollowData?.current_line ??
+    showStore.currentSession?.latest_line_ref) as string | null | undefined;
   if (!lineRef) return null;
   const parts = lineRef.split('_');
   if (parts.length < 4) return null;

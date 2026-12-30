@@ -732,6 +732,9 @@ function handleFollowDataChange(): void {
       emit('page-change', page);
       emit('current-line-change', line);
       computeScriptBoundaries();
+    } else {
+      const parts = lineRef.split('_');
+      awaitPosition(Number.parseInt(parts[1], 10), Number.parseInt(parts[3], 10));
     }
   }
 }
@@ -1029,11 +1032,16 @@ async function stopShow(): Promise<void> {
 
 // --- Lifecycle ---
 
-function goToInitialPosition(page: number, line: number): void {
-  if (navigateTo(page, line) || !missingPages.value.includes(page)) return;
+/** Take up a position on a page which hasn't arrived, to be shown when it does. */
+function awaitPosition(page: number, line: number): void {
+  if (!missingPages.value.includes(page)) return;
   currentPage.value = page;
   currentLineOnPage.value = line;
   awaitedPosition = { page, line };
+}
+
+function goToInitialPosition(page: number, line: number): void {
+  if (!navigateTo(page, line)) awaitPosition(page, line);
 }
 
 onMounted(async () => {

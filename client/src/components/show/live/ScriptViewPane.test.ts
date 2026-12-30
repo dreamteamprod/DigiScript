@@ -204,18 +204,24 @@ describe('ScriptViewPane page loading', () => {
     expect(sendObj).not.toHaveBeenCalled();
   });
 
-  it('forgets it even if the leader has moved to a page which is missing too', async () => {
-    failures = { 2: 1, 3: 1 };
+  it("waits for the leader's line instead if that page is missing too", async () => {
+    failures = { 2: 2, 3: 2 };
     const following = { isScriptFollowing: true, isScriptLeader: false };
-    await mountPane(3, { ...following, initialLineRef: 'page_2_line_1' });
+    await mountPane(3, { ...following, initialLineRef: 'page_2_line_0' });
     await wrapper.setProps({ sessionFollowData: { current_line: 'page_3_line_1' } });
     await wrapper.setProps({ isScriptFollowing: false, isScriptLeader: true });
     sendObj.mockClear();
 
-    await vi.advanceTimersByTimeAsync(2000);
-
-    expect(wrapper.find('.current-line').exists()).toBe(false);
+    // Nothing is sent from where this client was before
+    await press('ArrowDown');
     expect(sendObj).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync((2 + 4) * 1000);
+    expect(currentLine()).toBe('page_3_line_1');
+    for (const [message] of sendObj.mock.calls) {
+      expect(message.DATA.current_line).toBe('page_3_line_1');
+    }
+    expect(sendObj).toHaveBeenCalled();
   });
 
   it('waits no longer than 15 seconds between attempts', async () => {
