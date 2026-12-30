@@ -1245,6 +1245,46 @@ describe('CollabScriptEditor', () => {
     });
   });
 
+  describe('failing draft checkpoints (#1765)', () => {
+    const WARNING = 'The server cannot back up this draft';
+
+    it('warns an editor until checkpoints work again', async () => {
+      const w = await mountAsEditor();
+      syncDraft({ '1': [] });
+      expect(w.text()).not.toContain(WARNING);
+
+      useScriptDraftStore().checkpointFailing = true;
+      await flushPromises();
+      expect(w.text()).toContain(WARNING);
+
+      useScriptDraftStore().checkpointFailing = false;
+      await flushPromises();
+      expect(w.text()).not.toContain(WARNING);
+    });
+
+    it('warns that a kept draft is not backed up', async () => {
+      const w = await mountAsEditor();
+      syncDraft({ '1': [] });
+      const inModal = 'will be lost when the last person leaves the script or the server restarts';
+      expect(w.text()).not.toContain(inModal);
+
+      useScriptDraftStore().checkpointFailing = true;
+      await flushPromises();
+
+      expect(w.text()).toContain(inModal);
+    });
+
+    it('does not warn a viewer', async () => {
+      const w = await mountEditor();
+      syncDraft({ '1': [] });
+
+      useScriptDraftStore().checkpointFailing = true;
+      await flushPromises();
+
+      expect(w.text()).not.toContain(WARNING);
+    });
+  });
+
   describe('presence popover (Phase 4 Step B, extended)', () => {
     const rows = (w: VueWrapper) => w.findAll('.presence-row-item');
     const rowFor = (w: VueWrapper, username: string) =>

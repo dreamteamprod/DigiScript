@@ -1,6 +1,14 @@
 <template>
   <BContainer v-if="loaded" class="mx-0 px-0 script-editor-container" fluid>
     <div class="sticky-header" :style="{ top: navbarHeight + 'px' }">
+      <BAlert
+        :model-value="isEditor && draftStore.checkpointFailing"
+        variant="danger"
+        class="mb-2 checkpoint-warning"
+      >
+        The server cannot back up this draft, so unsaved changes could be lost. Save the script now,
+        and ask an administrator to check the server's disk space and logs.
+      </BAlert>
       <BRow class="script-row">
         <BCol cols="2">
           <BButton variant="success" @click="openGoToPage">Go to Page</BButton>
@@ -344,6 +352,11 @@
 
     <BModal ref="stopEditingModal" title="Stop Editing" hide-footer>
       <p>This draft has unsaved changes.</p>
+      <p v-if="isEditor && draftStore.checkpointFailing" class="text-danger">
+        The server cannot back up this draft. Changes kept now are only held in its memory, and will
+        be lost when the last person leaves the script or the server restarts. Save the script
+        first.
+      </p>
       <p v-if="otherEditorUsernames.length > 0" class="text-warning">
         {{ otherEditorUsernames.join(', ') }}
         {{ otherEditorUsernames.length > 1 ? 'are' : 'is' }} also editing — discarding will clear

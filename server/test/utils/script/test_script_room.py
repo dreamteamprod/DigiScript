@@ -30,6 +30,7 @@ from tornado.websocket import WebSocketClosedError, websocket_connect
 
 from controllers.api.v1.show.script.revisions import _revision_is_locked
 from digi_server.logger import get_logger
+from digi_server.settings import COLLAB_EDITING_SETTING
 from models.cue import CueAssociation
 from models.script import (
     ScriptLine,
@@ -1731,6 +1732,170 @@ class TestRoomManagerEditsDuringCheckpoint(_ScriptTestSetup):
         self.assertEqual([None], seen)
 
 
+class TestRoomManagerCheckpointStatus(_ScriptTestSetup):
+    """Clients are told while their draft cannot be checkpointed (#1765)."""
+
+    async def _open_dirty_room(self):
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        ws.current_user_id = None
+        room.add_client(ws, "editor")
+        await room.apply_update(_marker_update(room.doc, "edit"))
+        return manager, room, ws
+
+    async def _run_due_maintenance(self, manager, room):
+        room._last_checkpoint -= CHECKPOINT_INTERVAL + 1
+        # Stops the run scheduling a follow-up which would outlive the test
+        manager._stopped = True
+        await manager._run_maintenance()
+
+    @staticmethod
+    def _disk_full():
+        return patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        )
+
+    @staticmethod
+    def _statuses(ws):
+        return [
+            call.args[0]["DATA"]
+            for call in ws.write_message.await_args_list
+            if call.args[0]["ACTION"] == "CHECKPOINT_STATUS"
+        ]
+
+    @gen_test
+    async def test_told_once_while_checkpoints_keep_failing(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+            await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([{"failing": True}], self._statuses(ws))
+
+    @gen_test
+    async def test_told_when_checkpoints_recover(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+        await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([{"failing": True}, {"failing": False}], self._statuses(ws))
+
+    @gen_test
+    async def test_a_save_clears_the_warning_without_claiming_a_recovery(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+            await manager.save_room(ws)
+
+        self.assertEqual(
+            [{"failing": True}, {"failing": False, "saved": True}], self._statuses(ws)
+        )
+
+    @gen_test
+    async def test_a_failed_save_keeps_the_warning(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+        with patch.object(room, "save_draft", AsyncMock(side_effect=OSError("full"))):
+            await manager.save_room(ws)
+
+        self.assertEqual([{"failing": True}], self._statuses(ws))
+
+    @gen_test
+    async def test_not_told_when_checkpoints_work(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([], self._statuses(ws))
+
+    async def _join(self):
+        """Join the room over a real socket, returning what that client was sent."""
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id, False)
+        self._app.digi_settings.settings[COLLAB_EDITING_SETTING].set_value(True, False)
+        socket = await websocket_connect(
+            f"ws://localhost:{self.get_http_port()}/api/v1/ws"
+        )
+
+        socket.write_message(json.dumps({"OP": "JOIN_SCRIPT_ROOM", "DATA": {}}))
+        received = {}
+        while "ROOM_MEMBERS" not in received:
+            message = json.loads(await socket.read_message())
+            received[message.get("ACTION")] = message["DATA"]
+        socket.close()
+        return received
+
+    @gen_test
+    async def test_a_client_joining_during_a_failure_is_told(self):
+        manager, room, _ = await self._open_dirty_room()
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+
+        received = await self._join()
+
+        self.assertEqual({"failing": True}, received.get("CHECKPOINT_STATUS"))
+
+    @gen_test
+    async def test_a_client_joining_a_healthy_room_is_sent_no_status(self):
+        await self._open_dirty_room()
+
+        received = await self._join()
+
+        self.assertNotIn("CHECKPOINT_STATUS", received)
+
+
+class TestShowChangedWithDraft(_ScriptTestSetup):
+    """Changing show closes the room, keeping its draft (#1753)."""
+
+    async def _change_show(self):
+        """Change show with a dirty room open.
+
+        :returns: The actions sent to everyone, and those sent to the room's editor.
+        """
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        room.add_client(ws, "editor")
+        await room.apply_update(_marker_update(room.doc, "edit"))
+
+        with patch.object(self._app, "ws_send_to_all", AsyncMock()) as send_to_all:
+            await self._app._show_changed()
+
+        return (
+            [call.args[1] for call in send_to_all.await_args_list],
+            [call.args[0]["ACTION"] for call in ws.write_message.await_args_list],
+        )
+
+    @gen_test
+    async def test_nothing_is_reported_lost_when_the_draft_is_kept(self):
+        to_everyone, to_editor = await self._change_show()
+
+        with self._app.get_db().sessionmaker() as session:
+            draft = session.scalar(select(ScriptDraft))
+            self.assertTrue(os.path.exists(draft.data_path))
+        self.assertEqual(["SHOW_CHANGED"], to_everyone)
+        self.assertEqual(["ROOM_CLOSED"], to_editor)
+
+    @gen_test
+    async def test_a_failed_final_write_is_still_reported(self):
+        with patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        ):
+            _, to_editor = await self._change_show()
+
+        self.assertIn("DRAFT_EDITS_LOST", to_editor)
+
+
 class TestRoomManagerCloseRoomIfEmpty:
     """Direct tests of ``close_room_if_empty``'s own guard (Phase 4 Step A
     review): a caller that checks ``room.is_empty`` and then calls
@@ -1794,14 +1959,8 @@ class TestRoomManagerCloseRoomIfEmpty:
 
 
 class TestRoomManagerCloseRoomIfStaleRevision:
-    """Direct tests of ``close_room_if_stale_revision``'s own guard (Phase 4
-    Step A round-2 review): a caller that reads ``room.revision_id`` and then
-    calls ``close_active_room()`` as two separate, unlocked steps can race a
-    concurrent ``JOIN_SCRIPT_ROOM`` building the *new* revision's own room —
-    closing unconditionally would tear down that fresh, correct room instead
-    of the stale one the caller actually meant. Re-checks both ``is`` identity
-    and the revision mismatch after acquiring the lock, same reasoning as
-    ``checkpoint_if_dirty``/``close_room_if_empty``."""
+    """Direct tests of ``close_room_if_stale_revision``, which looks for the room
+    under the lock, so that one still being built is not missed."""
 
     @pytest.mark.asyncio
     async def test_closes_the_active_room_when_it_is_for_a_different_revision(self):
@@ -1812,7 +1971,7 @@ class TestRoomManagerCloseRoomIfStaleRevision:
         manager._room = room
         manager._close_active_room_locked = AsyncMock()
 
-        closed = await manager.close_room_if_stale_revision(room, 2)
+        closed = await manager.close_room_if_stale_revision(2)
 
         assert closed is True
         manager._close_active_room_locked.assert_awaited_once()
@@ -1829,29 +1988,36 @@ class TestRoomManagerCloseRoomIfStaleRevision:
         manager._room = room
         manager._close_active_room_locked = AsyncMock()
 
-        closed = await manager.close_room_if_stale_revision(room, 2)
+        closed = await manager.close_room_if_stale_revision(2)
 
         assert closed is False
         manager._close_active_room_locked.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_ignores_a_stale_room_that_is_no_longer_the_active_one(self):
-        """The exact race this exists for: a JOIN_SCRIPT_ROOM concurrently
-        built a fresh room for the new revision (inside get_or_create_room,
-        holding the lock) before this call reached it — closing whichever
-        room is active now, without also checking `self._room is room`,
-        would tear down that fresh, correct room instead of the stale one."""
+    async def test_closes_a_room_which_is_still_being_built(self):
         manager = RoomManager.__new__(RoomManager)
         manager._application = MagicMock()
         manager._room_lock = asyncio.Lock()
-        stale_room = _make_room(revision_id=1)
-        manager._room = _make_room(revision_id=2)  # the fresh room that replaced it
+        manager._room = None
         manager._close_active_room_locked = AsyncMock()
+        building = asyncio.Event()
+        finish = asyncio.Event()
 
-        closed = await manager.close_room_if_stale_revision(stale_room, 2)
+        async def _slow_build(revision_id):
+            building.set()
+            await finish.wait()
+            return _make_room(revision_id).doc
 
-        assert closed is False
-        manager._close_active_room_locked.assert_not_awaited()
+        manager._load_or_build_doc = _slow_build
+        join = asyncio.create_task(manager.get_or_create_room(1))
+        await building.wait()
+        close = asyncio.create_task(manager.close_room_if_stale_revision(2))
+        await asyncio.sleep(0)
+        finish.set()
+        await join
+
+        assert await close is True
+        manager._close_active_room_locked.assert_awaited_once()
 
 
 class TestRoomManagerCleanupStaleDrafts(_ScriptTestSetup):
