@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
+import { defineComponent, h } from 'vue';
 import StageManagerPane from './StageManagerPane.vue';
 import { makeLine } from './liveViewerTestUtils';
 import { layoutStubs } from '../config/script/testStubs';
@@ -51,11 +52,17 @@ describe('StageManagerPane current scene', () => {
           BCard: layoutStubs.BContainer,
           BCardHeader: layoutStubs.BContainer,
           BBadge: layoutStubs.BContainer,
+          BCollapse: defineComponent({
+            props: { modelValue: Boolean },
+            setup: (props) => () =>
+              h('div', { class: ['collapse-stub', { open: props.modelValue }] }),
+          }),
         },
       },
     });
     await flushPromises();
-    return wrapper.find('.current-scene .scene-title').text();
+    const current = wrapper.find('.current-scene .scene-title');
+    return current.exists() ? current.text() : null;
   }
 
   // As on rejoining the live view during a session, before the leader next scrolls
@@ -69,5 +76,28 @@ describe('StageManagerPane current scene', () => {
     useShowStore().currentSession = { latest_line_ref: 'page_1_line_1' } as never;
 
     expect(await currentScene({ current_line: 'page_1_line_0' })).toContain('Scene 1');
+  });
+
+  const open = () => wrapper.findAll('.collapse-stub').map((c) => c.classes('open'));
+
+  it('opens the current and next scenes on arrival', async () => {
+    useShowStore().currentSession = { latest_line_ref: 'page_1_line_1' } as never;
+
+    await currentScene({});
+
+    expect(open()).toEqual([false, true, true]);
+  });
+
+  it('opens the scenes when the page arrives afterwards', async () => {
+    useShowStore().currentSession = { latest_line_ref: 'page_1_line_1' } as never;
+    const script = useScriptStore().script;
+    useScriptStore().script = {};
+    await currentScene({});
+    expect(open()).toEqual([true, false, false]);
+
+    useScriptStore().script = script;
+    await flushPromises();
+
+    expect(open()).toEqual([false, true, true]);
   });
 });

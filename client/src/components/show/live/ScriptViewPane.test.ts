@@ -204,25 +204,29 @@ describe('ScriptViewPane page loading', () => {
     expect(sendObj).not.toHaveBeenCalled();
   });
 
-  it("waits for the leader's line instead if that page is missing too", async () => {
-    failures = { 2: 2, 3: 2 };
-    const following = { isScriptFollowing: true, isScriptLeader: false };
-    await mountPane(3, { ...following, initialLineRef: 'page_2_line_0' });
-    await wrapper.setProps({ sessionFollowData: { current_line: 'page_3_line_1' } });
-    await wrapper.setProps({ isScriptFollowing: false, isScriptLeader: true });
-    sendObj.mockClear();
+  // From a page which loaded, only taking up the leader's position stops the arrow key sending
+  it.each(['page_1_line_0', 'page_2_line_0'])(
+    "waits for the leader's line on a missing page, having started at %s",
+    async (initialLineRef) => {
+      failures = { 2: 2, 3: 2 };
+      const following = { isScriptFollowing: true, isScriptLeader: false };
+      await mountPane(3, { ...following, initialLineRef });
+      await wrapper.setProps({ sessionFollowData: { current_line: 'page_3_line_1' } });
+      await wrapper.setProps({ isScriptFollowing: false, isScriptLeader: true });
+      sendObj.mockClear();
 
-    // Nothing is sent from where this client was before
-    await press('ArrowDown');
-    expect(sendObj).not.toHaveBeenCalled();
+      // Nothing is sent from where this client was before
+      await press('ArrowDown');
+      expect(sendObj).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync((2 + 4) * 1000);
-    expect(currentLine()).toBe('page_3_line_1');
-    for (const [message] of sendObj.mock.calls) {
-      expect(message.DATA.current_line).toBe('page_3_line_1');
+      await vi.advanceTimersByTimeAsync((2 + 4) * 1000);
+      expect(currentLine()).toBe('page_3_line_1');
+      for (const [message] of sendObj.mock.calls) {
+        expect(message.DATA.current_line).toBe('page_3_line_1');
+      }
+      expect(sendObj).toHaveBeenCalled();
     }
-    expect(sendObj).toHaveBeenCalled();
-  });
+  );
 
   it('waits no longer than 15 seconds between attempts', async () => {
     failures = { 2: 6 };
