@@ -556,3 +556,11 @@ class TestActReordering(ScriptedShow, DigiScriptTestCase):
 
         self._assert_refused(self._follow("3", None), "unsaved draft")
         self.assertEqual(200, self._follow("3", "2", "Renamed").code)
+
+    def test_a_returning_act_does_not_free_the_others(self):
+        self.write_page(("1", "X"), ("2", "Z"), ("3", "V"), ("1", "X"))
+        self.assertEqual(200, self._follow("3", None).code)
+
+        self._assert_refused(
+            self._follow("2", "3"), "lines in act Act 2 before lines in act Act 3"
+        )

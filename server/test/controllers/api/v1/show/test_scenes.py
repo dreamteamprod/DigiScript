@@ -880,6 +880,22 @@ class TestSceneScriptLines(ScriptedShow, DigiScriptTestCase):
 
         self.assertEqual(200, response.code, response.body)
 
+    def test_an_edit_cannot_add_a_line_in_an_earlier_act_at_the_top_of_a_page(self):
+        self.write_page(("2", "Z"))
+        self.write_page(("2", "Z"), page=2)
+        second = self.current_line_ids()[1]
+        before = self.stored_script()
+
+        # Sent with the right act, so only the page's start is wrong
+        response = self.edit_page(
+            [self.line("1", "X", 2), self.line("2", "Z", 2, line_id=second)],
+            [],
+            page=2,
+        )
+
+        self._assert_refused(response, "page 2 would start in Act 1")
+        self.assertEqual(before, self.stored_script())
+
     def test_stale_classic_edit_after_a_move_to_an_earlier_act(self):
         with self._app.get_db().sessionmaker() as session:
             scene = Scene(
@@ -1175,3 +1191,23 @@ class TestSceneReordering(ScriptedShow, DigiScriptTestCase):
         self.assertEqual(200, self._follow("W", None).code)
 
         self._assert_refused(self._follow("Y", "W"), "scene Y before lines in scene W")
+
+    def test_a_returning_scene_does_not_free_the_others(self):
+        self._add_loose_scene("V")
+        # "X" comes back at the end, but "Y" only ever comes before "V"
+        self.write_page(("1", "X"), ("1", "Y"), ("1", "V"), ("1", "X"))
+        self.assertEqual(200, self._follow("Y", None).code)
+
+        self._assert_refused(self._follow("Y", "V"), "scene Y before lines in scene V")
+
+    def test_an_order_every_revision_agrees_on_is_still_enforced(self):
+        self._add_loose_scene("V")
+        self.write_page(("1", "Y"), ("1", "W"), ("1", "V"))
+        self._rewrite_in_new_revision("V", "Y", "W")
+        self.assertEqual(200, self._follow("W", None).code)
+
+        self._assert_refused(
+            self._follow("Y", "W"),
+            "script revisions 1, 2 have lines in scene Y before lines in scene W. "
+            "To allow it, load each of them",
+        )

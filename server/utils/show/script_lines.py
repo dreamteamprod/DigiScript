@@ -151,7 +151,7 @@ def _reaches(follows: Mapping[int, set[int]], start: int, end: int) -> bool:
     """
     Whether the scripts lead from one entry to another, directly or through others.
 
-    :param follows: The entries which come after each entry in any revision
+    :param follows: The entries to go on to from each entry
     :param start: ID of the act or scene to start from
     :param end: ID of the act or scene looked for
     :returns: True if it can be reached
@@ -199,8 +199,9 @@ def order_reversal(
 
     Only an order which says the opposite of the script counts. Entries which an
     order doesn't relate say nothing, as reordering passes through such states.
-    Where the scripts themselves disagree, whether within a revision, between two or
-    round a longer circle, no order could satisfy them, so none is enforced.
+    A pair which the scripts have both ways round, whether within a revision or
+    between two, can't be satisfied, so isn't enforced. Nor are pairs which only
+    one way round still form a longer circle. Every other pair is.
 
     :param session: Database session
     :param show_id: ID of the show
@@ -231,13 +232,20 @@ def order_reversal(
     for pairs in pairs_by_number.values():
         for earlier, later in pairs:
             follows.setdefault(earlier, set()).add(later)
+    # Longer circles are only looked for through these. Going through a pair which
+    # is both ways round would exempt everything between a scene and its reprise
+    one_way = {
+        entry: {later for later in laters if entry not in follows.get(later, ())}
+        for entry, laters in follows.items()
+    }
 
     for pairs in pairs_by_number.values():
         for earlier, later in pairs:
             if (
                 _comes_before(after, later, earlier)
                 and not _comes_before(before, later, earlier)
-                and not _reaches(follows, later, earlier)
+                and earlier not in follows.get(later, ())
+                and not _reaches(one_way, later, earlier)
             ):
                 numbers = [
                     number
@@ -261,12 +269,13 @@ def order_reversal_error(
     :returns: The message shown to the user
     """
     numbers = ", ".join(str(revision) for revision in revisions)
-    plural = "s" if len(revisions) > 1 else ""
+    several = len(revisions) > 1
     return (
         f"The {entry_type} order can't be changed like this, as script "
-        f"revision{plural} {numbers} has lines in {entry_type} {earlier} before "
-        f"lines in {entry_type} {later}. To allow it, load that revision and move "
-        "those lines"
+        f"revision{'s' if several else ''} {numbers} "
+        f"{'have' if several else 'has'} lines in {entry_type} {earlier} before "
+        f"lines in {entry_type} {later}. To allow it, load "
+        f"{'each of them' if several else 'that revision'} and move those lines"
     )
 
 
@@ -318,8 +327,8 @@ def moved_line_error(
             return (
                 f"Scene {scene.name} is now in {scene.act.name}, so the line in it "
                 f"on page {line.page} would leave the acts out of order. Use Move to "
-                "Scene to pick its scene again under that act, or another scene, "
-                "then save again"
+                "Scene to put it in a scene of an act that fits there, then save "
+                "again"
             )
     return None
 
