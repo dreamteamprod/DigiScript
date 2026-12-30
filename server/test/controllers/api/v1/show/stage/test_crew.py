@@ -286,3 +286,21 @@ class TestCrewController(DigiScriptTestCase):
             headers={"Authorization": f"Bearer {self.token}"},
         )
         self.assertEqual(400, response.code)
+
+    def test_rejected_edit_saves_nothing(self):
+        with self._app.get_db().sessionmaker() as session:
+            crew_member = Crew(show_id=self.show_id, first_name="John", last_name="Doe")
+            session.add(crew_member)
+            session.flush()
+            crew_id = crew_member.id
+
+        response = self.fetch(
+            "/api/v1/show/stage/crew",
+            method="PATCH",
+            body=tornado.escape.json_encode({"id": crew_id, "firstName": "New"}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(400, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual("John", session.get(Crew, crew_id).first_name)

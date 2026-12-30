@@ -30,7 +30,10 @@ from utils.show.chain import (
 from utils.show.script_lines import (
     lines_in_act,
     lines_in_use_error,
+    order_reversal,
+    order_reversal_error,
     revisions_with_lines,
+    script_in_use,
 )
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
@@ -194,6 +197,7 @@ class ActController(BaseAPIController):
 
     @requires_show
     @no_live_session
+    @holds_script_lock
     async def patch(self):
         current_show = self.get_current_show()
         show_id = current_show["id"]
@@ -281,6 +285,40 @@ class ActController(BaseAPIController):
                             )
                             return
 
+                    if previous_act_id != entry.previous_act_id:
+                        if script_in_use(
+                            session, self.application.room_manager, show.id
+                        ):
+                            self.set_status(409)
+                            await self.finish({"message": ERROR_SCRIPT_IN_USE})
+                            return
+                        # Taking it out of the order can't contradict anything
+                        if previous_act_id is not None:
+                            acts = session.scalars(
+                                select(Act).where(Act.show_id == show.id)
+                            ).all()
+                            order = {a.id: a.previous_act_id for a in acts}
+                            reversal = order_reversal(
+                                session,
+                                show.id,
+                                "act_id",
+                                order,
+                                {**order, entry.id: previous_act_id},
+                            )
+                            if reversal:
+                                revisions, earlier, later = reversal
+                                self.set_status(409)
+                                await self.finish(
+                                    {
+                                        "message": order_reversal_error(
+                                            "act",
+                                            revisions,
+                                            session.get(Act, earlier).name,
+                                            session.get(Act, later).name,
+                                        )
+                                    }
+                                )
+                                return
                     entry.name = name
                     entry.interval_after = interval_after
                     entry.previous_act_id = previous_act_id

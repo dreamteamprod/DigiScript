@@ -103,13 +103,16 @@ class CrewController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_FIRST_NAME_MISSING})
                         return
-                    entry.first_name = first_name
 
                     last_name = data.get("lastName", None)
                     if not last_name:
                         self.set_status(400)
                         await self.finish({"message": ERROR_LAST_NAME_MISSING})
                         return
+
+                    # Nothing is assigned until everything is valid, as leaving the
+                    # session saves whatever has changed
+                    entry.first_name = first_name
                     entry.last_name = last_name
 
                     session.commit()

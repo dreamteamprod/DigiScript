@@ -183,7 +183,6 @@ class SceneryController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-                    entry.name = name
 
                     scenery_type_id = data.get("scenery_type_id", None)
                     if not scenery_type_id:
@@ -207,10 +206,12 @@ class SceneryController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": "Invalid scenery type for show"})
                         return
-                    entry.scenery_type_id = scenery_type.id
 
-                    description = data.get("description", "")
-                    entry.description = description
+                    # Nothing is assigned until everything is valid, as leaving the
+                    # session saves whatever has changed
+                    entry.name = name
+                    entry.scenery_type_id = scenery_type.id
+                    entry.description = data.get("description", "")
 
                     session.commit()
 

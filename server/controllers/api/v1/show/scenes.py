@@ -17,7 +17,6 @@ from controllers.api.constants import (
 )
 from digi_server.logger import get_logger
 from models.script import ScriptLine
-from models.session import Session as ClientSession
 from models.show import Act, Scene, Show
 from rbac.role import Role
 from schemas.schemas import SceneSchema
@@ -28,7 +27,13 @@ from utils.show.chain import (
     parse_optional_id,
     walk_chain,
 )
-from utils.show.script_lines import lines_in_use_error, revisions_with_lines
+from utils.show.script_lines import (
+    lines_in_use_error,
+    order_reversal,
+    order_reversal_error,
+    revisions_with_lines,
+    script_in_use,
+)
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import (
@@ -383,6 +388,39 @@ class SceneController(BaseAPIController):
                             return
 
                     act_changed = act_id != entry.act_id
+                    if not act_changed and previous_scene_id != entry.previous_scene_id:
+                        if script_in_use(
+                            session, self.application.room_manager, show.id
+                        ):
+                            self.set_status(409)
+                            await self.finish({"message": ERROR_SCRIPT_IN_USE})
+                            return
+                        # Taking it out of the order can't contradict anything
+                        if previous_scene_id is not None:
+                            order = {
+                                s.id: s.previous_scene_id for s in entry.act.scene_list
+                            }
+                            reversal = order_reversal(
+                                session,
+                                show.id,
+                                "scene_id",
+                                order,
+                                {**order, entry.id: previous_scene_id},
+                            )
+                            if reversal:
+                                revisions, earlier, later = reversal
+                                self.set_status(409)
+                                await self.finish(
+                                    {
+                                        "message": order_reversal_error(
+                                            "scene",
+                                            revisions,
+                                            session.get(Scene, earlier).name,
+                                            session.get(Scene, later).name,
+                                        )
+                                    }
+                                )
+                                return
                     if act_changed:
                         new_act: Act = get_in_show(session, Act, act_id, show.id)
                         if not new_act:
@@ -405,29 +443,35 @@ class SceneController(BaseAPIController):
                             )
                             return
                         # Unsaved lines can use a scene which no saved line does,
-                        # and hold its act. The classic editor's are only in the
-                        # browser, so its lock is all there is to check
-                        room_manager = self.application.room_manager
-                        if (
-                            room_manager.has_open_draft(session, show.id)
-                            or session.scalars(
-                                select(ClientSession).where(ClientSession.is_editor)
-                            ).first()
+                        # and hold its act
+                        if script_in_use(
+                            session, self.application.room_manager, show.id
                         ):
                             self.set_status(409)
                             await self.finish({"message": ERROR_SCRIPT_IN_USE})
                             return
+                        # With no scene chosen, it goes at the end of the act's
+                        # order. Found before anything is changed, so that the move
+                        # can be refused if that order has no end
+                        if not previous_scene_id and new_act.first_scene_id not in (
+                            None,
+                            entry.id,
+                        ):
+                            previous_scene_id = self._end_of_chain(new_act)
+                            if not previous_scene_id:
+                                self.set_status(409)
+                                await self.finish(
+                                    {
+                                        "message": "This scene can't be added to the "
+                                        "end of the act, as the scene order of act "
+                                        f"{new_act.name} is broken. Choose a Previous "
+                                        "Scene, or repair that order first"
+                                    }
+                                )
+                                return
                         self._unlink_from_act(session, entry)
-                        if not previous_scene_id:
-                            if not new_act.first_scene_id:
-                                new_act.first_scene_id = entry.id
-                            elif new_act.first_scene_id != entry.id:
-                                previous_scene_id = self._end_of_chain(new_act)
-                                if not previous_scene_id:
-                                    get_logger().warning(
-                                        f"Scene {entry.id} is not in the scene order "
-                                        f"of act {new_act.id}, as that order is broken"
-                                    )
+                        if not previous_scene_id and not new_act.first_scene_id:
+                            new_act.first_scene_id = entry.id
 
                     entry.act_id = act_id
                     entry.name = name
