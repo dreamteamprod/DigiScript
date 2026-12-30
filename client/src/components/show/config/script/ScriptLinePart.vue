@@ -91,7 +91,7 @@ import {
   buildCombinedCharacterOptions,
   type CombinedSelectOption,
 } from '@/js/mruSortUtils';
-import type { ScriptLinePart, StageDirectionStyle } from '@/types/api/script';
+import type { ScriptLine, ScriptLinePart, StageDirectionStyle } from '@/types/api/script';
 import type { Character, CharacterGroup } from '@/types/api/show';
 
 const props = defineProps<{
@@ -104,6 +104,7 @@ const props = defineProps<{
   stageDirectionStyles?: StageDirectionStyle[];
   stageDirectionStyleId?: number | null;
   modelValue: ScriptLinePart;
+  recentLines?: Record<string, ScriptLine[]>;
 }>();
 
 const emit = defineEmits<{
@@ -131,7 +132,7 @@ const userSettings = computed(
     }
 );
 
-const tmpScript = computed(() => scriptConfigStore.tmpScript);
+const tmpScript = computed(() => props.recentLines ?? scriptConfigStore.tmpScript);
 
 const characterOptions = computed(() => {
   if (userSettings.value.character_mru_sort) {

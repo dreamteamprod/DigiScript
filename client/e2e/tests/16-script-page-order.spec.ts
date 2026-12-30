@@ -3,10 +3,22 @@
  *
  * Runs last: it replaces page 1's lines, which earlier specs rely on.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { UI_BASE, loginAsAdmin, waitForAppReady, saveClassicScript } from '../helpers.js';
+import {
+  UI_BASE,
+  confirmDialog,
+  loginAsAdmin,
+  waitForAppReady,
+  waitForToastsToClear,
+  saveClassicScript,
+} from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
-import { newContext } from '../docs-shots.js';
+import { docShot, newContext } from '../docs-shots.js';
+import { STATE_FILE, type RunState } from '../env.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -141,3 +153,82 @@ for (const [editor, path] of [
     await tab.close();
   });
 }
+
+/**
+ * Cut the link between pages 1 and 2 of the current revision. The API can't leave a script
+ * broken, so this is written straight to the database.
+ */
+function breakLinkBetweenPages(): void {
+  const state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as RunState;
+  const db = new DatabaseSync(path.join(state.tempDir, 'digiscript.sqlite'));
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    const lineOnPage = db.prepare(`
+      SELECT a.revision_id AS revision, a.line_id AS line
+      FROM script_line_revision_association a
+      JOIN script_lines l ON l.id = a.line_id
+      JOIN script s ON s.current_revision = a.revision_id
+      WHERE l.page = ?
+    `);
+    const last = lineOnPage.get(1) as { revision: number; line: number };
+    const first = lineOnPage.get(2) as { revision: number; line: number };
+    const unlink = (column: string, row: { revision: number; line: number }) =>
+      db
+        .prepare(
+          `UPDATE script_line_revision_association SET ${column} = NULL
+           WHERE revision_id = ? AND line_id = ?`
+        )
+        .run(row.revision, row.line);
+    unlink('next_line_id', last);
+    unlink('previous_line_id', first);
+  } finally {
+    db.close();
+  }
+}
+
+async function startSessionFromTab(): Promise<void> {
+  await page.goto(`${UI_BASE}/show-config/sessions`);
+  await waitForAppReady(page);
+  await page.click('button.btn-success:has-text("Start Session")');
+}
+
+test('a session cannot start on a broken script', async () => {
+  breakLinkBetweenPages();
+
+  await startSessionFromTab();
+
+  await expect(page.locator('.v-toast__item')).toContainText("isn't ready for a live show");
+  await expect(page).toHaveURL(`${UI_BASE}/show-config/sessions`);
+});
+
+test('the broken script can be fixed on the repair page', async () => {
+  await page.goto(`${UI_BASE}/show-config/script-revisions`);
+  await waitForAppReady(page);
+  const unready = page.getByTestId('revision-live-not-ready');
+  await expect(unready).toContainText('Page 1 is not linked to page 2');
+  await docShot(page, 'config_show/script_revision_not_ready');
+
+  await page.getByTestId('revision-fix').click();
+  await expect(page.getByTestId('repair-problems')).toBeVisible();
+  await page.getByTestId('repair-page-1').click();
+  await expect(page.getByTestId('repair-line')).toContainText('Page one again');
+  await waitForToastsToClear(page);
+  await docShot(page, 'config_show/script_repair');
+
+  await page.getByTestId('repair-save').click();
+  await expect(page.getByTestId('repair-ready')).toBeVisible({ timeout: 10_000 });
+
+  await page.goto(`${UI_BASE}/show-config/script-revisions`);
+  await waitForAppReady(page);
+  await expect(page.getByTestId('revision-fix')).toHaveCount(0);
+});
+
+test('a session starts once the script is fixed', async () => {
+  await startSessionFromTab();
+  await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+
+  await page.locator('text=Live Config').click();
+  await page.click('button:has-text("Stop Session")');
+  await confirmDialog(page);
+  await expect(page.locator('a:has-text("Live")')).toHaveClass(/disabled/, { timeout: 10_000 });
+});

@@ -59,6 +59,7 @@ import { useShowStore } from '@/stores/show';
 import { useWebSocketStore } from '@/stores/websocket';
 import { reloadAfterSave } from '@/js/reloadAfterSave';
 import { toast } from '@/js/toast';
+import { errorMessage } from '@/js/sendWrite';
 import SessionTagDropdown from './SessionTagDropdown.vue';
 
 const systemStore = useSystemStore();
@@ -104,8 +105,7 @@ async function startSession(): Promise<void> {
       await reloadAfterSave(() => showStore.getShowSessionData());
       toast.success('Started new show session');
     } else {
-      log.error('Unable to start new show session');
-      toast.error('Unable to start new show session');
+      toast.error(await errorMessage(response, 'Unable to start new show session'));
     }
   } catch (error) {
     log.error('Unable to start new show session:', error);

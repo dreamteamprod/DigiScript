@@ -482,37 +482,6 @@ test('current cue footer is shown to a guest', async ({ browser }) => {
   }
 });
 
-test('a damaged script page is shown with a warning', async ({ browser, request }) => {
-  // The API can't leave a page broken, so the server's answers for one are stood in
-  const token = await apiLogin(request, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
-  const context = await newContext(browser);
-  try {
-    await context.addInitScript(
-      (value) => localStorage.setItem('digiscript_auth_token', value),
-      token
-    );
-    const page = await context.newPage();
-    await page.route('**/api/v1/show/script/compiled', (route) => route.fulfill({ status: 404 }));
-    const asked: string[] = [];
-    await page.route(/\/api\/v1\/show\/script\?page=1(&|$)/, async (route) => {
-      asked.push(route.request().url());
-      const response = await route.fetch();
-      await route.fulfill({ response, json: { ...(await response.json()), incomplete: true } });
-    });
-    await page.goto(`${UI_BASE}/`);
-    await waitForAppReady(page);
-    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
-
-    await expect(page.locator('.incomplete-page-warning')).toContainText('Page 1 is damaged', {
-      timeout: 15_000,
-    });
-    await expect(page.locator('#page_1_line_0')).toBeVisible();
-    expect(asked[0]).toContain('partial=true');
-  } finally {
-    await context.close();
-  }
-});
-
 test('a script page which fails to load is asked for until it arrives', async ({
   browser,
   request,

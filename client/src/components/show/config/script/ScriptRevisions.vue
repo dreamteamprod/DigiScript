@@ -77,7 +77,40 @@
         </span>
         <span v-else>N/A</span>
       </template>
+      <template #cell(live)="data">
+        <template v-if="data.item.live_problems">
+          <BBadge
+            v-if="data.item.live_problems.length === 0"
+            variant="success"
+            data-testid="revision-live-ready"
+          >
+            Ready
+          </BBadge>
+          <div v-else data-testid="revision-live-not-ready">
+            <BBadge variant="danger">Not ready</BBadge>
+            <ul class="live-problems">
+              <li v-for="(problem, index) in data.item.live_problems" :key="index">
+                {{ problem.message }}
+              </li>
+            </ul>
+          </div>
+        </template>
+      </template>
       <template #cell(btn)="data">
+        <!-- Outside the group below, which revision 1 does not have -->
+        <BButton
+          v-if="systemStore.isScriptEditor && isRepairable(data.item)"
+          variant="info"
+          class="me-2"
+          data-testid="revision-fix"
+          :disabled="Boolean(data.item.has_draft)"
+          :title="
+            data.item.has_draft ? 'This revision has an unsaved collaborative draft' : undefined
+          "
+          :to="{ name: 'show-config-script-repair', params: { revisionId: data.item.id } }"
+        >
+          Fix
+        </BButton>
         <BButtonGroup v-if="systemStore.isScriptEditor && data.item.revision !== 1">
           <BButton
             variant="warning"
@@ -129,7 +162,7 @@
               New Revision
             </BButton>
           </BTd>
-          <BTd /><BTd /><BTd /><BTd /><BTd /><BTd />
+          <BTd /><BTd /><BTd /><BTd /><BTd /><BTd /><BTd />
         </BTr>
       </template>
     </BTable>
@@ -244,6 +277,7 @@ const revisionColumns = [
   { key: 'edited_at', label: 'Edited At' },
   { key: 'description', label: 'Description' },
   { key: 'previous_revision_id', label: 'Previous Revision' },
+  { key: 'live', label: 'Live' },
   { key: 'btn', label: '' },
 ];
 
@@ -324,6 +358,11 @@ const changeRevisionsDisabledReason = computed<string | null>(() => {
 function rowLockedReason(item: ScriptRevision): string | null {
   if (item.has_draft) return 'This revision has an unsaved collaborative draft';
   return changeRevisionsDisabledReason.value;
+}
+
+function isRepairable(item: ScriptRevision): boolean {
+  const problems = item.live_problems ?? [];
+  return problems.length > 0 && problems.every((problem) => problem.fixable);
 }
 
 function resetNewRevForm(event?: BvTriggerableEvent): void {
@@ -486,6 +525,11 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.live-problems {
+  margin: 0.25rem 0 0;
+  padding-left: 1rem;
+  font-size: 0.8125rem;
+}
 .collapsed-card :deep(.card-body) {
   padding: 0;
 }

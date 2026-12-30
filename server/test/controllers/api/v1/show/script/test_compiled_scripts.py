@@ -1,28 +1,22 @@
-import json
 import os
 import tempfile
-from unittest.mock import patch
 
 import tornado.escape
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
+from sqlalchemy import select
 from tornado.httpclient import HTTPRequest
 from tornado.testing import gen_test
 
-from models import models
 from models.script import (
     CompiledScript,
     Script,
-    ScriptLine,
     ScriptLineRevisionAssociation,
-    ScriptLineType,
     ScriptRevision,
 )
 from models.show import Show, ShowScriptType
 from models.user import User
 from rbac.role import Role
 from test.conftest import DigiScriptTestCase
-from test.helpers.script_fixtures import ScriptedShow, create_show_script_revision
+from test.helpers.script_fixtures import ScriptedShow
 
 
 class TestCompiledScriptsGET(DigiScriptTestCase):
@@ -841,10 +835,9 @@ class TestCompileBrokenScript(ScriptedShow, DigiScriptTestCase):
 
     def assert_refused(self, response, page):
         self.assertEqual(400, response.code, response.body)
-        self.assertIn(
-            f"page {page} is broken",
-            tornado.escape.json_decode(response.body)["message"],
-        )
+        message = tornado.escape.json_decode(response.body)["message"]
+        self.assertIn("Unable to compile the script", message)
+        self.assertIn(f"page {page}", message.lower())
 
     def compiled_page(self):
         response = self.request("GET", "/api/v1/show/script/compiled")
@@ -861,6 +854,17 @@ class TestCompileBrokenScript(ScriptedShow, DigiScriptTestCase):
             for name, value in links.items():
                 setattr(association, name, value)
             session.commit()
+
+    def test_compile_refuses_damage_which_every_page_reads_past(self):
+        self.write_page(("1", "X"), ("1", "X"), page=2)
+        ids = self.current_line_ids()
+        with self._app.get_db().sessionmaker() as session:
+            last = session.get(
+                ScriptLineRevisionAssociation, (self.revision_id, ids[2])
+            )
+            last.next_line_id = None
+
+        self.assert_refused(self.compile(), page=2)
 
     def test_compile_does_not_store_a_short_page(self):
         self.assertEqual(200, self.compile().code)
@@ -905,87 +909,3 @@ class TestCompileBrokenScript(ScriptedShow, DigiScriptTestCase):
         )
 
         self.assertEqual(200, response.code, response.body)
-
-    def test_startup_removes_copies_of_unreadable_scripts(self):
-        self.assertEqual(200, self.compile().code)
-        self.set_links(0, next_line_id=None)
-
-        self._app.remove_unreadable_compiled_scripts()
-
-        with self._app.get_db().sessionmaker() as session:
-            self.assertIsNone(session.get(CompiledScript, self.revision_id))
-
-    def test_a_failed_removal_does_not_stop_startup_and_keeps_the_cause(self):
-        self.assertEqual(200, self.compile().code)
-        self.set_links(0, next_line_id=None)
-
-        with patch("sqlalchemy.orm.Session.delete", side_effect=OSError("disk full")):
-            self._app.remove_unreadable_compiled_scripts()
-
-        self.assertEqual(1, len(self._app._compiled_script_warnings))
-        self.assertIn("disk full", self._app._compiled_script_warnings[0])
-
-    def test_startup_keeps_copies_of_sound_scripts(self):
-        self.assertEqual(200, self.compile().code)
-
-        self._app.remove_unreadable_compiled_scripts()
-
-        with self._app.get_db().sessionmaker() as session:
-            self.assertIsNotNone(session.get(CompiledScript, self.revision_id))
-
-
-class TestCompiledScriptStartupTidyUp(DigiScriptTestCase):
-    """Server construction removes copies of scripts which can't be read (#1733)."""
-
-    def get_app(self):
-        # The database has to hold its rows before the server is constructed
-        url = f"sqlite:///{os.path.join(self._test_dir, 'startup.sqlite')}"
-        with open(self.settings_path, encoding="UTF-8") as file_pointer:
-            settings = json.load(file_pointer)
-        settings["db_path"] = url
-        with open(self.settings_path, "w", encoding="UTF-8") as file_pointer:
-            json.dump(settings, file_pointer)
-
-        os.makedirs(settings["compiled_script_path"])
-        self.data_path = os.path.join(settings["compiled_script_path"], "old.ds")
-        with open(self.data_path, "wb") as file_pointer:
-            file_pointer.write(b"old")
-
-        models.import_all_models()
-        engine = create_engine(url)
-        models.db.metadata.create_all(engine)
-        with Session(engine) as session:
-            _, _, revision = create_show_script_revision(session)
-            lines = [
-                ScriptLine(page=page, line_type=ScriptLineType.DIALOGUE)
-                for page in (1, 2, 2)
-            ]
-            session.add_all(lines)
-            session.flush()
-            first, second, third = (line.id for line in lines)
-            # Page 2 is cut between its two lines
-            for line_id, previous_id, next_id in (
-                (first, None, second),
-                (second, first, None),
-                (third, second, None),
-            ):
-                session.add(
-                    ScriptLineRevisionAssociation(
-                        revision_id=revision.id,
-                        line_id=line_id,
-                        previous_line_id=previous_id,
-                        next_line_id=next_id,
-                    )
-                )
-            session.add(
-                CompiledScript(revision_id=revision.id, data_path=self.data_path)
-            )
-            session.commit()
-        engine.dispose()
-        return super().get_app()
-
-    def test_copy_and_file_are_removed_and_the_removal_is_kept_for_the_log(self):
-        with self._app.get_db().sessionmaker() as session:
-            self.assertEqual([], session.scalars(select(CompiledScript)).all())
-        self.assertFalse(os.path.exists(self.data_path))
-        self.assertIn("page 2 is broken", self._app._compiled_script_warnings[0])

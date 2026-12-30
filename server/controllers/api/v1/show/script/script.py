@@ -29,19 +29,18 @@ from schemas.schemas import ScriptLineSchema
 from utils.script.line_helpers import (
     MAX_DB_INTEGER,
     create_new_line,
-    line_shape_error,
-    validate_line,
+    replace_line,
+    validate_page_line,
 )
 from utils.script.line_order import (
-    PAGE_ORDER_ERROR,
     LineOrderError,
     link_lines,
     load_page,
     page_neighbours,
-    read_page,
 )
 from utils.show.script_lines import moved_line_error, page_start_error
 from utils.web.base_controller import BaseAPIController
+from utils.web.repair_lock import holds_repair_lock
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import (
     no_active_script_draft,
@@ -91,25 +90,21 @@ class ScriptController(BaseAPIController):
                     self.finish({"message": "Script does not have a current revision"})
                     return
 
-                associations, sound = read_page(session, revision.id, page)
-                if not sound:
-                    error = LineOrderError(PAGE_ORDER_ERROR, page)
+                try:
+                    associations = load_page(session, revision.id, page)
+                except LineOrderError as error:
                     self._log_line_order_error(revision.id, page, error)
-                    # Only for showing a running show, where some of a page in a
-                    # doubtful order is better than none of it
-                    if self.get_query_argument("partial", None) != "true":
-                        self.set_status(400)
-                        self.finish({"message": str(error), "broken_page": page})
-                        return
-                response = {
-                    "lines": [line_schema.dump(a.line) for a in associations],
-                    "page": page,
-                }
-                if not sound:
-                    response["incomplete"] = True
+                    self.set_status(400)
+                    self.finish({"message": str(error), "broken_page": page})
+                    return
 
                 self.set_status(200)
-                self.finish(response)
+                self.finish(
+                    {
+                        "lines": [line_schema.dump(a.line) for a in associations],
+                        "page": page,
+                    }
+                )
             else:
                 self.set_status(404)
                 self.finish({"message": ERROR_SHOW_NOT_FOUND})
@@ -151,23 +146,6 @@ class ScriptController(BaseAPIController):
         # A neighbouring page may be the one which could not be read
         failed_page = error.page or page
         get_logger().error(f"Revision {revision_id}, page {failed_page}: {error}")
-
-    @staticmethod
-    def _validate_line(show, line_json, page):
-        """Validate a line which is about to be written to ``page``.
-
-        :param show: Show model instance.
-        :param line_json: Line data from the request body.
-        :param page: The page number given in the request.
-        :returns: ``(is_valid, error_message)`` tuple.
-        """
-        if shape_error := line_shape_error(line_json):
-            return False, shape_error
-        valid_status, valid_reason = validate_line(show, line_json)
-        # A line is stored under its own page number, not the requested one
-        if valid_status and line_json.get("page") != page:
-            return False, "Line page does not match the requested page"
-        return valid_status, valid_reason
 
     @requires_show
     @no_collaborative_editing
@@ -248,7 +226,7 @@ class ScriptController(BaseAPIController):
                 corrected = []
                 for line in lines:
                     # Validate each line before we do anything with it
-                    valid_status, valid_reason = self._validate_line(show, line, page)
+                    valid_status, valid_reason = validate_page_line(show, line, page)
                     if not valid_status:
                         session.rollback()
                         self.set_status(400)
@@ -296,53 +274,13 @@ class ScriptController(BaseAPIController):
                 await self.application.ws_send_to_all(
                     "NOOP", "SCRIPT_PAGE_CHANGED", {"page": page}
                 )
+                await self.application.ws_send_to_all(
+                    "NOOP", "GET_SCRIPT_REVISIONS", {}
+                )
             else:
                 self.set_status(404)
                 await self.finish({"message": ERROR_SHOW_NOT_FOUND})
                 return
-
-    @staticmethod
-    def _replace_line(session, revision, association, line):
-        """Point *association* at a new line built from *line*, moving the
-        revision's cues and cuts across to it."""
-        old_line = association.line
-        _, new_line = create_new_line(
-            session, revision, line, None, with_association=False
-        )
-        association.line = new_line
-
-        for old_cue_assoc in session.scalars(
-            select(CueAssociation).where(
-                CueAssociation.revision_id == revision.id,
-                CueAssociation.line_id == old_line.id,
-            )
-        ).all():
-            session.add(
-                CueAssociation(
-                    revision_id=revision.id,
-                    line_id=new_line.id,
-                    cue_id=old_cue_assoc.cue_id,
-                    group_id=old_cue_assoc.group_id,
-                    sort_order=old_cue_assoc.sort_order,
-                )
-            )
-            session.delete(old_cue_assoc)
-
-        new_parts = {part.part_index: part.id for part in new_line.line_parts}
-        for old_part in old_line.line_parts:
-            for old_cut in session.scalars(
-                select(ScriptCuts).where(
-                    ScriptCuts.revision_id == revision.id,
-                    ScriptCuts.line_part_id == old_part.id,
-                )
-            ).all():
-                new_part_id = new_parts.get(old_part.part_index)
-                if new_part_id:
-                    session.add(
-                        ScriptCuts(revision_id=revision.id, line_part_id=new_part_id)
-                    )
-                session.delete(old_cut)
-        session.flush()
 
     @requires_show
     @no_collaborative_editing
@@ -527,7 +465,7 @@ class ScriptController(BaseAPIController):
                         continue
 
                     # Validate the line
-                    valid_status, valid_reason = self._validate_line(show, line, page)
+                    valid_status, valid_reason = validate_page_line(show, line, page)
                     if not valid_status:
                         session.rollback()
                         self.set_status(400)
@@ -539,7 +477,7 @@ class ScriptController(BaseAPIController):
                         association, _ = create_new_line(session, revision, line, None)
                     else:
                         removed_line_ids.append(association.line_id)
-                        self._replace_line(session, revision, association, line)
+                        replace_line(session, revision, association, line)
                     if association.line.act_id != old_act_id:
                         moved.append(association)
                     page_lines.append(association)
@@ -585,6 +523,9 @@ class ScriptController(BaseAPIController):
                 )
                 await self.application.ws_send_to_all(
                     "NOOP", "SCRIPT_PAGE_CHANGED", {"page": page}
+                )
+                await self.application.ws_send_to_all(
+                    "NOOP", "GET_SCRIPT_REVISIONS", {}
                 )
             else:
                 self.set_status(404)
@@ -645,6 +586,9 @@ class ScriptCutsController(BaseAPIController):
             return False
         if entry.is_cutting:
             return True
+        # A repair holds the edit lock, but not for cutting
+        if holds_repair_lock(self.application, entry):
+            return False
         collab = self.application.digi_settings.get_sync(COLLAB_EDITING_SETTING)
         return bool(entry.is_editor) and not collab
 

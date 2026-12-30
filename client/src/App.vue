@@ -175,6 +175,7 @@ import { storeToRefs } from 'pinia';
 import type { BModal } from 'bootstrap-vue-next';
 import log from 'loglevel';
 import { toast } from '@/js/toast';
+import { errorMessage } from '@/js/sendWrite';
 import { useConfirm } from '@/composables/useConfirm';
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue';
 import CreateUser from '@/components/user/CreateUser.vue';
@@ -340,8 +341,7 @@ async function startShowSession(): Promise<void> {
       if (response.ok) {
         toast.success('Started new show session');
       } else {
-        log.error('Unable to start new show session');
-        toast.error('Unable to start new show session');
+        toast.error(await errorMessage(response, 'Unable to start new show session'));
       }
     }
   } catch (error) {

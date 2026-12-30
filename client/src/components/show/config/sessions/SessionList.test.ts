@@ -14,6 +14,22 @@ describe('SessionList', () => {
     vi.unstubAllGlobals();
   });
 
+  it("shows the server's reason when it refuses to start a session", async () => {
+    const message = "Revision 2 isn't ready for a live show. Fix it on the Revisions tab.";
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ message }), { status: 409 }))
+    );
+    useWebSocketStore().internalUUID = 'a-client';
+    const wrapper = shallowMount(SessionList);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { startSession: () => Promise<void> };
+
+    await vm.startSession();
+
+    expect(toast.error).toHaveBeenCalledWith(message);
+  });
+
   it('says so when a session cannot be started', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
     useWebSocketStore().internalUUID = 'a-client';

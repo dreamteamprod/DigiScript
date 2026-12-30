@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Iterable
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import selectinload
 
 from models.script import ScriptLine, ScriptLineRevisionAssociation
 from utils.script.line_to_ydoc import is_usable_page
@@ -69,81 +68,36 @@ def _page_before(
     return None
 
 
-def read_page(
-    session: Session, revision_id: int, page: int
-) -> tuple[list[ScriptLineRevisionAssociation], bool]:
-    """Every line of one page, in the best order available, however it is linked.
-
-    A page's first line is one with no line before it, or whose line before is on
-    another page. Lines without a usable page number are looked past when finding
-    it, but a run of lines is only followed up to the next of them.
-
-    A sound page is one run from one first line. Otherwise the run from each first
-    line comes first, then the lines which none of those reach.
-
-    :returns: ``(lines, sound)``. ``sound`` is False if the page is not one run.
-    """
-    associations = session.scalars(
-        select(ScriptLineRevisionAssociation)
-        .where(
-            ScriptLineRevisionAssociation.revision_id == revision_id,
-            ScriptLineRevisionAssociation.line.has(page=page),
-        )
-        .order_by(ScriptLineRevisionAssociation.line_id)
-    ).all()
-    firsts = [a for a in associations if _page_before(session, revision_id, a) != page]
-
-    lines = []
-    seen = set()
-
-    def follow(current):
-        while current and current.line.page == page and current.line_id not in seen:
-            seen.add(current.line_id)
-            lines.append(current)
-            current = _association(session, revision_id, current.next_line_id)
-
-    for first in firsts:
-        follow(first)
-    sound = len(firsts) <= 1 and len(lines) == len(associations)
-
-    # Start at the lines which no other leftover line leads to, to keep runs whole
-    leftovers = [a for a in associations if a.line_id not in seen]
-    led_to = {a.next_line_id for a in leftovers}
-    for start in sorted(leftovers, key=lambda a: a.line_id in led_to):
-        follow(start)
-
-    return lines, sound
-
-
 def load_page(
     session: Session, revision_id: int, page: int
 ) -> list[ScriptLineRevisionAssociation]:
     """The lines of one page, in order.
 
+    A page's first line is one with no line before it, or whose line before is on
+    another page. Lines without a usable page number are looked past when finding
+    it, but the run of lines is only followed up to the next of them.
+
     :raises LineOrderError: If the page's lines are not one run from one first line.
     """
-    lines, sound = read_page(session, revision_id, page)
-    if not sound:
+    associations = session.scalars(
+        select(ScriptLineRevisionAssociation).where(
+            ScriptLineRevisionAssociation.revision_id == revision_id,
+            ScriptLineRevisionAssociation.line.has(page=page),
+        )
+    ).all()
+    firsts = [a for a in associations if _page_before(session, revision_id, a) != page]
+
+    lines = []
+    seen = set()
+    current = firsts[0] if len(firsts) == 1 else None
+    while current and current.line.page == page and current.line_id not in seen:
+        seen.add(current.line_id)
+        lines.append(current)
+        current = _association(session, revision_id, current.next_line_id)
+
+    if len(lines) != len(associations):
         raise LineOrderError(PAGE_ORDER_ERROR, page)
     return lines
-
-
-def check_pages(session: Session, revision_id: int) -> None:
-    """Make sure every page of a revision can be read, as compiling needs.
-
-    A different test from ``check_revision``: it checks each page on its own.
-
-    :raises LineOrderError: For the first page which can't be.
-    """
-    # Held so that following the links is answered from the session, not queried
-    associations = session.scalars(
-        select(ScriptLineRevisionAssociation)
-        .where(ScriptLineRevisionAssociation.revision_id == revision_id)
-        .options(selectinload(ScriptLineRevisionAssociation.line))
-    ).all()
-    pages = {a.line.page for a in associations if is_usable_page(a.line.page)}
-    for page in sorted(pages):
-        load_page(session, revision_id, page)
 
 
 def page_neighbours(
@@ -305,6 +259,7 @@ def check_revision(session: Session, revision_id: int) -> None:
     if problem:
         raise BrokenScriptError(
             f"The line order of this script is broken: {problem}. Nothing has been "
-            "changed, but it can't be edited collaboratively until this is fixed.",
+            "changed, but it can't be edited collaboratively until this is fixed. Use "
+            "Fix on the Revisions tab to repair it.",
             problem,
         )

@@ -41,6 +41,7 @@ const TableStub = defineComponent({
       h('tr', [
         h('td', slots['cell(current)']?.({ item })),
         h('td', slots['cell(previous_revision_id)']?.({ item })),
+        h('td', slots['cell(live)']?.({ item })),
         h('td', slots['cell(btn)']?.({ item })),
       ])
     );
@@ -76,6 +77,7 @@ const bootstrapStubs = {
   BCollapse: passthrough('div'),
   BButton: passthrough('button'),
   BButtonGroup: passthrough('div'),
+  BBadge: passthrough('span'),
   BTable: TableStub,
   BTr: passthrough('tr'),
   BTd: passthrough('td'),
@@ -136,6 +138,52 @@ describe('ScriptRevisions', () => {
   function button(w: VueWrapper, text: string) {
     return w.findAll('button').find((b) => b.text().trim() === text);
   }
+
+  describe('live readiness', () => {
+    const problem = { pages: [1], message: 'Page 1 is out of order', fixable: true };
+
+    async function mountWith(...revisions: ScriptRevision[]): Promise<VueWrapper> {
+      useShowStore().scriptRevisions = revisions;
+      return mountRevisions();
+    }
+
+    it('says Ready for a revision with no problems', async () => {
+      const w = await mountWith(makeRevision({ live_problems: [] }));
+
+      expect(w.find('[data-testid="revision-live-ready"]').text()).toBe('Ready');
+      expect(button(w, 'Fix')).toBeUndefined();
+    });
+
+    it('lists the problems, and offers to fix revision 1', async () => {
+      const w = await mountWith(makeRevision({ id: 7, revision: 1, live_problems: [problem] }));
+
+      const cell = w.find('[data-testid="revision-live-not-ready"]');
+      expect(cell.text()).toContain('Not ready');
+      expect(cell.text()).toContain('Page 1 is out of order');
+      const fix = w
+        .findAllComponents(bootstrapStubs.BButton)
+        .find((b) => b.text().trim() === 'Fix');
+      expect(fix?.vm.$attrs.to).toEqual({
+        name: 'show-config-script-repair',
+        params: { revisionId: 7 },
+      });
+    });
+
+    it('offers no fix if any problem cannot be fixed', async () => {
+      const w = await mountWith(
+        makeRevision({ live_problems: [problem, { ...problem, fixable: false }] })
+      );
+
+      expect(button(w, 'Fix')).toBeUndefined();
+    });
+
+    it('offers no fix to a user who cannot edit the script', async () => {
+      vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(false);
+      const w = await mountWith(makeRevision({ live_problems: [problem] }));
+
+      expect(button(w, 'Fix')).toBeUndefined();
+    });
+  });
 
   describe('collaborative mode', () => {
     beforeEach(() => {

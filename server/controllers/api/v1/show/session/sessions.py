@@ -4,11 +4,12 @@ from typing import List
 from sqlalchemy import select
 
 from controllers.api.constants import ERROR_SHOW_NOT_FOUND
-from models.script import Script
+from models.script import Script, ScriptRevision
 from models.session import Interval, Session, ShowSession
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import IntervalSchema, ShowSessionSchema
+from utils.script.readiness import describe, revision_problems
 from utils.web.base_controller import BaseAPIController
 from utils.web.json_body import get_json_object
 from utils.web.route import ApiRoute, ApiVersion
@@ -90,23 +91,39 @@ class SessionStartController(BaseAPIController):
 
     @requires_show
     async def post(self):
-        current_show = self.get_current_show()
-        show_id = current_show["id"]
+        # Held from before the database is read, so that the script which is
+        # checked can't be saved over before the session is committed
+        async with self.application.room_manager.script_lock:
+            started = self._start()
+        if not started:
+            return
+
+        await self.application.ws_send_to_all("NOOP", "GET_SHOW_SESSION_DATA", {})
+        await self.application.ws_send_to_all("START_SHOW", "NOOP", {})
+
+    def _start(self) -> bool:
+        """Start a session, writing the response either way.
+
+        :returns: Whether one was started.
+        """
+        show_id = self.get_current_show()["id"]
 
         with self.make_session() as session:
             show = session.get(Show, show_id)
             if not show:
                 self.set_status(404)
-                await self.finish({"message": ERROR_SHOW_NOT_FOUND})
-                return
+                self.finish({"message": ERROR_SHOW_NOT_FOUND})
+                return False
             self.requires_role(show, Role.EXECUTE)
             data = get_json_object(self)
             status, result = self._start_problem(session, show, data)
+            if status is None:
+                user_session, script = result
+                status, result = self._script_problem(session, script)
             if status is not None:
                 self.set_status(status)
-                await self.finish({"message": result})
-                return
-            user_session, script = result
+                self.finish({"message": result})
+                return False
 
             show_session = ShowSession(
                 show_id=show_id,
@@ -123,11 +140,26 @@ class SessionStartController(BaseAPIController):
             show.current_session_id = show_session.id
             session.commit()
 
-            self.set_status(200)
-            self.write({"message": "Successfully started show session"})
+        self.set_status(200)
+        self.write({"message": "Successfully started show session"})
+        return True
 
-            await self.application.ws_send_to_all("NOOP", "GET_SHOW_SESSION_DATA", {})
-            await self.application.ws_send_to_all("START_SHOW", "NOOP", {})
+    @staticmethod
+    def _script_problem(session, script: Script):
+        """Why the script can't be used for a live show.
+
+        :returns: ``(status, message)``, or ``(None, None)`` if it can.
+        """
+        if not script.current_revision:
+            return 400, "Script does not have a current revision"
+        revision = session.get(ScriptRevision, script.current_revision)
+        problems = revision_problems(session, [revision.id])[revision.id]
+        if problems:
+            return 409, (
+                f"Revision {revision.revision} isn't ready for a live show: "
+                f"{describe(problems)}. Fix it on the Revisions tab."
+            )
+        return None, None
 
 
 @ApiRoute("show/sessions/stop", ApiVersion.V1)

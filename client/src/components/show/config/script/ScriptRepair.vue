@@ -1,0 +1,671 @@
+<template>
+  <BContainer class="mx-0 px-0" fluid data-testid="script-repair">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h4 class="mb-0">Repair revision {{ revisionNumber }}</h4>
+      <BButton variant="outline-light" :to="{ name: 'show-config-script-revisions' }">
+        Back to Revisions
+      </BButton>
+    </div>
+
+    <BAlert v-if="loadError" variant="danger" :model-value="true" data-testid="repair-load-error">
+      {{ loadError }}
+      <BButton variant="outline-light" size="sm" class="ms-2" @click="refresh">Retry</BButton>
+    </BAlert>
+
+    <div v-if="loading && !summary" class="text-center py-5"><BSpinner label="Loading" /></div>
+
+    <template v-if="summary">
+      <BAlert
+        v-if="summary.problems.length === 0"
+        variant="success"
+        :model-value="true"
+        data-testid="repair-ready"
+      >
+        This revision is ready for a live show.
+      </BAlert>
+      <template v-else>
+        <h5>Problems</h5>
+        <ul data-testid="repair-problems">
+          <li v-for="(problem, index) in summary.problems" :key="index">{{ problem.message }}</li>
+        </ul>
+
+        <BAlert
+          v-if="!summary.fixable"
+          variant="danger"
+          :model-value="true"
+          data-testid="repair-unfixable"
+        >
+          Some of these problems can't be fixed here.
+        </BAlert>
+        <BAlert
+          v-else-if="lockMessage"
+          variant="warning"
+          :model-value="true"
+          data-testid="repair-lock-status"
+        >
+          {{ lockMessage }}
+          <BButton
+            v-if="lock === 'refused' || lock === 'lost'"
+            variant="outline-light"
+            size="sm"
+            class="ms-2"
+            @click="retryLock"
+          >
+            Try again
+          </BButton>
+        </BAlert>
+
+        <BButtonGroup v-if="summary.fixable" class="mb-3">
+          <BButton
+            v-for="number in summary.pages"
+            :key="number"
+            :variant="number === page ? 'success' : 'outline-success'"
+            :data-testid="`repair-page-${number}`"
+            :disabled="!lockHeld || saving"
+            @click="selectPage(number)"
+          >
+            Page {{ number }}
+          </BButton>
+        </BButtonGroup>
+      </template>
+
+      <BAlert v-if="saveError" variant="danger" :model-value="true" data-testid="repair-save-error">
+        {{ saveError }}
+        <BButton
+          v-if="outcomeUnknown"
+          variant="outline-light"
+          size="sm"
+          class="ms-2"
+          @click="discardAndReload"
+        >
+          Reload the page
+        </BButton>
+      </BAlert>
+
+      <template v-if="page !== null">
+        <template v-for="(row, index) in rows" :key="row.key">
+          <div v-if="isBreak(index)" class="repair-break" data-testid="repair-break" role="note">
+            The stored order doesn't say what follows here
+          </div>
+          <div class="d-flex align-items-start gap-2" data-testid="repair-line">
+            <div class="flex-grow-1 min-width-0">
+              <ScriptLineEditor
+                v-if="canEdit && editing.has(row.key)"
+                :line-index="index"
+                :current-edit-page="page"
+                :acts="showStore.actList"
+                :scenes="showStore.sceneList"
+                :characters="showStore.characterList"
+                :character-groups="showStore.characterGroupList"
+                :model-value="row.line"
+                :previous-line="lineBefore(index)"
+                :next-line="lineAfter(index)"
+                :stage-direction-styles="scriptStore.stageDirectionStyles"
+                :recent-lines="recentLines"
+                @update:model-value="row.line = $event"
+                @done-editing="editing.delete(row.key)"
+                @finish-and-add-line="finishAndAddLine(index)"
+                @delete-line="deleteLine(row.key)"
+                @navigate-up="navigate(index, -1)"
+                @navigate-down="navigate(index, 1)"
+              />
+              <ScriptLineViewer
+                v-else
+                :line-index="index"
+                :line="row.line"
+                :page="pageLines"
+                :acts="showStore.actList"
+                :scenes="showStore.sceneList"
+                :characters="showStore.characterList"
+                :character-groups="showStore.characterGroupList"
+                :previous-line="pageLines[index - 1] ?? null"
+                :can-edit="canEdit"
+                :line-part-cuts="[]"
+                :stage-direction-styles="scriptStore.stageDirectionStyles"
+                :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
+                no-select
+                ignore-cut-mode
+                @edit-line="editing.add(row.key)"
+              />
+            </div>
+            <BButtonGroup v-if="canEdit" size="sm">
+              <BButton
+                variant="outline-light"
+                :disabled="index === 0"
+                :aria-label="`Move line ${index + 1} up`"
+                title="Move up"
+                data-testid="repair-move-up"
+                @click="move(index, -1)"
+              >
+                <IMdiChevronUp />
+              </BButton>
+              <BButton
+                variant="outline-light"
+                :disabled="index === rows.length - 1"
+                :aria-label="`Move line ${index + 1} down`"
+                title="Move down"
+                data-testid="repair-move-down"
+                @click="move(index, 1)"
+              >
+                <IMdiChevronDown />
+              </BButton>
+              <BButton
+                variant="outline-danger"
+                :aria-label="`Delete line ${index + 1}`"
+                title="Delete line"
+                data-testid="repair-delete"
+                @click="deleteLine(row.key)"
+              >
+                <IMdiTrashCan />
+              </BButton>
+            </BButtonGroup>
+          </div>
+          <AddLineDivider
+            v-if="canEdit && index < rows.length - 1"
+            :line-number="index + 1"
+            @add="insertLine(index + 1, $event)"
+          />
+        </template>
+
+        <div v-if="canEdit" class="d-flex align-items-center flex-wrap gap-2 mt-3">
+          <span class="text-muted small me-1">Add to end of page</span>
+          <BButton variant="primary" @click="insertLine(rows.length, LINE_TYPES.DIALOGUE)">
+            Add Dialogue
+          </BButton>
+          <BButton
+            variant="outline-light"
+            @click="insertLine(rows.length, LINE_TYPES.STAGE_DIRECTION)"
+          >
+            Add Direction
+          </BButton>
+          <BButton variant="outline-light" @click="insertLine(rows.length, LINE_TYPES.CUE_LINE)">
+            Add Cue
+          </BButton>
+          <BButton variant="outline-light" @click="insertLine(rows.length, LINE_TYPES.SPACING)">
+            Add Gap
+          </BButton>
+        </div>
+
+        <div class="d-flex justify-content-end align-items-center gap-2 my-3">
+          <small v-if="saveDisabledReason" class="text-muted">{{ saveDisabledReason }}</small>
+          <BButton
+            variant="success"
+            data-testid="repair-save"
+            :disabled="!canEdit || saveDisabledReason !== null"
+            @click="savePage"
+          >
+            Save page
+          </BButton>
+        </div>
+      </template>
+    </template>
+  </BContainer>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import log from 'loglevel';
+import { LINE_TYPES } from '@/constants/lineTypes';
+import { useShowStore } from '@/stores/show';
+import { useSystemStore } from '@/stores/system';
+import { useScriptStore } from '@/stores/script';
+import { useScriptConfigStore } from '@/stores/scriptConfig';
+import { useUserStore } from '@/stores/user';
+import { useWebSocketStore } from '@/stores/websocket';
+import { useWebSocket } from '@/composables/useWebSocket';
+import { useConfirm } from '@/composables/useConfirm';
+import { useLeaveWarning } from '@/composables/useLeaveWarning';
+import { validateDraftLine } from '@/js/scriptDraftValidation';
+import { errorMessage } from '@/js/sendWrite';
+import { makeURL } from '@/js/utils';
+import { toast } from '@/js/toast';
+import ScriptLineEditor from './ScriptLineEditor.vue';
+import ScriptLineViewer from './ScriptLineViewer.vue';
+import AddLineDivider from './AddLineDivider.vue';
+import type { RepairPage, RepairSummary, ScriptLine } from '@/types/api/script';
+
+const props = defineProps<{ revisionId: number }>();
+
+const showStore = useShowStore();
+const systemStore = useSystemStore();
+const scriptStore = useScriptStore();
+const scriptConfigStore = useScriptConfigStore();
+const userStore = useUserStore();
+const wsStore = useWebSocketStore();
+const { sendObj } = useWebSocket();
+const { confirm } = useConfirm();
+
+// The lines being repaired are held here alone: the script stores are about the current
+// revision, and this may be any other
+interface Row {
+  /** Follows the line as it is moved, so that its open editor goes with it. */
+  key: number;
+  line: ScriptLine;
+}
+
+const summary = ref<RepairSummary | null>(null);
+const loading = ref(true);
+const pageLoading = ref(false);
+const loadError = ref<string | null>(null);
+const page = ref<number | null>(null);
+const rows = ref<Row[]>([]);
+const loadedLines = ref<ScriptLine[]>([]);
+const previousLine = ref<ScriptLine | null>(null);
+const nextLine = ref<ScriptLine | null>(null);
+/** Pairs of row keys between which the stored order says nothing. */
+const breakPairs = ref(new Set<string>());
+const editing = ref(new Set<number>());
+const saving = ref(false);
+const saveError = ref<string | null>(null);
+const outcomeUnknown = ref(false);
+let nextKey = 0;
+let pageRequest = 0;
+
+const revisionNumber = computed(
+  () => showStore.scriptRevisionById(props.revisionId)?.revision ?? ''
+);
+const pageLines = computed(() => rows.value.map((row) => row.line));
+const recentLines = computed(() => ({ [String(page.value)]: pageLines.value }));
+
+// ── Changes ─────────────────────────────────────────────────────────────────
+
+const loadedById = computed(
+  () => new Map(loadedLines.value.map((line) => [line.id, JSON.stringify(line)]))
+);
+const changedLines = computed(() =>
+  pageLines.value.filter(
+    (line) => line.id === null || loadedById.value.get(line.id) !== JSON.stringify(line)
+  )
+);
+const dirty = computed(() => JSON.stringify(pageLines.value) !== JSON.stringify(loadedLines.value));
+const invalidReason = computed<string | null>(() => {
+  const compact = systemStore.currentShow?.script_mode !== 1;
+  // Lines which were not touched are not validated, by this page or by the server
+  for (const line of changedLines.value) {
+    const result = validateDraftLine(line, compact);
+    if (!result.isValid) {
+      return `Line ${pageLines.value.indexOf(line) + 1}: ${result.error}`;
+    }
+  }
+  return null;
+});
+const saveDisabledReason = computed<string | null>(() => {
+  if (saving.value) return 'Saving…';
+  if (editing.value.size > 0) return 'Finish editing the open line(s) before saving';
+  return invalidReason.value;
+});
+
+useLeaveWarning(() => {
+  if (saving.value) return 'This page is still saving. If the save fails, your changes are lost.';
+  if (dirty.value) return 'You have unsaved changes to this page. If you leave, they will be lost.';
+  return null;
+});
+
+// ── Repair lock ─────────────────────────────────────────────────────────────
+
+const lock = ref<'idle' | 'requested' | 'held' | 'refused' | 'lost'>('idle');
+const refusalReason = ref<string | null>(null);
+let statusAtRequest: unknown = null;
+let pendingSave: Promise<void> | null = null;
+/** Set when the connection dropped with the lock: the server keeps it for a grace period. */
+let mayStillHold = false;
+
+const wantsLock = computed(
+  () =>
+    systemStore.isScriptEditor &&
+    summary.value !== null &&
+    summary.value.fixable &&
+    summary.value.problems.length > 0
+);
+const lockHeld = computed(() => lock.value === 'held' && wsStore.authenticated);
+// Not while loading, as what is typed then would be replaced by what arrives
+const canEdit = computed(
+  () => lockHeld.value && !saving.value && !loading.value && !pageLoading.value
+);
+
+const lockMessage = computed<string | null>(() => {
+  if (!systemStore.isScriptEditor) return "You don't have permission to repair the script.";
+  if (scriptConfigStore.cutMode) return 'Stop cutting on the Script tab before repairing.';
+  if (lock.value === 'refused') {
+    return refusalReason.value
+      ? `Unable to repair the script: ${refusalReason.value}`
+      : 'Unable to repair the script.';
+  }
+  if (lock.value === 'lost') return 'The repair lock was lost, so nothing can be saved.';
+  if (!lockHeld.value) return 'Waiting to lock the script for repair…';
+  return null;
+});
+
+function requestLock(): void {
+  if (lock.value !== 'idle' || !wantsLock.value || !wsStore.authenticated) return;
+  // A refusal ends cut mode in the store, which would strand the lock cuts are made under
+  if (scriptConfigStore.cutMode) return;
+  statusAtRequest = scriptConfigStore.statusResult;
+  if (!sendObj({ OP: 'REQUEST_SCRIPT_EDIT', DATA: { repair: true } })) return;
+  lock.value = 'requested';
+  // Wanted again, so must not be released as one given up earlier
+  mayStillHold = false;
+  scriptConfigStore.editReleaseUnconfirmed = false;
+}
+
+function retryLock(): void {
+  lock.value = 'idle';
+  requestLock();
+}
+
+/** Only what this page asked for is given up: the tab may hold the lock for another reason. */
+function releaseLock(): void {
+  if (lock.value !== 'requested' && lock.value !== 'held' && !mayStillHold) return;
+  lock.value = 'idle';
+  mayStillHold = false;
+  const release = () => {
+    if (!wsStore.authenticated || !sendObj({ OP: 'STOP_SCRIPT_EDIT', DATA: {} })) {
+      // The script editors release this once they are next connected
+      scriptConfigStore.editReleaseUnconfirmed = true;
+      return;
+    }
+    if (scriptConfigStore.editStatus.currentEditor === wsStore.internalUUID) {
+      scriptConfigStore.setEditStatus({
+        canRequestEdit: scriptConfigStore.editStatus.canRequestEdit,
+        currentEditor: null,
+      });
+    }
+  };
+  // The server refuses a save which arrives after the lock is given up
+  if (pendingSave) void pendingSave.finally(release);
+  else release();
+}
+
+scriptConfigStore.$onAction(({ name, args }) => {
+  if (name !== 'requestEditFailure' || lock.value !== 'requested') return;
+  refusalReason.value = (args as [{ reason?: string }?])[0]?.reason ?? null;
+  lock.value = 'refused';
+});
+
+watch(
+  [() => scriptConfigStore.statusResult, () => scriptConfigStore.editStatus.currentEditor],
+  ([status, editor]) => {
+    const mine = editor !== null && editor === wsStore.internalUUID;
+    const answered = lock.value === 'requested' && status !== statusAtRequest;
+    if (answered && status && !status.ok) {
+      // The server may have granted it, and it can't be checked, so it is given back
+      releaseLock();
+      lock.value = 'lost';
+    } else if (answered && status?.ok && mine) {
+      lock.value = 'held';
+      // Someone else may have changed the script before the lock was granted
+      if (!dirty.value) void refresh();
+    } else if (lock.value === 'held' && !mine && wsStore.authenticated) {
+      lock.value = 'lost';
+    }
+  }
+);
+
+watch([() => wsStore.authenticated, wantsLock], ([authenticated, wanted]) => {
+  // The server gives up the lock of a client which disconnects
+  if (!authenticated) {
+    mayStillHold ||= lock.value === 'requested' || lock.value === 'held';
+    lock.value = 'idle';
+  } else if (!wanted) releaseLock();
+  else requestLock();
+});
+
+// ── Loading ─────────────────────────────────────────────────────────────────
+
+function repairURL(pageNo?: number): string {
+  const params = new URLSearchParams({ revision_id: String(props.revisionId) });
+  if (pageNo !== undefined) params.set('page', String(pageNo));
+  return `${makeURL('/api/v1/show/script/repair')}?${params}`;
+}
+
+async function getJSON<T>(url: string, failure: string): Promise<T | null> {
+  try {
+    const response = await fetch(url);
+    if (response.ok) return (await response.json()) as T;
+    loadError.value = await errorMessage(response, failure);
+  } catch (error) {
+    log.error(failure, error);
+    loadError.value = failure;
+  }
+  return null;
+}
+
+function clearPage(): void {
+  pageRequest += 1;
+  pageLoading.value = false;
+  page.value = null;
+  rows.value = [];
+  loadedLines.value = [];
+  previousLine.value = null;
+  nextLine.value = null;
+  breakPairs.value = new Set();
+  editing.value = new Set();
+}
+
+async function loadPage(pageNo: number): Promise<void> {
+  const request = ++pageRequest;
+  loadError.value = null;
+  pageLoading.value = true;
+  const data = await getJSON<RepairPage>(repairURL(pageNo), `Unable to load page ${pageNo}`);
+  if (request !== pageRequest) return;
+  pageLoading.value = false;
+  if (data === null) {
+    clearPage();
+    return;
+  }
+  const loaded = data.lines.map((line) => ({ key: nextKey++, line }));
+  page.value = data.page;
+  loadedLines.value = JSON.parse(JSON.stringify(data.lines)); // NOSONAR
+  rows.value = loaded;
+  previousLine.value = data.previous_line;
+  nextLine.value = data.next_line;
+  breakPairs.value = new Set(
+    data.breaks
+      .filter((n) => n > 0 && n < loaded.length)
+      .map((n) => pairKey(loaded[n - 1].key, loaded[n].key))
+  );
+  editing.value = new Set();
+}
+
+/** Load the page being looked at, or the first of those to save if it is no longer one. */
+async function showListedPage(): Promise<void> {
+  const pages = summary.value?.fixable ? summary.value.pages : [];
+  if (pages.length === 0) {
+    clearPage();
+    return;
+  }
+  await loadPage(page.value !== null && pages.includes(page.value) ? page.value : pages[0]);
+}
+
+async function refresh(): Promise<void> {
+  loading.value = true;
+  loadError.value = null;
+  const data = await getJSON<RepairSummary>(repairURL(), 'Unable to check this revision');
+  loading.value = false;
+  if (data === null) return;
+  summary.value = data;
+  // The lines are only fetched once they can be repaired
+  if (lockHeld.value) await showListedPage();
+  else if (data.problems.length === 0) clearPage();
+}
+
+async function selectPage(pageNo: number): Promise<void> {
+  if (pageNo === page.value) return;
+  if (dirty.value) {
+    const ok = await confirm('Discard your unsaved changes to this page?', {
+      title: 'Unsaved changes',
+      okVariant: 'danger',
+      okTitle: 'Discard',
+    });
+    if (!ok) return;
+  }
+  saveError.value = null;
+  outcomeUnknown.value = false;
+  await loadPage(pageNo);
+}
+
+async function discardAndReload(): Promise<void> {
+  saveError.value = null;
+  outcomeUnknown.value = false;
+  await refresh();
+}
+
+// ── Editing ─────────────────────────────────────────────────────────────────
+
+function pairKey(before: number, after: number): string {
+  return `${before}|${after}`;
+}
+
+function isBreak(index: number): boolean {
+  if (index === 0) return false;
+  return breakPairs.value.has(pairKey(rows.value[index - 1].key, rows.value[index].key));
+}
+
+function lineBefore(index: number): ScriptLine | null {
+  return rows.value[index - 1]?.line ?? previousLine.value;
+}
+
+function lineAfter(index: number): ScriptLine | null {
+  return rows.value[index + 1]?.line ?? nextLine.value;
+}
+
+function move(index: number, by: -1 | 1): void {
+  const target = index + by;
+  if (target < 0 || target >= rows.value.length) return;
+  const [row] = rows.value.splice(index, 1);
+  rows.value.splice(target, 0, row);
+}
+
+function insertLine(index: number, lineType: number): void {
+  if (page.value === null) return;
+  const neighbour =
+    rows.value[index - 1]?.line ?? previousLine.value ?? rows.value[index]?.line ?? nextLine.value;
+  const key = nextKey++;
+  rows.value.splice(index, 0, {
+    key,
+    line: {
+      id: null,
+      act_id: neighbour?.act_id ?? null,
+      scene_id: neighbour?.scene_id ?? null,
+      page: page.value,
+      line_type: lineType,
+      line_parts: [],
+      stage_direction_style_id: null,
+    },
+  });
+  editing.value.add(key);
+}
+
+function finishAndAddLine(index: number): void {
+  editing.value.delete(rows.value[index].key);
+  insertLine(index + 1, LINE_TYPES.DIALOGUE);
+}
+
+function navigate(index: number, by: -1 | 1): void {
+  const target = rows.value[index + by];
+  if (!target) return;
+  editing.value.delete(rows.value[index].key);
+  editing.value.add(target.key);
+}
+
+async function deleteLine(key: number): Promise<void> {
+  const row = rows.value.find((r) => r.key === key);
+  if (!row) return;
+  if (row.line.id !== null) {
+    const ok = await confirm('Delete this line? Any cues on it are removed too.', {
+      title: 'Delete Line',
+      okVariant: 'danger',
+      okTitle: 'Delete',
+    });
+    if (!ok) return;
+  }
+  const index = rows.value.findIndex((r) => r.key === key);
+  if (index === -1) return;
+  // What is not known about the order is still not known once the line between has gone
+  const before = rows.value[index - 1];
+  const after = rows.value[index + 1];
+  if (before && after && (isBreak(index) || isBreak(index + 1))) {
+    breakPairs.value.add(pairKey(before.key, after.key));
+  }
+  rows.value.splice(index, 1);
+  editing.value.delete(key);
+}
+
+// ── Saving ──────────────────────────────────────────────────────────────────
+
+async function sendPage(pageNo: number): Promise<RepairSummary | null> {
+  const kept = new Set(pageLines.value.map((line) => line.id));
+  const body = {
+    lines: pageLines.value,
+    updated: changedLines.value.map((line) => line.id).filter((id) => id !== null),
+    deleted: loadedLines.value.map((line) => line.id).filter((id) => !kept.has(id)),
+  };
+  try {
+    const response = await fetch(repairURL(pageNo), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (response.ok) return (await response.json()) as RepairSummary;
+    saveError.value = await errorMessage(response, `Unable to save page ${pageNo}`);
+  } catch (error) {
+    log.error('Unable to save the repaired page', error);
+    outcomeUnknown.value = true;
+    saveError.value = `Unable to reach the server. Page ${pageNo} may or may not have been saved.`;
+  }
+  toast.error(saveError.value);
+  return null;
+}
+
+async function savePage(): Promise<void> {
+  const pageNo = page.value;
+  if (pageNo === null || !canEdit.value || saveDisabledReason.value !== null) return;
+  saving.value = true;
+  saveError.value = null;
+  outcomeUnknown.value = false;
+  const sent = sendPage(pageNo);
+  pendingSave = sent.then(() => undefined);
+  try {
+    const result = await sent;
+    if (result === null) return;
+    toast.success(`Saved page ${pageNo}`);
+    // What was saved is no longer unsaved, whether or not the next page loads
+    clearPage();
+    page.value = pageNo;
+    summary.value = result;
+    await showListedPage();
+  } finally {
+    pendingSave = null;
+    saving.value = false;
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([
+    showStore.getActList(),
+    showStore.getSceneList(),
+    showStore.getCharacterList(),
+    showStore.getCharacterGroupList(),
+    showStore.getScriptRevisions(),
+    scriptStore.getStageDirectionStyles(),
+    scriptConfigStore.getScriptConfigStatus(),
+  ]).catch((error) => log.error('Unable to load the show for repair', error));
+  await refresh();
+});
+
+onUnmounted(releaseLock);
+</script>
+
+<style scoped>
+.min-width-0 {
+  min-width: 0;
+}
+.repair-break {
+  margin: 0.75rem 0;
+  padding: 0.25rem 0;
+  border-top: 2px dashed var(--bs-warning);
+  color: var(--bs-warning);
+  text-align: center;
+  font-size: 0.875rem;
+}
+</style>

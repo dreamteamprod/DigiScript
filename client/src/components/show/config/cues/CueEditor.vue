@@ -486,10 +486,8 @@ async function stepPage(by: -1 | 1): Promise<void> {
   if (target < 1 || target > currentMaxPage.value || !(await leaveCard())) return;
   changingPage.value = true;
   try {
-    // Lines the live view loaded from a damaged page don't count
-    const loadedAlready =
-      scriptStore.getScriptPage(target).length > 0 && !scriptStore.incompletePages.includes(target);
-    const loaded = loadedAlready || (await scriptStore.loadScriptPage(target));
+    const loaded =
+      scriptStore.getScriptPage(target).length > 0 || (await scriptStore.loadScriptPage(target));
     // A damaged page is stepped onto, so that the pages beyond it can be reached
     if (!loaded && !scriptStore.damagedPages.includes(target)) {
       pageFailureToast(target);

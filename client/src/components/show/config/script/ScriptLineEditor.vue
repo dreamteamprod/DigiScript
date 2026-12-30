@@ -54,6 +54,7 @@
             :show-remove-button="state.line_parts.length > 1 && lineType === LINE_TYPES.DIALOGUE"
             :line-type="lineType"
             :line-parts="state.line_parts"
+            :recent-lines="recentLines"
             :stage-direction-styles="
               lineType === LINE_TYPES.STAGE_DIRECTION ? stageDirectionStyles : []
             "
@@ -163,6 +164,8 @@ const props = defineProps<{
   nextLine: ScriptLine | null;
   stageDirectionStyles: StageDirectionStyle[];
   modelValue: ScriptLine;
+  /** Lines which order the character lists by recent use, instead of the editor's pages. */
+  recentLines?: Record<string, ScriptLine[]>;
 }>();
 
 const emit = defineEmits<{

@@ -381,17 +381,18 @@ class CompiledScript(db.Model):
     async def compile_script(cls, application: DigiScriptServer, revision_id):
         """Store a compiled copy of a revision's script.
 
-        If a page can't be read, any copy stored earlier is removed, since it may
-        no longer match the script.
+        A revision which isn't ready for a live show is not compiled, and any copy
+        stored earlier is removed, since it may no longer match the script.
 
-        :returns: The ``LineOrderError`` which stopped the compile, otherwise None.
-            It is returned rather than raised, as most callers have already saved
-            their own change by now.
+        :returns: Why the revision was not compiled, otherwise None. It is returned
+            rather than raised, as most callers have already saved their own change
+            by now.
         """
-        # Imported here because line_order imports this module
-        from utils.script.line_order import (  # noqa: PLC0415
-            LineOrderError,
-            load_page,
+        # Imported here because these modules import this one
+        from utils.script.line_order import load_page  # noqa: PLC0415
+        from utils.script.readiness import (  # noqa: PLC0415
+            describe,
+            revision_problems,
         )
 
         line_schema = get_registry().get_schema_by_model(ScriptLine)()
@@ -399,6 +400,13 @@ class CompiledScript(db.Model):
             revision: ScriptRevision = session.get(ScriptRevision, revision_id)
             if not revision:
                 return
+
+            problems = revision_problems(session, [revision.id])[revision.id]
+            if problems:
+                reason = describe(problems)
+                get_logger().error(f"Not compiling revision {revision.id}: {reason}")
+                await cls._remove_compiled_script(application, session, revision.id)
+                return reason
 
             line_ids_stmt = select(ScriptLineRevisionAssociation.line_id).where(
                 ScriptLineRevisionAssociation.revision_id == revision.id
@@ -409,34 +417,11 @@ class CompiledScript(db.Model):
                 )
             ).scalar()
 
-            if max_page is None:
-                max_page = 0
-
             page_info = {}
-            # Stored data may hold negative page numbers (#1691). If every line
-            # is below page 1 the range is empty
-            for current_page in range(1, max_page + 1):
-                try:
-                    associations = load_page(session, revision.id, current_page)
-                except LineOrderError as exc:
-                    get_logger().error(
-                        f"Not compiling revision {revision.id}, page {current_page}: "
-                        f"{exc}"
-                    )
-                    await cls._remove_compiled_script(application, session, revision.id)
-                    return exc
+            for current_page in range(1, (max_page or 0) + 1):
+                associations = load_page(session, revision.id, current_page)
                 lines = [line_schema.dump(a.line) for a in associations]
                 page_info[current_page] = lines
-
-            line_count = session.scalar(
-                select(func.count()).select_from(line_ids_stmt.subquery())
-            )
-            compiled_count = sum(len(lines) for lines in page_info.values())
-            if compiled_count != line_count:
-                get_logger().warning(
-                    f"Compiled {compiled_count} of {line_count} lines for script "
-                    f"revision {revision.id}; the rest could not be placed on a page"
-                )
 
             # Save compiled script to disk
             file_name = f"script_{revision.script.show_id}_{revision.script_id}_{revision.id}.ds"

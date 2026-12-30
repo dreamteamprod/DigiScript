@@ -1,21 +1,27 @@
 import ast
 import asyncio
+import json
 import logging
 import os
 from pathlib import Path
 from unittest.mock import DEFAULT, patch
 
 import tornado.escape
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import Session as DBSession
 from tornado.testing import gen_test
 from tornado.websocket import websocket_connect
 from tornado_prometheus import requests_total
 
 from controllers.controllers import ApiDebugController
-from models.session import Session
+from models import models
+from models.script import ScriptLine, ScriptLineRevisionAssociation, ScriptLineType
+from models.session import Session, ShowSession
 from models.settings import SystemSettings
+from models.show import Show
 from models.user import User
 from test.conftest import DigiScriptTestCase
+from test.helpers.script_fixtures import create_show_script_revision
 from utils.exceptions import DatabaseUpgradeRequired
 from utils.web import app_metrics
 from utils.web.request_size_metrics import http_request_body_bytes
@@ -381,3 +387,81 @@ class TestDigiScriptServer(DigiScriptTestCase):
             i for i, rule in enumerate(rules) if rule.matcher.regex.pattern == r"/(.*)$"
         )
         self.assertLess(rules.index(icon_rule), catch_all_index)
+
+
+class _LiveSessionAtStartup(DigiScriptTestCase):
+    """A server started with a live session on a script of one line."""
+
+    #: The page of the script's only line.
+    PAGE = 1
+
+    def get_app(self):
+        # The database has to hold its rows before the server is constructed
+        url = f"sqlite:///{os.path.join(self._test_dir, 'startup.sqlite')}"
+        with open(self.settings_path, encoding="UTF-8") as file_pointer:
+            settings = json.load(file_pointer)
+        settings["db_path"] = url
+
+        models.import_all_models()
+        engine = create_engine(url)
+        models.db.metadata.create_all(engine)
+        with DBSession(engine) as session:
+            show, _, revision = create_show_script_revision(session)
+            line = ScriptLine(page=self.PAGE, line_type=ScriptLineType.DIALOGUE)
+            session.add(line)
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(revision_id=revision.id, line_id=line.id)
+            )
+            live = ShowSession(show_id=show.id, script_revision_id=revision.id)
+            session.add(live)
+            session.flush()
+            show.current_session_id = live.id
+            settings["current_show"] = show.id
+            self.show_id, self.session_id = show.id, live.id
+            session.commit()
+        engine.dispose()
+        with open(self.settings_path, "w", encoding="UTF-8") as file_pointer:
+            json.dump(settings, file_pointer)
+        return super().get_app()
+
+    def session_state(self):
+        """Return ``(the show's current session, when the session ended)``."""
+        with self._app.get_db().sessionmaker() as session:
+            return (
+                session.get(Show, self.show_id).current_session_id,
+                session.get(ShowSession, self.session_id).end_date_time,
+            )
+
+
+class TestReadyLiveSessionAtStartup(_LiveSessionAtStartup):
+    def test_it_is_left_running(self):
+        self.assertEqual((self.session_id, None), self.session_state())
+
+
+class TestUnreadyLiveSessionAtStartup(_LiveSessionAtStartup):
+    PAGE = None
+
+    def test_it_is_ended_and_the_reason_kept_for_the_log(self):
+        current, ended = self.session_state()
+
+        self.assertIsNone(current)
+        self.assertIsNotNone(ended)
+        [warning] = self._app._startup_warnings
+        self.assertIn("no page number", warning)
+
+
+class TestUncheckableLiveSessionAtStartup(_LiveSessionAtStartup):
+    PAGE = None
+
+    def get_app(self):
+        with patch(
+            "digi_server.app_server.revision_problems",
+            side_effect=RuntimeError("no such column"),
+        ):
+            return super().get_app()
+
+    def test_it_is_left_running_and_the_server_starts(self):
+        self.assertEqual((self.session_id, None), self.session_state())
+        [warning] = self._app._startup_warnings
+        self.assertIn("no such column", warning)

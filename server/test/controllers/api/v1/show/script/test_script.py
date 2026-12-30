@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import tornado.escape
 from sqlalchemy import select
 
@@ -440,6 +442,11 @@ class TestScriptCutsController(DigiScriptTestCase):
 
         self.assertEqual(200, response.code)
         self.assertEqual([self.line_part_id], self._stored_cuts())
+
+    def test_put_cuts_refused_for_the_repair_lock(self):
+        self._add_client("my-tab", user_id=self.user_id, is_editor=True)
+        self._app.repair_clients.add("my-tab")
+        self._assert_refused("my-tab")
 
     def test_put_cuts_refused_for_a_collaborative_draft_editor(self):
         self._app.digi_settings.settings[COLLAB_EDITING_SETTING].set_value(True)
@@ -2984,6 +2991,20 @@ class TestPatchKeepsOneLineOrder(_LineOrderTestSetup):
         self._assert_script(p1=["Edited A", "New"], p2=["C"])
 
 
+class TestClassicSavesAnnounceReadiness(_LineOrderTestSetup):
+    def test_post_and_patch_ask_clients_to_reload_the_revisions(self):
+        with patch.object(self._app, "ws_send_to_all") as send:
+            self.assertEqual(200, self._post(1, "A").code)
+            self.assertEqual(200, self._patch(1, self._page(1)).code)
+
+        self.assertEqual(
+            2,
+            sum(
+                sent.args[1] == "GET_SCRIPT_REVISIONS" for sent in send.await_args_list
+            ),
+        )
+
+
 class TestPagesAroundLinesWithoutAPage(_LineOrderTestSetup):
     """Older data can hold lines with no page number. The pages around them must
     still load, unless one of them would be missing a line."""
@@ -3012,7 +3033,7 @@ class TestPagesAroundLinesWithoutAPage(_LineOrderTestSetup):
     def _texts(self, page):
         return [line["line_parts"][0]["line_text"] for line in self._page(page)]
 
-    def test_pages_load_and_compile(self):
+    def test_pages_load_but_are_not_compiled(self):
         for pages, expected in (
             ((1, None, 2), {1: ["0"], 2: ["2"]}),
             ((None, 1), {1: ["1"]}),
@@ -3027,19 +3048,12 @@ class TestPagesAroundLinesWithoutAPage(_LineOrderTestSetup):
 
                 for page, texts in expected.items():
                     self.assertEqual(texts, self._texts(page))
-                self.io_loop.run_sync(
+                reason = self.io_loop.run_sync(
                     lambda: CompiledScript.compile_script(self._app, self.revision_id)
                 )
-                compiled = CompiledScript.load_compiled_script(
-                    self._app, self.revision_id
-                )
-                self.assertEqual(
-                    {str(page): texts for page, texts in expected.items()},
-                    {
-                        page: [line["line_parts"][0]["line_text"] for line in lines]
-                        for page, lines in compiled.items()
-                    },
-                )
+                self.assertIn("no page number", reason)
+                with self._app.get_db().sessionmaker() as session:
+                    self.assertIsNone(session.get(CompiledScript, self.revision_id))
 
 
 class TestRejectedRequestsChangeNothing(_LineOrderTestSetup):
@@ -3263,68 +3277,11 @@ class TestBrokenScriptPage(ScriptedShow, DigiScriptTestCase):
         self.assertEqual(400, response.code)
         self.assertEqual(1, tornado.escape.json_decode(response.body)["broken_page"])
 
-    def test_partial_get_keeps_the_runs_of_a_cut_page_together(self):
-        """A line inserted mid-page has the highest id, but still leads its run."""
-        first, second, third = self.line_ids
-        self.assertEqual(
-            200,
-            self.request(
-                "PATCH",
-                "/api/v1/show/script?page=1",
-                {
-                    "page": [
-                        self.line("1", "X", line_id=first),
-                        self.line("1", "X", text="New"),
-                        self.line("1", "X", line_id=second),
-                        self.line("1", "X", line_id=third),
-                    ],
-                    "status": {
-                        "added": [],
-                        "updated": [],
-                        "deleted": [],
-                        "inserted": [1],
-                    },
-                },
-            ).code,
-        )
-        order = self.current_line_ids()
-        self.set_links(0, next_line_id=None)
-
-        response = self.request("GET", "/api/v1/show/script?page=1&partial=true")
-
-        lines = tornado.escape.json_decode(response.body)["lines"]
-        self.assertEqual(order, [line["id"] for line in lines])
-
     def test_get_refuses_a_page_which_loops_with_no_first_line(self):
         self.set_links(0, previous_line_id=self.line_ids[2])
         self.set_links(2, next_line_id=self.line_ids[0])
 
         self.assertEqual(400, self.get_page().code)
-
-    def test_partial_get_returns_every_line_of_a_cut_page(self):
-        self.set_links(0, next_line_id=None)
-
-        response = self.request("GET", "/api/v1/show/script?page=1&partial=true")
-
-        self.assertEqual(200, response.code)
-        body = tornado.escape.json_decode(response.body)
-        self.assertTrue(body["incomplete"])
-        self.assertEqual(self.line_ids, [line["id"] for line in body["lines"]])
-
-    def test_partial_get_returns_every_line_of_a_looping_page(self):
-        self.set_links(0, previous_line_id=self.line_ids[2])
-        self.set_links(2, next_line_id=self.line_ids[0])
-
-        response = self.request("GET", "/api/v1/show/script?page=1&partial=true")
-
-        body = tornado.escape.json_decode(response.body)
-        self.assertTrue(body["incomplete"])
-        self.assertEqual(self.line_ids, [line["id"] for line in body["lines"]])
-
-    def test_partial_get_of_a_sound_page_is_not_marked_incomplete(self):
-        response = self.request("GET", "/api/v1/show/script?page=1&partial=true")
-
-        self.assertNotIn("incomplete", tornado.escape.json_decode(response.body))
 
     def test_post_refuses_to_follow_a_page_which_cannot_be_read(self):
         self.set_links(0, next_line_id=None)

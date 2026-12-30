@@ -25,6 +25,11 @@ from tornado.httpclient import HTTPRequest
 from tornado.testing import gen_test
 from tornado.websocket import WebSocketClosedError, websocket_connect
 
+from controllers.api.constants import (
+    ERROR_EDIT_BLOCKED_BY_EDITOR,
+    ERROR_INSUFFICIENT_PERMISSIONS,
+    ERROR_REPAIR_BLOCKED_BY_OWN_EDIT,
+)
 from controllers.ws_controller import WebSocketController
 from digi_server.logger import get_logger
 from digi_server.settings import get_version
@@ -674,7 +679,8 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         self.assertEqual(
             "The line order of this script is broken: 2 lines are marked as the "
             "first line of the script (on pages: 1). Nothing has been changed, but "
-            "it can't be edited collaboratively until this is fixed.",
+            "it can't be edited collaboratively until this is fixed. Use Fix on the "
+            "Revisions tab to repair it.",
             response_data["DATA"]["error"],
         )
 
@@ -5255,3 +5261,143 @@ class TestNumberedEvents(_WSTestHelpers, DigiScriptTestCase):
         channel = f"prefs@user:{self.alice_id}"
         self.assertIsNone(self._app.event_log.since(channel, 0))
         self.assertEqual(1, self._app.event_log.current(channel)[1])
+
+
+class TestWSRepairLock(_ReconnectTestBase):
+    """The lock a client holds while it repairs a revision (issue #1803)."""
+
+    async def _request(self, ws, **data):
+        await ws.write_message(json.dumps({"OP": "REQUEST_SCRIPT_EDIT", "DATA": data}))
+        return json.loads(await ws.read_message())
+
+    async def _refusal(self, ws, **data):
+        response = await self._request(ws, **data)
+        self.assertEqual("REQUEST_EDIT_FAILURE", response["ACTION"])
+        return response["DATA"]["reason"]
+
+    async def _repairer(self):
+        ws, uuid = await self._connect_and_auth(self.admin_id)
+        response = await self._request(ws, repair=True)
+        self.assertEqual("GET_SCRIPT_CONFIG_STATUS", response["ACTION"])
+        return ws, uuid
+
+    def _set_collab(self, enabled):
+        self._app.digi_settings.settings["collaborative_script_editing"].set_value(
+            enabled
+        )
+
+    @gen_test
+    async def test_granted_in_either_mode_and_released_by_stop(self):
+        for collab in (False, True):
+            with self.subTest(collab=collab):
+                self._set_collab(collab)
+                ws, uuid = await self._repairer()
+                self.assertTrue(self._session_row(uuid)[0])
+                self.assertEqual({uuid}, self._app.repair_clients)
+                # Asking again is fine
+                response = await self._request(ws, repair=True)
+                self.assertEqual("GET_SCRIPT_CONFIG_STATUS", response["ACTION"])
+
+                await ws.write_message(json.dumps({"OP": "STOP_SCRIPT_EDIT"}))
+                await self._read_until(ws, action="GET_SCRIPT_CONFIG_STATUS")
+
+                self.assertFalse(self._session_row(uuid)[0])
+                self.assertEqual(set(), self._app.repair_clients)
+                ws.close()
+
+    @gen_test
+    async def test_others_are_refused_while_it_is_held(self):
+        ws, _ = await self._repairer()
+        other, _ = await self._connect_and_auth(self.admin_id)
+        for collab in (False, True):
+            with self.subTest(collab=collab):
+                self._set_collab(collab)
+                self.assertEqual(
+                    ERROR_EDIT_BLOCKED_BY_EDITOR,
+                    await self._refusal(other, collab=collab),
+                )
+                self.assertEqual(
+                    ERROR_EDIT_BLOCKED_BY_EDITOR,
+                    await self._refusal(other, repair=True),
+                )
+        await other.write_message(json.dumps({"OP": "REQUEST_SCRIPT_CUTS"}))
+        response = json.loads(await other.read_message())
+        self.assertEqual("REQUEST_EDIT_FAILURE", response["ACTION"])
+        ws.close()
+        other.close()
+
+    @gen_test
+    async def test_refused_to_a_client_which_is_already_editing(self):
+        self._set_collab(True)
+        ws, uuid = await self._connect_and_auth(self.admin_id)
+        await self._request(ws, collab=True)
+
+        self.assertEqual(
+            ERROR_REPAIR_BLOCKED_BY_OWN_EDIT, await self._refusal(ws, repair=True)
+        )
+        self.assertEqual(set(), self._app.repair_clients)
+        ws.close()
+
+    @gen_test
+    async def test_refused_while_someone_is_cutting(self):
+        cutter, _ = await self._connect_and_auth(self.admin_id)
+        await cutter.write_message(json.dumps({"OP": "REQUEST_SCRIPT_CUTS"}))
+        await cutter.read_message()
+        ws, _ = await self._connect_and_auth(self.admin_id)
+
+        await self._refusal(ws, repair=True)
+
+        self.assertEqual(set(), self._app.repair_clients)
+        cutter.close()
+        ws.close()
+
+    @gen_test
+    async def test_a_repairer_views_a_draft_and_cannot_save_or_discard_it(self):
+        self._set_collab(True)
+        ws, _ = await self._repairer()
+        await self._join_room(ws)
+
+        room = self._app.room_manager.get_active_room()
+        self.assertEqual(["viewer"], list(room.clients.values()))
+        for op, action in (
+            ("SAVE_SCRIPT_DRAFT", "SAVE_ERROR"),
+            ("DISCARD_SCRIPT_DRAFT", "COLLAB_ERROR"),
+        ):
+            await ws.write_message(json.dumps({"OP": op, "DATA": {}}))
+            response, _ = await self._read_until(ws, action=action)
+            self.assertEqual(
+                ERROR_INSUFFICIENT_PERMISSIONS, response["DATA"]["error"], op
+            )
+        ws.close()
+
+    @gen_test
+    async def test_survives_a_reload(self):
+        ws, uuid = await self._repairer()
+
+        await self._close_and_wait(ws, self._app.get_ws(uuid))
+        reloaded = await self._reload(uuid, self.admin_id)
+
+        self.assertTrue(self._session_row(uuid)[0])
+        self.assertIn(uuid, self._app.repair_clients)
+        reloaded.close()
+
+    @gen_test
+    async def test_released_when_the_client_does_not_come_back(self):
+        self._set_grace(self.LONG_GRACE)
+        ws, uuid = await self._repairer()
+        await self._close_and_wait(ws, self._app.get_ws(uuid))
+
+        await self._fire(disconnect_key(uuid))
+
+        self.assertIsNone(self._session_row(uuid))
+        self.assertEqual(set(), self._app.repair_clients)
+
+    @gen_test
+    async def test_released_with_the_other_privileges(self):
+        ws, uuid = await self._repairer()
+
+        ws_session_lifecycle.release_session_privileges(self._app, uuid, "test")
+
+        self.assertFalse(self._session_row(uuid)[0])
+        self.assertEqual(set(), self._app.repair_clients)
+        ws.close()

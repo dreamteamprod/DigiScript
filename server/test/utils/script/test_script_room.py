@@ -28,6 +28,7 @@ from sqlalchemy import select
 from tornado.testing import bind_unused_port, gen_test
 from tornado.websocket import WebSocketClosedError, websocket_connect
 
+from controllers.api.constants import ERROR_EDIT_BLOCKED_BY_LIVE_SESSION
 from controllers.api.v1.show.script.revisions import _revision_is_locked
 from digi_server.logger import get_logger
 from digi_server.settings import COLLAB_EDITING_SETTING
@@ -40,7 +41,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
-from models.session import Session
+from models.session import Session, ShowSession
 from models.show import Act, Scene
 from test.utils.script.test_ydoc_to_lines import (
     _add_line_to_doc,
@@ -53,6 +54,7 @@ from utils.script.line_to_ydoc import (
     build_ydoc,
     fetch_script_line_data,
 )
+from utils.script.readiness import revision_problems
 from utils.script_room_manager import (
     CHECKPOINT_INTERVAL,
     CLOSE_CHECKPOINT_ATTEMPTS,
@@ -835,6 +837,38 @@ class TestScriptRoomSaveDraft(_ScriptTestSetup):
             [(page, f"Line {i}") for i, page in enumerate([1, 1, 1, 1, 2, 2, 2])],
             self._stored_script(),
         )
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                {self.revision_id: []},
+                revision_problems(session, [self.revision_id]),
+            )
+
+    @gen_test
+    async def test_save_room_is_refused_once_a_live_session_has_started(self):
+        self._seed_chain([1])
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = AsyncMock()
+        room.add_client(ws, "editor")
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        self._start_live_session()
+
+        await manager.save_room(ws)
+
+        message = ws.write_message.await_args.args[0]
+        self.assertEqual("SAVE_ERROR", message["ACTION"])
+        self.assertEqual(ERROR_EDIT_BLOCKED_BY_LIVE_SESSION, message["DATA"]["error"])
+        self.assertEqual([(1, "Line 0")], self._stored_script())
+
+    def _start_live_session(self):
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(ScriptRevision, self.revision_id).script.show
+            live = ShowSession(show_id=show.id, script_revision_id=self.revision_id)
+            session.add(live)
+            session.flush()
+            show.current_session_id = live.id
+            show_id = show.id
+        self._app.digi_settings.settings["current_show"].set_value(show_id)
 
     @gen_test
     async def test_save_draft_deletes_a_line_which_had_no_page(self):
@@ -2554,7 +2588,8 @@ class TestRoomManagerBrokenLineOrder(_ScriptTestSetup):
 
         self.assertEqual(
             f"The line order of this script is broken: {message}. Nothing has been "
-            "changed, but it can't be edited collaboratively until this is fixed.",
+            "changed, but it can't be edited collaboratively until this is fixed. Use "
+            "Fix on the Revisions tab to repair it.",
             str(raised.exception),
         )
         self.assertEqual(before, self._links())

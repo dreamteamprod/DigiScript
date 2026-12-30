@@ -23,6 +23,7 @@ from controllers.api.constants import (
     ERROR_EDIT_BLOCKED_BY_EDITOR,
     ERROR_EDIT_BLOCKED_BY_LIVE_SESSION,
     ERROR_INSUFFICIENT_PERMISSIONS,
+    ERROR_REPAIR_BLOCKED_BY_OWN_EDIT,
 )
 from digi_server.logger import get_logger
 from digi_server.settings import COLLAB_EDITING_SETTING
@@ -40,6 +41,7 @@ from utils.web.jwt_service import (
     TOKEN_VERSION_INVALID,
 )
 from utils.web.pending_disconnects import disconnect_key
+from utils.web.repair_lock import holds_repair_lock
 from utils.web.request_size_metrics import WSMessageSizeMetricsMixin
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.ws_session_lifecycle import (
@@ -153,6 +155,8 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 entry.last_ping = self._last_ping
                 entry.last_pong = self._last_pong
                 cleared = assign_session_user(entry, user_id)
+                if cleared:
+                    self.application.repair_clients.discard(entry.internal_id)
             else:
                 session.add(
                     Session(
@@ -819,6 +823,7 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 placeholder = session.get(Session, self._placeholder_id)
                 if placeholder is not None:
                     session.delete(placeholder)
+                    self.application.repair_clients.discard(self._placeholder_id)
                 entry.remote_ip = self.request.remote_ip
                 entry.last_ping = self._last_ping
                 entry.last_pong = self._last_pong
@@ -1067,7 +1072,12 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             ``COLLAB_ERROR``.
         :returns: True if the requester may proceed.
         """
-        if entry is None or not entry.is_editor or self._owned_row(session) is None:
+        if (
+            entry is None
+            or not entry.is_editor
+            or holds_repair_lock(self.application, entry)
+            or self._owned_row(session) is None
+        ):
             await self._reject_script_room_op(
                 error_action, "error", ERROR_INSUFFICIENT_PERMISSIONS
             )
@@ -1151,6 +1161,10 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 )
                 return
 
+            client_id = self.__getattribute__("internal_id")
+            # A repair is not a way of editing, so it is allowed in either mode
+            repair = data.get("repair") is True
+
             # The collaborative editor announces itself with `collab: true`.
             # Requiring the announcement to match the server's mode means an
             # old-UI client is refused up front in collaborative mode, instead of
@@ -1158,7 +1172,7 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             collab_enabled = self._is_collab_editing_enabled()
             # An explicit boolean is required so a client that omits the flag
             # (a stale UI, or cut mode) is never mistaken for a collab request.
-            if data.get("collab", False) is not collab_enabled:
+            if not repair and data.get("collab", False) is not collab_enabled:
                 await self._reject_script_room_op(
                     "REQUEST_EDIT_FAILURE",
                     "reason",
@@ -1179,28 +1193,47 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 )
                 return
 
+            other_editors = session.scalars(
+                select(Session.internal_id).where(
+                    Session.is_editor, Session.internal_id != client_id
+                )
+            ).all()
             # Classic (REST) editing has no way to reconcile concurrent writers,
             # so it stays single-editor; only collaborative mode allows several.
-            if not collab_enabled:
-                other_editors = session.scalars(
-                    select(Session).where(
-                        Session.is_editor,
-                        Session.internal_id != self.__getattribute__("internal_id"),
-                    )
-                ).all()
-                if other_editors:
-                    await self._reject_script_room_op(
-                        "REQUEST_EDIT_FAILURE",
-                        "reason",
-                        ERROR_EDIT_BLOCKED_BY_EDITOR,
-                    )
-                    return
+            # Neither mode allows anyone to edit alongside a repair.
+            if other_editors and (
+                repair
+                or not collab_enabled
+                or self.application.repair_clients.intersection(other_editors)
+            ):
+                await self._reject_script_room_op(
+                    "REQUEST_EDIT_FAILURE",
+                    "reason",
+                    ERROR_EDIT_BLOCKED_BY_EDITOR,
+                )
+                return
+
+            if (
+                repair
+                and entry.is_editor
+                and not holds_repair_lock(self.application, entry)
+            ):
+                await self._reject_script_room_op(
+                    "REQUEST_EDIT_FAILURE",
+                    "reason",
+                    ERROR_REPAIR_BLOCKED_BY_OWN_EDIT,
+                )
+                return
 
             entry.is_editor = True
             session.commit()
+            if repair:
+                self.application.repair_clients.add(client_id)
+            else:
+                self.application.repair_clients.discard(client_id)
 
         room = room_manager.get_room_for_client(self)
-        if room:
+        if room and not repair:
             room.add_client(self, "editor")
             with self.make_session() as session:
                 await room.broadcast_members(session)
@@ -1294,6 +1327,7 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 entry.is_editor = False
                 entry.is_cutting = False
                 session.commit()
+                self.application.repair_clients.discard(entry.internal_id)
 
         room = room_manager.get_room_for_client(self)
         if room:
@@ -1368,7 +1402,11 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         if self.current_user_id:
             with self.make_session() as role_session:
                 ws_session = self._owned_row(role_session)
-                if ws_session and ws_session.is_editor:
+                if (
+                    ws_session
+                    and ws_session.is_editor
+                    and not holds_repair_lock(self.application, ws_session)
+                ):
                     role = "editor"
 
         try:
