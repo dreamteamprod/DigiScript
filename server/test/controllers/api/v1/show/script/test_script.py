@@ -3141,6 +3141,95 @@ class TestRejectedRequestsChangeNothing(_LineOrderTestSetup):
         self._assert_script(p1=["A", "B", "C"])
 
 
+class TestMalformedRequestBodies(_LineOrderTestSetup):
+    """A body which cannot be read is refused, and nothing is stored (issue #1771)."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(200, self._post(1, "A").code)
+        [self.stored] = self._page(1)
+
+    def _assert_refused(self, method, page, body):
+        response = self.fetch(
+            f"/api/v1/show/script?page={page}",
+            method=method,
+            body=body if isinstance(body, str) else tornado.escape.json_encode(body),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        self.assertEqual(400, response.code, body)
+        self._assert_script(p1=["A"])
+
+    def _bad_lines(self, page):
+        """Lines which are each wrong in one way."""
+        line = self._make_line(page, None, text="New")
+        [part] = line["line_parts"]
+        yield from (1, "line", None, [])
+        for key in (
+            "act_id",
+            "scene_id",
+            "line_type",
+            "stage_direction_style_id",
+            "line_parts",
+        ):
+            yield {k: v for k, v in line.items() if k != key}
+        for key in ("act_id", "scene_id", "stage_direction_style_id"):
+            for value in ("1", [1], {}, 1.5, True, 10**30):
+                yield {**line, key: value}
+        yield {**line, "line_type": [1]}
+        for parts in (None, 1, "part", {}, [1], [None], [[]]):
+            yield {**line, "line_parts": parts}
+        for key in ("part_index", "character_id", "character_group_id", "line_text"):
+            yield {**line, "line_parts": [{k: v for k, v in part.items() if k != key}]}
+        for key in ("part_index", "character_id", "character_group_id"):
+            for value in ("zz", [1], {}, 1.5, True, 10**30):
+                yield {**line, "line_parts": [{**part, key: value}]}
+        yield {**line, "line_parts": [{**part, "part_index": None}]}
+        for value in (1, [1], {}, "\ud800"):
+            yield {**line, "line_parts": [{**part, "line_text": value}]}
+
+    def test_post_refuses_a_body_which_is_not_a_list_of_lines(self):
+        for body in ("{", "null", "1", '"x"', "{}", '["x"]'):
+            with self.subTest(body=body):
+                self._assert_refused("POST", 2, body)
+
+    def test_patch_refuses_a_body_which_is_not_an_object(self):
+        for body in ("{", "null", "1", '"x"', "[]"):
+            with self.subTest(body=body):
+                self._assert_refused("PATCH", 1, body)
+
+    def test_patch_refuses_a_page_which_is_not_a_list_of_lines(self):
+        for page in (1, "x", {}, ["x"], [None], [[]]):
+            with self.subTest(page=page):
+                self._assert_refused("PATCH", 1, {"page": page, "status": {}})
+
+    def test_patch_refuses_a_malformed_status(self):
+        statuses = [1, "x", []]
+        for value in (1, None, "0", {}, [[1]], [{}], ["0"]):
+            statuses.extend(
+                {change: value}
+                for change in ("added", "updated", "deleted", "inserted")
+            )
+        for status in statuses:
+            with self.subTest(status=status):
+                self._assert_refused(
+                    "PATCH", 1, {"page": [self.stored], "status": status}
+                )
+
+    def test_post_refuses_a_malformed_line(self):
+        for line in self._bad_lines(2):
+            with self.subTest(line=line):
+                self._assert_refused("POST", 2, [line])
+
+    def test_patch_refuses_a_malformed_new_line(self):
+        for line in self._bad_lines(1):
+            with self.subTest(line=line):
+                self._assert_refused(
+                    "PATCH",
+                    1,
+                    {"page": [self.stored, line], "status": {"added": [1]}},
+                )
+
+
 class TestBrokenScriptPage(ScriptedShow, DigiScriptTestCase):
     """Pages whose stored line order does not account for all of their lines (#1732),
     and requests PATCH cannot read (#1737).

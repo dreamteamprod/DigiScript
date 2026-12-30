@@ -513,6 +513,46 @@ test('a damaged script page is shown with a warning', async ({ browser, request 
   }
 });
 
+test('a script page which fails to load is asked for until it arrives', async ({
+  browser,
+  request,
+}) => {
+  // The waits below add up to more than the default
+  test.setTimeout(60_000);
+  const token = await apiLogin(request, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
+  const context = await newContext(browser);
+  try {
+    await context.addInitScript(
+      (value) => localStorage.setItem('digiscript_auth_token', value),
+      token
+    );
+    const page = await context.newPage();
+    await page.route('**/api/v1/show/script/compiled', (route) => route.fulfill({ status: 404 }));
+    let failing = true;
+    await page.route(/\/api\/v1\/show\/script\?page=1(&|$)/, async (route) => {
+      if (failing) await route.abort();
+      else await route.continue();
+    });
+    await page.goto(`${UI_BASE}/`);
+    await waitForAppReady(page);
+    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+
+    const notice = page.locator('.failed-page-notice');
+    await expect(notice).toBeVisible({ timeout: 15_000 });
+    await expect(notice).toContainText('Page 1 could not be loaded');
+    await expect(page.locator('#page_1_line_0')).toHaveCount(0);
+
+    failing = false;
+
+    // The wait between attempts grows to 15 seconds
+    await expect(page.locator('#page_1_line_0')).toBeVisible({ timeout: 20_000 });
+    await expect(notice).toHaveCount(0);
+    await expect(page.locator('#script-container .current-line')).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
+
 test('cue group buttons in live view are non-interactive display-only buttons', async () => {
   // Group buttons in live view should NOT open an edit modal — editing is blocked server-side
   // during live sessions. Verify clicking doesn't open any modal.

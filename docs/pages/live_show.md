@@ -26,6 +26,12 @@ When script content is loaded, you'll see the lines and their associated cues:
 
 If the stored line order of a page is broken, the live view shows a warning above it: **Page N is damaged: its lines may be incomplete or out of order.** The show can carry on, but check that page against another copy of the script. See [Broken Line Order](./script_config.md#broken-line-order).
 
+#### Pages Which Fail to Load
+
+If a page of the script can't be fetched, for example because the network dropped, the live view shows a warning where that page belongs: **Page N could not be loaded. Retrying…** It keeps trying by itself, first after 2 seconds and then less often, up to every 15 seconds, so there is nothing to click. When the page arrives it replaces the warning and the view stays where it was, unless it was waiting for a line on that page (where the show is, or the leader's line if you are following), in which case it moves there.
+
+In Leader Mode, the arrow keys, Page Up, Page Down and the mouse wheel stop at a missing page until it has loaded, in both directions, so followers are not taken past lines you have not seen.
+
 ### Script Display Modes
 
 Your show's script mode (selected during show creation) affects how the script appears during live shows:

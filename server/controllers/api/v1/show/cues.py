@@ -17,6 +17,7 @@ from controllers.api.constants import (
     ERROR_ID_MISSING,
     ERROR_IDENTIFIER_MISSING,
     ERROR_INVALID_ID,
+    ERROR_LINE_ID_INVALID,
     ERROR_LINE_ID_MISSING,
     ERROR_PREFIX_MISSING,
     ERROR_SHOW_NOT_FOUND,
@@ -65,6 +66,12 @@ async def _finish_with_cue_event(
     controller.set_status(200)
     await controller.finish({**body, **controller.event_fields(event)})
     await controller.application.ws_send_event(event)
+
+
+def _line_in_revision(session, revision_id: int, line_id: int) -> ScriptLine | None:
+    """The line, if it is part of the revision."""
+    association = session.get(ScriptLineRevisionAssociation, (revision_id, line_id))
+    return association.line if association else None
 
 
 @ApiRoute("show/cues/types", ApiVersion.V1)
@@ -502,10 +509,10 @@ class CueController(BaseAPIController):
                     await self.finish({"message": ERROR_LINE_ID_MISSING})
                     return
 
-                line: ScriptLine = session.get(ScriptLine, line_id)
+                line = _line_in_revision(session, revision.id, line_id)
                 if not line:
                     self.set_status(400)
-                    await self.finish({"message": "Line ID is not valid"})
+                    await self.finish({"message": ERROR_LINE_ID_INVALID})
                     return
                 if line.line_type == ScriptLineType.SPACING:
                     self.set_status(400)
@@ -993,10 +1000,10 @@ class CueGroupController(BaseAPIController):
                 await self.finish({"message": ERROR_LINE_ID_MISSING})
                 return
 
-            line: ScriptLine = session.get(ScriptLine, line_id)
+            line = _line_in_revision(session, revision.id, line_id)
             if not line:
                 self.set_status(400)
-                await self.finish({"message": "Line ID is not valid"})
+                await self.finish({"message": ERROR_LINE_ID_INVALID})
                 return
             if line.line_type == ScriptLineType.SPACING:
                 self.set_status(400)
@@ -1093,6 +1100,12 @@ class CueGroupController(BaseAPIController):
             if not line_id:
                 self.set_status(400)
                 await self.finish({"message": ERROR_LINE_ID_MISSING})
+                return
+
+            # Before any change, as returning early still commits
+            if not _line_in_revision(session, revision.id, line_id):
+                self.set_status(400)
+                await self.finish({"message": ERROR_LINE_ID_INVALID})
                 return
 
             cues_data: list = data.get("cues", [])

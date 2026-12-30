@@ -217,6 +217,9 @@ watch(() => showStore.currentInterval, setupIntervalTimer);
 
 let unmounted = false;
 
+// Left by an earlier visit, perhaps to an earlier session. Before the panes are set up
+showStore.sessionFollowData = {};
+
 onMounted(async () => {
   try {
     await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);

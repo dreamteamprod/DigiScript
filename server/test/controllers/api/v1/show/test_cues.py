@@ -81,6 +81,131 @@ class TestCueController(DigiScriptTestCase):
         self.assertNotEqual(200, response.code)
 
 
+class TestCuesStayInTheCurrentRevision(DigiScriptTestCase):
+    """A cue can only be put on a line of the current revision (issue #1776)."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.flush()
+            self.show_id = show.id
+
+            script = Script(show_id=show.id)
+            session.add(script)
+            session.flush()
+
+            revisions = [
+                ScriptRevision(script_id=script.id, revision=n, description=str(n))
+                for n in (1, 2)
+            ]
+            session.add_all(revisions)
+            session.flush()
+            self.revision_id = revisions[0].id
+            script.current_revision = self.revision_id
+
+            lines = [
+                ScriptLine(page=1, line_type=ScriptLineType.DIALOGUE) for _ in range(2)
+            ]
+            session.add_all(lines)
+            session.flush()
+            self.line_id, self.other_line_id = (line.id for line in lines)
+            for revision, line in zip(revisions, lines):
+                session.add(
+                    ScriptLineRevisionAssociation(
+                        revision_id=revision.id, line_id=line.id
+                    )
+                )
+
+            cue_type = CueType(show_id=show.id, prefix="LX", colour="#ff0000")
+            session.add(cue_type)
+            admin = User(username="admin", is_admin=True, password="test")
+            session.add(admin)
+            session.flush()
+            self.cue_type_id = cue_type.id
+            self.token = self._app.jwt_service.create_access_token(
+                data={"user_id": admin.id}
+            )
+
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+
+    def _send(self, method, path, body):
+        return self.fetch(
+            path,
+            method=method,
+            body=tornado.escape.json_encode(body),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _rows(self):
+        with self._app.get_db().sessionmaker() as session:
+            return (
+                [
+                    (a.revision_id, a.line_id, a.cue_id, a.group_id)
+                    for a in session.scalars(select(CueAssociation))
+                ],
+                [c.id for c in session.scalars(select(Cue))],
+                [(g.id, g.label_override) for g in session.scalars(select(CueGroup))],
+            )
+
+    def _assert_refused(self, method, path, body):
+        before = self._rows()
+
+        response = self._send(method, path, body)
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(
+            "Line ID is not valid",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self.assertEqual(before, self._rows())
+
+    def test_post_cue_refuses_a_line_of_another_revision(self):
+        self._assert_refused(
+            "POST",
+            "/api/v1/show/cues",
+            {"cueType": self.cue_type_id, "ident": "1", "lineId": self.other_line_id},
+        )
+
+    def test_post_group_refuses_a_line_of_another_revision(self):
+        self._assert_refused(
+            "POST",
+            "/api/v1/show/cues/groups",
+            {
+                "cueTypeId": self.cue_type_id,
+                "lineId": self.other_line_id,
+                "cues": [{"ident": "1", "sortOrder": 0}],
+            },
+        )
+
+    def test_patch_group_refuses_a_line_outside_the_current_revision(self):
+        """Every cue sent would otherwise be added to the line as a new one."""
+        group = self._send(
+            "POST",
+            "/api/v1/show/cues/groups",
+            {
+                "cueTypeId": self.cue_type_id,
+                "lineId": self.line_id,
+                "cues": [{"ident": "1", "sortOrder": 0}],
+            },
+        )
+        self.assertEqual(200, group.code)
+
+        for line_id in (self.other_line_id, 9999):
+            with self.subTest(line_id=line_id):
+                self._assert_refused(
+                    "PATCH",
+                    "/api/v1/show/cues/groups",
+                    {
+                        "groupId": tornado.escape.json_decode(group.body)["id"],
+                        "lineId": line_id,
+                        "labelOverride": "Changed",
+                        "cues": [{"ident": "2", "sortOrder": 0}],
+                    },
+                )
+
+
 class TestCueStatsController(DigiScriptTestCase):
     """Test suite for /api/v1/show/cues/stats endpoint."""
 

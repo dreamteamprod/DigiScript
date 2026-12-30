@@ -64,6 +64,17 @@ describe('ShowLiveView loaded session', () => {
     expect(useShowStore().liveViewSessionId).toBeNull();
   });
 
+  // It is only ever set by the leader scrolling, so would otherwise outlive its session
+  it('forgets where an earlier visit was following the leader to', async () => {
+    useShowStore().sessionFollowData = { current_line: 'page_4_line_1' };
+
+    const wrapper = mount();
+    await flushPromises();
+
+    expect(wrapper.findComponent(ScriptViewPane).props('sessionFollowData')).toEqual({});
+    wrapper.unmount();
+  });
+
   // So that a later reconnect can still tell if this view's session has been replaced
   it('records the session even if one of its requests fails', async () => {
     vi.mocked(useShowStore().getActList).mockRejectedValue(new TypeError('offline'));
