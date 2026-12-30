@@ -18,6 +18,12 @@ export interface CollabWarningMessage {
   warning: string;
 }
 
+export interface CheckpointStatusMessage {
+  failing: boolean;
+  /** The warning was cleared by a save, not by a checkpoint succeeding. */
+  saved?: boolean;
+}
+
 export interface ScriptSavedMessage {
   last_saved_at: string;
 }
