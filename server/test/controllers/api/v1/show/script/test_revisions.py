@@ -1446,8 +1446,8 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
         test_script_room.py, cover whether it actually closes — e.g. leaving a
         room alone that's already for the new revision, such as a viewer who
         already followed the switch via a role-refresh join). This test only
-        confirms the controller passes the target revision id through, using a room that's already for the new revision as a second,
-        distinct starting state from the sibling test above.
+        confirms the controller passes the target revision id through, even when no
+        room can be seen yet, as while a viewer's join is still building one.
         """
         # See the sibling test above for why this flushes setUp's deferred
         # show_changed callback before mock_active_room installs the mock.
@@ -1459,6 +1459,7 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             has_editors=False,
             is_empty=False,
         ):
+            self._app.room_manager.get_active_room.return_value = None
             response = self.fetch(
                 "/api/v1/show/script/revisions/current",
                 method="POST",

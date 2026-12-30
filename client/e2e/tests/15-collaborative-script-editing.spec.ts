@@ -1047,7 +1047,9 @@ test('warns editors while the draft cannot be backed up, until it is saved (#176
     // Keeping the draft would take the warning away, so the dialog repeats it
     await page.click('button:has-text("Stop Editing")');
     await waitForModal(page, 'Stop Editing');
-    await expect(page.locator('.modal.show')).toContainText('would be lost if it restarted');
+    await expect(page.locator('.modal.show')).toContainText(
+      'will be lost when the last person leaves the script'
+    );
     await page.getByRole('button', { name: 'Keep Editing' }).click();
     await waitForModalClosed(page);
 

@@ -1265,7 +1265,7 @@ describe('CollabScriptEditor', () => {
     it('warns that a kept draft is not backed up', async () => {
       const w = await mountAsEditor();
       syncDraft({ '1': [] });
-      const inModal = 'Changes kept now are only held in its memory';
+      const inModal = 'will be lost when the last person leaves the script or the server restarts';
       expect(w.text()).not.toContain(inModal);
 
       useScriptDraftStore().checkpointFailing = true;
