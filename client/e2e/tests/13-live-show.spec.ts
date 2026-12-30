@@ -52,6 +52,9 @@ const FOLLOWER_PASSWORD = 'followerpass';
 // Undefined until beforeAll gets that far, so afterAll must tolerate them missing.
 let leaderCtx: BrowserContext | undefined;
 let followerCtx: BrowserContext | undefined;
+// A second admin page, left open on System Config while the session starts
+let configCtx: BrowserContext | undefined;
+let configPage: Page;
 let leaderPage: Page;
 let followerPage: Page;
 // Seeded so the Stage Manager pane and Plan modal have something to show; allocations can't
@@ -91,6 +94,7 @@ test.afterAll(async ({ request }) => {
   };
   await attempt(async () => leaderCtx?.close());
   await attempt(async () => followerCtx?.close());
+  await attempt(async () => configCtx?.close());
   await attempt(async () => {
     if (stagePlan) await removeStagePlan(await ShowApi.asAdmin(request), stagePlan);
   });
@@ -136,6 +140,16 @@ test('a start which cannot reach the server can be tried again', async () => {
   await expect(start).toBeEnabled();
 });
 
+test('opens System Config on a second admin page before the session starts', async ({
+  browser,
+}) => {
+  configCtx = await newContext(browser);
+  configPage = await configCtx.newPage();
+  await loginAsAdmin(configPage);
+  await configPage.click('a:has-text("System Config")');
+  await expect(configPage.locator('button:has-text("Setup New Show")')).toBeVisible();
+});
+
 test('starts a show session via the navbar', async () => {
   await leaderPage.click('button:has-text("Start Session")');
   await confirmDialog(leaderPage);
@@ -143,6 +157,23 @@ test('starts a show session via the navbar', async () => {
   await expect(leaderPage.locator('a:has-text("Live")')).not.toHaveClass(/disabled/, {
     timeout: 10_000,
   });
+});
+
+test('the Shows page will not load a show while the session is live', async () => {
+  // The new session moved the page to /live; its history still leads back to System Config
+  await configPage.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+  await configPage.goBack();
+  await configPage.waitForURL(`${UI_BASE}/config`);
+
+  await expect(
+    configPage.getByText("Shows can't be loaded or deleted during a live session.")
+  ).toBeVisible();
+  await configPage.click('button:has-text("Setup New Show")');
+  await waitForModal(configPage, 'Setup New Show');
+  const modal = configPage.locator('.modal.show');
+  await expect(modal.getByRole('button', { name: 'Save and Load' })).toBeDisabled();
+  await expect(modal.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await configCtx?.close();
 });
 
 // ── Leader navigates to /live ─────────────────────────────────────────────
@@ -709,6 +740,44 @@ test('the COMPACT live view shows a single-column script with its cues', async (
   await expect(leaderPage.locator('a:has-text("Live")')).toHaveClass(/disabled/, {
     timeout: 10_000,
   });
+});
+
+test('refuses an act order which contradicts the script', async ({ request }) => {
+  const api = await ShowApi.asAdmin(request);
+  const act1Id = await api.idByName('show/act', 'acts', 'Act 1');
+  const act2Id = await api.idByName('show/act', 'acts', 'Act 2');
+  // Take Act 2 out of the order and put it first, leaving Act 1 free to follow it
+  await api.patch('show/act', {
+    id: act2Id,
+    name: 'Act 2',
+    interval_after: false,
+    previous_act_id: null,
+  });
+  const show = await api.get<{ name: string; start_date: string; end_date: string }>('show');
+  await api.patch('show', {
+    name: show.name,
+    start_date: show.start_date,
+    end_date: show.end_date,
+    first_act_id: act2Id,
+  });
+
+  await leaderPage.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(leaderPage);
+  const actRow = leaderPage.locator('#acts-table tbody tr', { hasText: 'Act 1' }).first();
+  await actRow.getByRole('button', { name: 'Edit' }).click();
+  await waitForModal(leaderPage, 'Edit Act');
+  await leaderPage.locator('#edit-previous-act-input').selectOption(String(act2Id));
+  await confirmModal(leaderPage);
+
+  await expect(
+    leaderPage.getByText('has lines in act Act 1 before lines in act Act 2')
+  ).toBeVisible();
+  await leaderPage.locator('.modal.show .modal-footer button.btn-secondary').click();
+  await waitForModalClosed(leaderPage);
+  const acts = await api.get<{ acts: Array<{ id: number; previous_act: number | null }> }>(
+    'show/act'
+  );
+  expect(acts.acts.find((act) => act.id === act1Id)?.previous_act).toBeNull();
 });
 
 test('reloads the main show', async () => {

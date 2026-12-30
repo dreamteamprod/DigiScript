@@ -51,7 +51,11 @@ As with acts, a scene can't be deleted while any script revision has lines in it
 
 When you delete a scene, the scenes on either side of it are joined up. If it was its act's first scene, the next one takes its place. If the order was broken and two scenes followed the deleted one, check the **First Scene** table and set the act's first scene if it is empty. Then edit any scene that is still out of order and set its **Previous Scene**.
 
-You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If you leave **Previous Scene** empty, it goes at the end of the new act, or becomes its first scene if the act has none.
+You can move a scene to a different act by editing it and changing its **Act**. The scenes on either side of it in the old act are joined up, and if it was that act's first scene, the next one takes its place. In the new act it goes after the **Previous Scene** you choose. If you leave **Previous Scene** empty, it goes at the end of the new act, or becomes its first scene if the act has none. If the new act's scene order loops back on itself or leads into another act, there is no end to add it to and the move is refused: choose a **Previous Scene**, or repair that act's order first.
+
+Changing **Previous Act** or **Previous Scene** doesn't move any script lines, so a change which would make the order say the opposite of the script is refused: if any script revision has lines in scene A before lines in scene B, B can't be put before A (the same goes for acts). The message names the two and the revisions which have them that way; to allow the change, load each of those revisions and move the lines. Where the script itself goes both ways, for example from A to B and back again, or two revisions disagree, no order could match it, so either is allowed.
+
+Changing **Previous Act** or **Previous Scene** is also refused while someone is editing the script or there is an unsaved draft. Renaming is not affected.
 
 An act's first scene can't be given a **Previous Scene** within the same act. To move another scene in front of it:
 

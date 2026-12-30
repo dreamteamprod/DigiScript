@@ -217,6 +217,99 @@ class TestShowCreateAndLoad(DigiScriptTestCase):
             user_id = admin.id
         self.token = self._app.jwt_service.create_access_token({"user_id": user_id})
 
+    def _start_live_session(self):
+        """Load a show which has a live session, and return its ID."""
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Live", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.flush()
+            script = Script(show_id=show.id)
+            session.add(script)
+            session.flush()
+            revision = ScriptRevision(
+                script_id=script.id, revision=1, description="Initial"
+            )
+            session.add(revision)
+            session.flush()
+            live = ShowSession(show_id=show.id, script_revision_id=revision.id)
+            session.add(live)
+            session.flush()
+            show.current_session_id = live.id
+            show_id = show.id
+        self.io_loop.run_sync(
+            lambda: self._app.digi_settings.set("current_show", show_id)
+        )
+        return show_id
+
+    def _create_show(self, load):
+        return self.fetch(
+            f"/api/v1/show?load={load}",
+            method="POST",
+            body=tornado.escape.json_encode(
+                {
+                    "name": "New",
+                    "start": "2026-01-01",
+                    "end": "2026-01-02",
+                    "script_mode": 1,
+                }
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def test_a_live_session_refuses_the_load(self):
+        live_show = self._start_live_session()
+
+        response = self._create_show("true")
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            "Current session in progress. Stop the show session, then try again",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self.assertEqual(
+            live_show, self._app.digi_settings.settings["current_show"].get_value()
+        )
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(1, len(session.scalars(select(Show)).all()))
+
+    def test_a_live_session_refuses_loading_through_the_settings(self):
+        live_show = self._start_live_session()
+
+        response = self.fetch(
+            "/api/v1/settings",
+            method="PATCH",
+            body=tornado.escape.json_encode({"current_show": None}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            live_show, self._app.digi_settings.settings["current_show"].get_value()
+        )
+
+    def test_a_live_session_allows_a_plain_save(self):
+        live_show = self._start_live_session()
+
+        self.assertEqual(200, self._create_show("false").code)
+        self.assertEqual(
+            live_show, self._app.digi_settings.settings["current_show"].get_value()
+        )
+
+    def test_a_live_session_says_why_a_delete_is_refused(self):
+        live_show = self._start_live_session()
+
+        response = self.fetch(
+            f"/api/v1/show?id={live_show}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            "Current session in progress. Stop the show session, then try again",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+
     def test_edits_not_yet_checkpointed_refuse_the_load(self):
         current = self._app.digi_settings.settings["current_show"].get_value()
         with mock_active_room(self._app, has_editors=False) as room:
@@ -614,6 +707,10 @@ class TestShowDeletionController(DigiScriptTestCase):
         show_b_id = self._create_show()
         response = self._delete(show_b_id)
         self.assertEqual(400, response.code)
+        self.assertEqual(
+            "No show loaded. Load a show in System Config, then try again",
+            tornado.escape.json_decode(response.body)["message"],
+        )
 
     def test_delete_show_with_live_session(self):
         """Deleting while a live session is active on the loaded show returns 409."""
