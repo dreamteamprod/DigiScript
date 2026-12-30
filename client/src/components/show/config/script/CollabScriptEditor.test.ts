@@ -1262,6 +1262,18 @@ describe('CollabScriptEditor', () => {
       expect(w.text()).not.toContain(WARNING);
     });
 
+    it('warns that a kept draft is not backed up', async () => {
+      const w = await mountAsEditor();
+      syncDraft({ '1': [] });
+      const inModal = 'Changes kept now are only held in its memory';
+      expect(w.text()).not.toContain(inModal);
+
+      useScriptDraftStore().checkpointFailing = true;
+      await flushPromises();
+
+      expect(w.text()).toContain(inModal);
+    });
+
     it('does not warn a viewer', async () => {
       const w = await mountEditor();
       syncDraft({ '1': [] });

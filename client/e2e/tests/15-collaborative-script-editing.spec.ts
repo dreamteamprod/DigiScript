@@ -137,15 +137,24 @@ async function closeMarkerLine(
  * a server running as root.
  */
 function breakDraftFolder(): () => void {
-  const { tempDir } = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as RunState;
-  const folder = path.join(tempDir, 'draft_scripts');
-  const aside = `${folder}.aside`;
+  const { folder, aside } = draftFolderPaths();
   fs.renameSync(folder, aside);
   fs.writeFileSync(folder, '');
-  return () => {
-    fs.rmSync(folder);
-    fs.renameSync(aside, folder);
-  };
+  return restoreDraftFolder;
+}
+
+/** Undoes `breakDraftFolder`, and does nothing if the folder is not broken. */
+function restoreDraftFolder(): void {
+  const { folder, aside } = draftFolderPaths();
+  if (!fs.existsSync(aside)) return;
+  fs.rmSync(folder, { force: true });
+  fs.renameSync(aside, folder);
+}
+
+function draftFolderPaths(): { folder: string; aside: string } {
+  const { tempDir } = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as RunState;
+  const folder = path.join(tempDir, 'draft_scripts');
+  return { folder, aside: `${folder}.aside` };
 }
 
 /** Turn the setting on via the real Settings page UI (System Config > Settings). */
@@ -178,6 +187,9 @@ test.beforeAll(async ({ browser }) => {
   await enableCollabEditingViaUI(page);
   await openScriptEditor(page);
 });
+
+// A test which times out may not reach its own restore before the retry starts
+test.afterEach(restoreDraftFolder);
 
 test.afterAll(async () => {
   // Everyone must actually stop editing before the mode can switch back — the server
@@ -1014,7 +1026,7 @@ test('warns editors while the draft cannot be backed up, until it is saved (#176
   // The server checkpoints every 30s, so the first failure can take up to a minute
   test.setTimeout(150_000);
   const warning = page.locator('.checkpoint-warning');
-  const restoreDraftFolder = breakDraftFolder();
+  const restore = breakDraftFolder();
   try {
     await addDialogueLine(page, {
       act: 'Act 1',
@@ -1032,6 +1044,13 @@ test('warns editors while the draft cannot be backed up, until it is saved (#176
     await waitForAppReady(page);
     await expect(warning).toBeVisible({ timeout: 15_000 });
 
+    // Keeping the draft would take the warning away, so the dialog repeats it
+    await page.click('button:has-text("Stop Editing")');
+    await waitForModal(page, 'Stop Editing');
+    await expect(page.locator('.modal.show')).toContainText('would be lost if it restarted');
+    await page.getByRole('button', { name: 'Keep Editing' }).click();
+    await waitForModalClosed(page);
+
     // Saved with the folder still broken, so that only the save can clear the warning
     await waitForToastsToClear(page);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -1041,12 +1060,12 @@ test('warns editors while the draft cannot be backed up, until it is saved (#176
     });
     await expect(warning).not.toBeVisible();
     await expect(
-      page.locator('.v-toast__item', { hasText: 'The draft is being backed up again' })
+      page.locator('.v-toast__item', { hasText: 'The warning will return if the server still' })
     ).toBeVisible();
     await confirmModal(page);
     await waitForModalClosed(page);
   } finally {
-    restoreDraftFolder();
+    restore();
   }
 });
 
@@ -1080,6 +1099,7 @@ test('loading another show keeps the unsaved draft, and reports nothing lost (#1
     await reloaded;
     await expect.poll(() => actions, { timeout: 15_000 }).toContain('SHOW_CHANGED');
     expect(actions).not.toContain('COLLAB_ERROR');
+    expect(actions).not.toContain('DRAFT_EDITS_LOST');
     await expect(row(name).getByRole('button', { name: 'Loaded' })).toBeVisible({
       timeout: 15_000,
     });

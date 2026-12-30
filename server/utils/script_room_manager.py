@@ -108,8 +108,11 @@ def _read_draft_sync(path: str) -> bytes:
         return f.read()
 
 
-def _checkpoint_status_message(failing: bool) -> dict:
-    return {"OP": "NOOP", "ACTION": "CHECKPOINT_STATUS", "DATA": {"failing": failing}}
+def _checkpoint_status_message(failing: bool, saved: bool = False) -> dict:
+    data = {"failing": failing}
+    if saved:
+        data["saved"] = True
+    return {"OP": "NOOP", "ACTION": "CHECKPOINT_STATUS", "DATA": data}
 
 
 async def _try_write(ws, message: dict, failure_message: str) -> None:
@@ -269,19 +272,21 @@ class ScriptRoom:
                     exc_info=True,
                 )
 
-    async def set_checkpoint_failing(self, failing: bool) -> None:
-        """Tell the room's clients when checkpoints start or stop failing.
+    async def set_checkpoint_failing(self, failing: bool, saved: bool = False) -> None:
+        """Set or clear the warning that the draft cannot be checkpointed.
 
-        Nothing is sent unless this changes what they were last told.
+        Nothing is sent unless this changes what the room's clients were last told.
 
-        :param failing: Whether the draft is currently not being written.
+        :param failing: Whether to warn that the draft is not being written.
+        :param saved: The warning is cleared because the script was saved, which
+            says nothing about whether checkpoints work again.
         """
         if failing == self.checkpoint_failing:
             return
         self.checkpoint_failing = failing
         await _broadcast_to_room(
             self,
-            _checkpoint_status_message(failing),
+            _checkpoint_status_message(failing, saved),
             "Failed to send checkpoint status to client",
         )
 
@@ -880,7 +885,7 @@ class RoomManager:
                     return
 
             # The draft is saved, so there is nothing left for a checkpoint to lose
-            await room.set_checkpoint_failing(False)
+            await room.set_checkpoint_failing(False, saved=True)
 
             # Broadcast ID-patch update so all clients get real DB ids
             if id_update:
@@ -1241,30 +1246,18 @@ class RoomManager:
                 return True
         return False
 
-    async def close_room_if_stale_revision(
-        self, room: ScriptRoom, current_revision_id: int
-    ) -> bool:
-        """Close *room* under ``_room_lock`` if it is still active and no longer
-        for *current_revision_id*.
+    async def close_room_if_stale_revision(self, current_revision_id: int) -> bool:
+        """Close the active room if it is not for *current_revision_id*.
 
-        Same check-then-act race as :meth:`close_room_if_empty`: a caller that
-        reads ``room.revision_id`` and then calls ``close_active_room()`` as two
-        separate, unlocked steps can race a concurrent ``JOIN_SCRIPT_ROOM``
-        building the *new* revision's room (inside ``get_or_create_room``,
-        holding the lock) — by the time the close reaches the lock, it would
-        close that fresh, correct room instead of the stale one it meant to,
-        kicking every viewer who just joined it into a recovery cycle. Re-checks
-        both ``is`` identity and the revision mismatch after acquiring the lock,
-        same reasoning as :meth:`checkpoint_if_dirty`.
+        The room is looked for under ``_room_lock``, so one which a client's join
+        is still building is waited for rather than missed, and one already
+        built for the new revision is left open.
 
-        :param room: The room to close, as seen by the caller before it took
-            the lock.
-        :param current_revision_id: The revision that just became current —
-            *room* is closed only if it's for a different one.
-        :returns: Whether the room was actually closed.
+        :param current_revision_id: The revision which is now current.
+        :returns: Whether a room was closed.
         """
         async with self._room_lock:
-            if self._room is room and room.revision_id != current_revision_id:
+            if self._room and self._room.revision_id != current_revision_id:
                 await self._close_active_room_locked()
                 return True
         return False

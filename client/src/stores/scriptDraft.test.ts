@@ -1032,6 +1032,21 @@ describe('scriptDraft store', () => {
       expect(success).toHaveBeenCalledExactlyOnceWith('The draft is being backed up again');
     });
 
+    it('does not claim a recovery when a save cleared the warning', () => {
+      const success = vi.spyOn(toast, 'success');
+      const info = vi.spyOn(toast, 'info');
+      const store = joinAs(['me']);
+      store.checkpointStatus({ failing: true });
+
+      store.checkpointStatus({ failing: false, saved: true });
+
+      expect(store.checkpointFailing).toBe(false);
+      expect(success).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        'Draft saved. The warning will return if the server still cannot back it up.'
+      );
+    });
+
     it('does not tell a viewer about recovery', () => {
       const success = vi.spyOn(toast, 'success');
       const store = joinAs(['someone-else']);

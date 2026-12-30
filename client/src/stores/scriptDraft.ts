@@ -621,12 +621,18 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
       if (this.isDraftSaving) this._armSaveWatchdog();
     },
 
-    /** Sent when checkpoints start or stop failing, and on joining while they are. */
+    /**
+     * Sent when checkpoints start or stop failing, when a save clears the warning, and
+     * on joining while they are failing.
+     */
     checkpointStatus(data: CheckpointStatusMessage): void {
       const recovered = this.checkpointFailing && !data.failing;
       this.checkpointFailing = data.failing;
       const { internalUUID } = useWebSocketStore();
-      if (recovered && this.editors.some((e) => e.internal_id === internalUUID)) {
+      if (!recovered || !this.editors.some((e) => e.internal_id === internalUUID)) return;
+      if (data.saved) {
+        toast.info('Draft saved. The warning will return if the server still cannot back it up.');
+      } else {
         toast.success('The draft is being backed up again');
       }
     },

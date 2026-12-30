@@ -1435,7 +1435,7 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             # every viewer in it keeps watching a Y.Doc for a revision that's no
             # longer current.
             self._app.room_manager.close_room_if_stale_revision.assert_awaited_once_with(
-                self._app.room_manager.get_active_room.return_value, self.revision2_id
+                self.revision2_id
             )
 
     def test_load_current_revision_delegates_the_close_decision_with_the_correct_revision_id(
@@ -1446,8 +1446,7 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
         test_script_room.py, cover whether it actually closes — e.g. leaving a
         room alone that's already for the new revision, such as a viewer who
         already followed the switch via a role-refresh join). This test only
-        confirms the controller passes the right room and target revision id
-        through, using a room that's already for the new revision as a second,
+        confirms the controller passes the target revision id through, using a room that's already for the new revision as a second,
         distinct starting state from the sibling test above.
         """
         # See the sibling test above for why this flushes setUp's deferred
@@ -1468,7 +1467,7 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             )
             self.assertEqual(200, response.code)
             self._app.room_manager.close_room_if_stale_revision.assert_awaited_once_with(
-                self._app.room_manager.get_active_room.return_value, self.revision2_id
+                self.revision2_id
             )
 
     def test_create_revision_with_db_draft_on_parent_returns_409(self):

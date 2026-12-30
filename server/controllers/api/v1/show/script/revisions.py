@@ -90,13 +90,8 @@ async def _close_replaced_room(application, current_revision_id: int) -> None:
     :param current_revision_id: The revision which is now current.
     """
     room_manager = getattr(application, "room_manager", None)
-    if not room_manager:
-        return
-    room = room_manager.get_active_room()
-    if room:
-        # Re-checks the room under the room lock, so that a room a client is
-        # opening on the new revision meanwhile is not the one closed
-        await room_manager.close_room_if_stale_revision(room, current_revision_id)
+    if room_manager:
+        await room_manager.close_room_if_stale_revision(current_revision_id)
 
 
 @ApiRoute("show/script/revisions", ApiVersion.V1)

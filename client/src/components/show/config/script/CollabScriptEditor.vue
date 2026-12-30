@@ -352,6 +352,10 @@
 
     <BModal ref="stopEditingModal" title="Stop Editing" hide-footer>
       <p>This draft has unsaved changes.</p>
+      <p v-if="isEditor && draftStore.checkpointFailing" class="text-danger">
+        The server cannot back up this draft. Changes kept now are only held in its memory, and
+        would be lost if it restarted. Save the script first.
+      </p>
       <p v-if="otherEditorUsernames.length > 0" class="text-warning">
         {{ otherEditorUsernames.join(', ') }}
         {{ otherEditorUsernames.length > 1 ? 'are' : 'is' }} also editing — discarding will clear
