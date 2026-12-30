@@ -710,6 +710,8 @@ function handleWheelNavigation(event: WheelEvent): void {
 function handleFollowDataChange(): void {
   const followData = props.sessionFollowData;
   if (props.isScriptFollowing && followData.current_line) {
+    // The leader is elsewhere now, even if that page isn't held
+    awaitedPosition = null;
     const lineRef = followData.current_line as string;
     const currentLineElement = document.getElementById(lineRef);
     if (currentLineElement != null) {

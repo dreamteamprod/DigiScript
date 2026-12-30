@@ -3184,7 +3184,7 @@ class TestMalformedRequestBodies(_LineOrderTestSetup):
             for value in ("zz", [1], {}, 1.5, True, 10**30):
                 yield {**line, "line_parts": [{**part, key: value}]}
         yield {**line, "line_parts": [{**part, "part_index": None}]}
-        for value in (1, [1], {}):
+        for value in (1, [1], {}, "\ud800"):
             yield {**line, "line_parts": [{**part, "line_text": value}]}
 
     def test_post_refuses_a_body_which_is_not_a_list_of_lines(self):

@@ -34,6 +34,7 @@ describe('ScriptViewPane page loading', () => {
   /** How many more times each page is to fail. */
   let failures: Record<number, number>;
   let requests: number[];
+  let partial: (string | null)[];
   let compiled: Record<string, unknown> | null;
 
   beforeEach(() => {
@@ -42,6 +43,7 @@ describe('ScriptViewPane page loading', () => {
     errors = [];
     failures = {};
     requests = [];
+    partial = [];
     compiled = null;
     sendObj.mockClear();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -51,6 +53,7 @@ describe('ScriptViewPane page loading', () => {
       }
       const number = Number(url.searchParams.get('page'));
       requests.push(number);
+      partial.push(url.searchParams.get('partial'));
       if (failures[number]) {
         failures[number] -= 1;
         return json({}, 500);
@@ -106,6 +109,7 @@ describe('ScriptViewPane page loading', () => {
           BAlert: AlertStub,
           BModal: ModalStub,
           ScriptLineViewer: LineStub,
+          ScriptLineViewerCompact: LineStub,
           BSpinner: true,
           BForm: true,
           BFormGroup: true,
@@ -184,6 +188,87 @@ describe('ScriptViewPane page loading', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(notices()).toEqual([]);
     expect(wrapper.text()).toContain('Page 2 first');
+  });
+
+  it('forgets where it was waiting to be once it has followed the leader elsewhere', async () => {
+    failures = { 2: 1 };
+    const following = { isScriptFollowing: true, isScriptLeader: false };
+    await mountPane(3, { ...following, initialLineRef: 'page_2_line_1' });
+    await wrapper.setProps({ sessionFollowData: { current_line: 'page_3_line_1' } });
+    await wrapper.setProps({ isScriptFollowing: false, isScriptLeader: true });
+    sendObj.mockClear();
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(currentLine()).toBe('page_3_line_1');
+    expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  it('forgets it even if the leader has moved to a page which is missing too', async () => {
+    failures = { 2: 1, 3: 1 };
+    const following = { isScriptFollowing: true, isScriptLeader: false };
+    await mountPane(3, { ...following, initialLineRef: 'page_2_line_1' });
+    await wrapper.setProps({ sessionFollowData: { current_line: 'page_3_line_1' } });
+    await wrapper.setProps({ isScriptFollowing: false, isScriptLeader: true });
+    sendObj.mockClear();
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(wrapper.find('.current-line').exists()).toBe(false);
+    expect(sendObj).not.toHaveBeenCalled();
+  });
+
+  it('waits no longer than 15 seconds between attempts', async () => {
+    failures = { 2: 6 };
+    await mountPane(2);
+
+    await vi.advanceTimersByTimeAsync((2 + 4 + 8 + 15 + 15) * 1000);
+
+    expect(requests.filter((number) => number === 2)).toHaveLength(6);
+    expect(partial).toEqual(Array(7).fill('true'));
+  });
+
+  it('starts again from a short wait once every page has arrived', async () => {
+    compiled = { 1: page(1) };
+    failures = { 2: 2, 5: 1 };
+    await mountPane(8);
+    const scrollTo = async (number: number) => {
+      wrapper.findAllComponents(LineStub)[0].vm.$emit('last-line-change', number, 0);
+      await settle();
+    };
+    await scrollTo(1);
+    await vi.advanceTimersByTimeAsync((2 + 4) * 1000);
+    expect(notices()).toEqual([]);
+
+    await scrollTo(4);
+    expect(notices()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(notices()).toEqual([]);
+  });
+
+  it('says where a page failed to load in the compact view', async () => {
+    failures = { 2: 1 };
+    await mountPane(2, { scriptMode: 2 });
+
+    expect(notices()).toEqual(['Page 2 could not be loaded. Retrying…']);
+  });
+
+  it('asks no more if the view goes while it is asking', async () => {
+    failures = { 2: 1 };
+    await mountPane(2);
+    let answer: (response: Response) => void = () => {};
+    vi.mocked(globalThis.fetch).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = resolve))
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    const asked = vi.mocked(globalThis.fetch).mock.calls.length;
+
+    wrapper.unmount();
+    answer(json({}, 500));
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(globalThis.fetch).toHaveBeenCalledTimes(asked);
   });
 
   it('stops asking once the view has gone', async () => {

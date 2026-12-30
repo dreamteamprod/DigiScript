@@ -486,6 +486,8 @@ test('a script page which fails to load is asked for until it arrives', async ({
   browser,
   request,
 }) => {
+  // The waits below add up to more than the default
+  test.setTimeout(60_000);
   const token = await apiLogin(request, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
   const context = await newContext(browser);
   try {

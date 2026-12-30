@@ -45,6 +45,19 @@ def _is_optional_id(value) -> bool:
     return value is None or _is_id(value)
 
 
+def _is_optional_text(value) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        # A lone surrogate can arrive in JSON, but can't be stored
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 _LINE_FIELDS = {
     "act_id": _is_optional_id,
     "scene_id": _is_optional_id,
@@ -57,7 +70,7 @@ _LINE_PART_FIELDS = {
     "part_index": _is_id,
     "character_id": _is_optional_id,
     "character_group_id": _is_optional_id,
-    "line_text": lambda value: value is None or isinstance(value, str),
+    "line_text": _is_optional_text,
 }
 
 
@@ -71,10 +84,11 @@ def _field_error(data, fields: dict, name: str) -> str | None:
 
 
 def line_shape_error(line_json) -> str | None:
-    """Check that a line from a request has every field needed to store it.
+    """Check that a line from a request has the fields needed to store it.
 
-    A value of the wrong type either fails to store, or is stored and then stops
-    its page from being read. What the values mean is checked by ``validate_line``.
+    A value of the wrong type can fail to store, or be stored and then stop
+    its page from being read. ``page`` is not checked here. ``validate_line``
+    checks the line type rules, but not that referenced ids exist.
 
     :param line_json: Line data from the request body.
     :returns: A description of the first problem, or None.
