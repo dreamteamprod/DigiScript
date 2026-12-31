@@ -39,12 +39,14 @@ class Problem:
 
     :param pages: The pages which need saving to put it right. Empty if the line
         it is about has no usable page number.
-    :param message: What the user is told.
+    :param message: What is wrong.
+    :param advice: What to do about it on the repair page.
     :param fixable: Whether saving those pages on the repair page can fix it.
     """
 
     pages: list[int]
     message: str
+    advice: str = ""
     fixable: bool = True
 
 
@@ -131,22 +133,31 @@ def _order_problems(lines: dict[int, LineLinks]) -> list[Problem]:
     for number in numbers:
         order = orders[number]
         if unnumbered := sum(not is_usable_page(lines[i].page) for i in order):
+            one = unnumbered == 1
             problems.append(
                 Problem(
                     [number],
-                    f"{unnumbered} line(s) shown on page {number} have no page number",
+                    f"{unnumbered} {'line' if one else 'lines'} on page {number} "
+                    f"{'has' if one else 'have'} no page number",
+                    f"Check {'it is' if one else 'they are'} in the right place, "
+                    "then save.",
                 )
             )
         if not all(linked_both_ways(lines, a, b) for a, b in zip(order, order[1:])):
             problems.append(
-                Problem([number], f"The lines on page {number} are not in one order")
+                Problem(
+                    [number],
+                    f"The script doesn't record the full order of page {number}",
+                    "Put the lines in order, checking any marked gaps, then save.",
+                )
             )
 
     if lines[orders[numbers[0]][0]].previous_line_id is not None:
         problems.append(
             Problem(
                 [numbers[0]],
-                f"The first line of page {numbers[0]} should start the script",
+                "The script doesn't record where it starts",
+                f"Check page {numbers[0]} begins with the right line, then save it.",
             )
         )
     for earlier, later in zip(numbers, numbers[1:]):
@@ -154,14 +165,18 @@ def _order_problems(lines: dict[int, LineLinks]) -> list[Problem]:
             problems.append(
                 Problem(
                     [earlier, later],
-                    f"Page {earlier} is not linked to page {later}",
+                    f"The script doesn't record that page {later} follows "
+                    f"page {earlier}",
+                    f"Check the last line of page {earlier} and the first line of "
+                    f"page {later}, then save either page.",
                 )
             )
     if lines[orders[numbers[-1]][-1]].next_line_id is not None:
         problems.append(
             Problem(
                 [numbers[-1]],
-                f"The last line of page {numbers[-1]} should end the script",
+                "The script doesn't record where it ends",
+                f"Check page {numbers[-1]} finishes with the right line, then save it.",
             )
         )
     return problems

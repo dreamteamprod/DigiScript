@@ -26,7 +26,10 @@
       <template v-else>
         <h5 class="text-start">Problems</h5>
         <ul class="text-start" data-testid="repair-problems">
-          <li v-for="(problem, index) in summary.problems" :key="index">{{ problem.message }}</li>
+          <li v-for="(problem, index) in summary.problems" :key="index" class="mb-1">
+            {{ problem.message }}
+            <div v-if="problem.advice" class="text-muted small">{{ problem.advice }}</div>
+          </li>
         </ul>
 
         <BAlert
@@ -83,6 +86,32 @@
       </BAlert>
 
       <template v-if="page !== null">
+        <p
+          v-if="canEdit && breakPairs.size === 0 && !dirty"
+          class="text-muted"
+          data-testid="repair-no-gaps"
+        >
+          There are no gaps on this page. If it reads correctly, save it.
+        </p>
+        <div v-if="previousLine" class="repair-context" data-testid="repair-context-before">
+          <div class="repair-context-label">Last line of page {{ previousLine.page }}</div>
+          <ScriptLineViewer
+            :line-index="0"
+            :line="previousLine"
+            :page="[previousLine]"
+            :acts="showStore.actList"
+            :scenes="showStore.sceneList"
+            :characters="showStore.characterList"
+            :character-groups="showStore.characterGroupList"
+            :previous-line="null"
+            :can-edit="false"
+            :line-part-cuts="[]"
+            :stage-direction-styles="scriptStore.stageDirectionStyles"
+            :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
+            no-select
+            ignore-cut-mode
+          />
+        </div>
         <template v-for="(row, index) in rows" :key="row.key">
           <div v-if="isBreak(index)" class="repair-break" data-testid="repair-break" role="note">
             The stored order doesn't say what follows here
@@ -161,6 +190,26 @@
             </BButtonGroup>
           </div>
         </template>
+
+        <div v-if="nextLine" class="repair-context" data-testid="repair-context-after">
+          <div class="repair-context-label">First line of page {{ nextLine.page }}</div>
+          <ScriptLineViewer
+            :line-index="0"
+            :line="nextLine"
+            :page="[nextLine]"
+            :acts="showStore.actList"
+            :scenes="showStore.sceneList"
+            :characters="showStore.characterList"
+            :character-groups="showStore.characterGroupList"
+            :previous-line="null"
+            :can-edit="false"
+            :line-part-cuts="[]"
+            :stage-direction-styles="scriptStore.stageDirectionStyles"
+            :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
+            no-select
+            ignore-cut-mode
+          />
+        </div>
 
         <div class="d-flex justify-content-end align-items-center gap-2 my-3">
           <small v-if="saveDisabledReason" class="text-muted">{{ saveDisabledReason }}</small>
@@ -606,6 +655,21 @@ onUnmounted(releaseLock);
 <style scoped>
 .min-width-0 {
   min-width: 0;
+}
+.repair-context {
+  margin: 0.5rem 0;
+  padding: 0.25rem 0;
+  border: 1px dashed var(--bs-gray-600);
+  border-radius: 0.375rem;
+  opacity: 0.65;
+}
+.repair-context-label {
+  font-size: 0.8125rem;
+  text-align: center;
+}
+/* A neighbour's position on its own page isn't known here */
+.repair-context :deep(.line-number) {
+  visibility: hidden;
 }
 .repair-break {
   margin: 0.75rem 0;

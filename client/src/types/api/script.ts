@@ -33,6 +33,8 @@ export interface ScriptRevision {
 export interface ReadinessProblem {
   pages: number[];
   message: string;
+  /** What to do about it on the repair page. Empty if it can't be fixed there. */
+  advice: string;
   /** Whether the repair page can fix this. */
   fixable: boolean;
 }

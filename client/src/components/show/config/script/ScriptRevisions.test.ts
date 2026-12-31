@@ -140,7 +140,12 @@ describe('ScriptRevisions', () => {
   }
 
   describe('live readiness', () => {
-    const problem = { pages: [1], message: 'Page 1 is out of order', fixable: true };
+    const problem = {
+      pages: [1],
+      message: 'Page 1 is out of order',
+      advice: 'Put the lines in order.',
+      fixable: true,
+    };
 
     async function mountWith(...revisions: ScriptRevision[]): Promise<VueWrapper> {
       useShowStore().scriptRevisions = revisions;

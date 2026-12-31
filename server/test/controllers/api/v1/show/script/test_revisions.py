@@ -97,7 +97,8 @@ class TestScriptRevisionsController(DigiScriptTestCase):
                 self.revision2_id: [
                     {
                         "pages": [1],
-                        "message": "1 line(s) shown on page 1 have no page number",
+                        "message": "1 line on page 1 has no page number",
+                        "advice": "Check it is in the right place, then save.",
                         "fixable": True,
                     }
                 ],

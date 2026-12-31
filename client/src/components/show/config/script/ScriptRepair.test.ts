@@ -64,7 +64,12 @@ function makeLine(id: number | null, text: string): ScriptLine {
   };
 }
 
-const problem = { pages: [2], message: 'Page 2 is out of order', fixable: true };
+const problem = {
+  pages: [2],
+  message: 'Page 2 is out of order',
+  advice: 'Put the lines in order.',
+  fixable: true,
+};
 const unready: RepairSummary = { revision_id: 4, problems: [problem], pages: [2], fixable: true };
 const ready: RepairSummary = { revision_id: 4, problems: [], pages: [], fixable: true };
 
@@ -87,8 +92,8 @@ describe('ScriptRepair', () => {
       page: 2,
       lines: [makeLine(10, 'first'), makeLine(11, 'second'), makeLine(12, 'third')],
       breaks: [1],
-      previous_line: makeLine(9, 'before'),
-      next_line: makeLine(13, 'after'),
+      previous_line: { ...makeLine(9, 'before'), page: 1 },
+      next_line: { ...makeLine(13, 'after'), page: 3 },
     };
     saveResponse = async () => json(ready);
     saved = [];
@@ -229,6 +234,28 @@ describe('ScriptRepair', () => {
     expect(lines.map((line) => line.id)).toEqual([10, 12]);
     expect(updated).toEqual([]);
     expect(deleted).toEqual([11]);
+  });
+
+  it('shows the lines either side of the page, and what to do about each problem', async () => {
+    const w = await mountLocked();
+
+    const before = w.find('[data-testid="repair-context-before"]');
+    const after = w.find('[data-testid="repair-context-after"]');
+    expect(before.text()).toContain('Last line of page 1');
+    expect(before.text()).toContain(repairPage.previous_line!.line_parts[0].line_text);
+    expect(after.text()).toContain('First line of page 3');
+    expect(w.find('[data-testid="repair-problems"]').text()).toContain('Put the lines in order.');
+  });
+
+  it.each([
+    [[1], false],
+    [[], true],
+  ])('with breaks at %j says there is nothing to move: %s', async (breaks, shown) => {
+    repairPage = { ...repairPage, breaks };
+
+    const w = await mountLocked();
+
+    expect(w.find('[data-testid="repair-no-gaps"]').exists()).toBe(shown);
   });
 
   it('offers no way to add a line', async () => {

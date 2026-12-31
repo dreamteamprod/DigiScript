@@ -306,23 +306,37 @@ The script editors stop new faults being saved, so a revision is normally only u
 
 DigiScript stores which line follows which across the whole script. If that order is broken, DigiScript cannot know the right order for you, so it lists the problems and you fix them.
 
-![](../images/config_show/script_revision_not_ready.png)
+In the example below, the lines of page 3 have lost their order, and page 5 is no longer linked to page 4.
 
 To repair a revision:
 
 1. To keep a copy of the script as it is, create a new revision first. The new revision has the same faults, and you can repair either one.
-2. On the **Revisions** tab, click **Fix** beside the revision. It does not need to be the current one.
-3. Open each page listed. The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **The stored order doesn't say what follows here**.
-4. Put the lines right: move them up or down, edit or delete them. Deleting a line also removes its cues. Lines cannot be added here: once the revision is ready, add any which are missing in the script editor.
-5. Click **Save page**, then do the same for the next page. Save a page even if it already looks right, as saving is what links it to the pages either side.
+2. On the **Revisions** tab, click **Fix** beside the revision. It does not need to be the current one. If you are editing the script, click **Stop Editing** first.
 
-![](../images/config_show/script_repair.png)
+   ![](../images/config_show/script_revision_not_ready.png)
+
+3. The repair page lists each problem and what to do about it, and opens the first page to save. The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **The stored order doesn't say what follows here**. The greyed lines above and below are the end of the page before and the start of the page after.
+
+   ![](../images/config_show/script_repair.png)
+
+4. Put the lines right: move them up or down, edit or delete them. Deleting a line also removes its cues. Lines cannot be added here: once the revision is ready, add any which are missing in the script editor.
+
+   ![](../images/config_show/script_repair_reordered.png)
+
+5. Click **Save page**. The next page with a problem opens.
+6. A page which is only missing its link to another page often needs no changes. Check that it follows on from the greyed lines, then click **Save page**, as saving is what links it to the pages either side.
+
+   ![](../images/config_show/script_repair_context.png)
+
+7. When no problems are left, the revision is ready for a live show.
+
+   ![](../images/config_show/script_repair_ready.png)
 
 The revision is ready once no problems are listed. Saving one page can change what is listed for the pages next to it.
 
 Check the order carefully, especially at each divider. Where the stored order says nothing at all, the lines are roughly in the order they were created, which may not be the order of the script.
 
-The repair page works in both classic and collaborative editing. If you are editing the script, click **Stop Editing** first. While the repair page is open nobody else can edit or cut the script, and it cannot be used during a live session, or while the revision has an unsaved collaborative draft: save or discard the draft first.
+The repair page works in both classic and collaborative editing. While the repair page is open nobody else can edit or cut the script, and it cannot be used during a live session, or while the revision has an unsaved collaborative draft: save or discard the draft first.
 
 The **Fix** button is not offered if a line holds a value which cannot be read. Load an earlier revision which is ready, or have the database corrected.
 
