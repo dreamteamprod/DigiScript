@@ -102,9 +102,9 @@
                 :next-line="lineAfter(index)"
                 :stage-direction-styles="scriptStore.stageDirectionStyles"
                 :recent-lines="recentLines"
+                no-add-line
                 @update:model-value="row.line = $event"
                 @done-editing="editing.delete(row.key)"
-                @finish-and-add-line="finishAndAddLine(index)"
                 @delete-line="deleteLine(row.key)"
                 @navigate-up="navigate(index, -1)"
                 @navigate-down="navigate(index, 1)"
@@ -160,31 +160,7 @@
               </BButton>
             </BButtonGroup>
           </div>
-          <AddLineDivider
-            v-if="canEdit && index < rows.length - 1"
-            :line-number="index + 1"
-            @add="insertLine(index + 1, $event)"
-          />
         </template>
-
-        <div v-if="canEdit" class="d-flex align-items-center flex-wrap gap-2 mt-3">
-          <span class="text-muted small me-1">Add to end of page</span>
-          <BButton variant="primary" @click="insertLine(rows.length, LINE_TYPES.DIALOGUE)">
-            Add Dialogue
-          </BButton>
-          <BButton
-            variant="outline-light"
-            @click="insertLine(rows.length, LINE_TYPES.STAGE_DIRECTION)"
-          >
-            Add Direction
-          </BButton>
-          <BButton variant="outline-light" @click="insertLine(rows.length, LINE_TYPES.CUE_LINE)">
-            Add Cue
-          </BButton>
-          <BButton variant="outline-light" @click="insertLine(rows.length, LINE_TYPES.SPACING)">
-            Add Gap
-          </BButton>
-        </div>
 
         <div class="d-flex justify-content-end align-items-center gap-2 my-3">
           <small v-if="saveDisabledReason" class="text-muted">{{ saveDisabledReason }}</small>
@@ -205,7 +181,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import log from 'loglevel';
-import { LINE_TYPES } from '@/constants/lineTypes';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { useScriptStore } from '@/stores/script';
@@ -221,7 +196,6 @@ import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
 import ScriptLineEditor from './ScriptLineEditor.vue';
 import ScriptLineViewer from './ScriptLineViewer.vue';
-import AddLineDivider from './AddLineDivider.vue';
 import type { RepairPage, RepairSummary, ScriptLine } from '@/types/api/script';
 
 const props = defineProps<{ revisionId: number }>();
@@ -273,9 +247,7 @@ const loadedById = computed(
   () => new Map(loadedLines.value.map((line) => [line.id, JSON.stringify(line)]))
 );
 const changedLines = computed(() =>
-  pageLines.value.filter(
-    (line) => line.id === null || loadedById.value.get(line.id) !== JSON.stringify(line)
-  )
+  pageLines.value.filter((line) => loadedById.value.get(line.id) !== JSON.stringify(line))
 );
 const dirty = computed(() => JSON.stringify(pageLines.value) !== JSON.stringify(loadedLines.value));
 const invalidReason = computed<string | null>(() => {
@@ -534,31 +506,6 @@ function move(index: number, by: -1 | 1): void {
   if (target < 0 || target >= rows.value.length) return;
   const [row] = rows.value.splice(index, 1);
   rows.value.splice(target, 0, row);
-}
-
-function insertLine(index: number, lineType: number): void {
-  if (page.value === null) return;
-  const neighbour =
-    rows.value[index - 1]?.line ?? previousLine.value ?? rows.value[index]?.line ?? nextLine.value;
-  const key = nextKey++;
-  rows.value.splice(index, 0, {
-    key,
-    line: {
-      id: null,
-      act_id: neighbour?.act_id ?? null,
-      scene_id: neighbour?.scene_id ?? null,
-      page: page.value,
-      line_type: lineType,
-      line_parts: [],
-      stage_direction_style_id: null,
-    },
-  });
-  editing.value.add(key);
-}
-
-function finishAndAddLine(index: number): void {
-  editing.value.delete(rows.value[index].key);
-  insertLine(index + 1, LINE_TYPES.DIALOGUE);
 }
 
 function navigate(index: number, by: -1 | 1): void {

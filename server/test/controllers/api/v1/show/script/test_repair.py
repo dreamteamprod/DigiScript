@@ -203,18 +203,16 @@ class TestScriptRepairPatch(_RepairShow, DigiScriptTestCase):
         self.assertEqual([], tornado.escape.json_decode(response.body)["problems"])
         self.assertEqual(self.ids, self.current_line_ids())
 
-    def test_lines_can_be_reordered_added_and_deleted(self):
+    def test_lines_can_be_reordered_and_deleted(self):
         self.add_cue(self.ids[0])
         self.cut_between_pages()
         first, second = self.get_json(1)["lines"]
-        new = self.line("1", "X", text="New")
 
-        response = self.save(1, [second, new], deleted=[first["id"]])
+        response = self.save(1, [second], deleted=[first["id"]])
 
         self.assertEqual(200, response.code, response.body)
         order = self.current_line_ids()
-        self.assertEqual(self.ids[1], order[0])
-        self.assertEqual(self.ids[2:], order[2:])
+        self.assertEqual(self.ids[1:], order)
         self.assertEqual([], self.stored_script()[1])
         with self._app.get_db().sessionmaker() as session:
             self.assertIsNone(session.get(ScriptLine, first["id"]))
@@ -328,7 +326,6 @@ class TestScriptRepairPatch(_RepairShow, DigiScriptTestCase):
         lines = self.get_json(1)["lines"]
         first, second = lines
         new = self.line("1", "X", text="New")
-        invalid = {**new, "line_parts": []}
         cases = {
             "missing": ([first], {}),
             "twice": ([first, second, second], {}),
@@ -338,9 +335,9 @@ class TestScriptRepairPatch(_RepairShow, DigiScriptTestCase):
             "no page": ([first, {**second, "page": None}], {}),
             "bad id": ([first, {**second, "id": str(second["id"])}], {}),
             "updated not kept": (lines, {"updated": [999]}),
-            "invalid new": ([first, second, invalid], {}),
+            "new line": ([first, second, new], {}),
             "invalid update": (
-                [new, {**first, "line_type": 99}, second],
+                [{**first, "line_type": 99}, second],
                 {"updated": [first["id"]]},
             ),
             "not lines": ([1], {}),

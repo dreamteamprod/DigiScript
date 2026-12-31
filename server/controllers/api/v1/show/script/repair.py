@@ -33,7 +33,6 @@ from rbac.role import Role
 from schemas.schemas import ScriptLineSchema
 from utils.script.line_helpers import (
     MAX_DB_INTEGER,
-    create_new_line,
     replace_line,
     validate_page_line,
 )
@@ -114,9 +113,9 @@ def _request_problem(body, page: int, stored_ids: set[int]) -> Optional[str]:
     if not _is_id_list(updated) or not _is_id_list(deleted):
         return "Malformed request body, `updated` and `deleted` must list line ids"
 
-    kept = [line["id"] for line in lines if line.get("id") is not None]
+    kept = [line.get("id") for line in lines]
     if not _is_id_list(kept):
-        return "Line id must be a whole number"
+        return "Lines can only be changed, moved or deleted here, so each needs its id"
     if any(type(line.get("page")) is not int or line["page"] != page for line in lines):
         return "Line page does not match the requested page"
     # Every stored line of the page is kept or deleted, exactly once
@@ -241,7 +240,7 @@ class ScriptRepairController(BaseAPIController):
 
             updated = set(body.get("updated", []))
             for line in body["lines"]:
-                if line.get("id") is None or line["id"] in updated:
+                if line["id"] in updated:
                     valid, reason = validate_page_line(revision.script.show, line, page)
                     if not valid:
                         self._refuse(400, reason)
@@ -308,22 +307,19 @@ class ScriptRepairController(BaseAPIController):
 
         page_lines = []
         for line in body["lines"]:
-            line_id = line.get("id")
-            if line_id is None:
-                association, _ = create_new_line(session, revision, line, None)
-            else:
-                association = session.get(
-                    ScriptLineRevisionAssociation, (revision.id, line_id)
-                )
-                replacement = None
-                if line_id in updated:
-                    replacement = line
-                elif association.line.page != page:
-                    # Copied from what is stored, as the request was not checked
-                    replacement = {**schema.dump(association.line), "page": page}
-                if replacement is not None:
-                    replace_line(session, revision, association, replacement)
-                    removed[line_id] = association.line_id
+            line_id = line["id"]
+            association = session.get(
+                ScriptLineRevisionAssociation, (revision.id, line_id)
+            )
+            replacement = None
+            if line_id in updated:
+                replacement = line
+            elif association.line.page != page:
+                # Copied from what is stored, as the request was not checked
+                replacement = {**schema.dump(association.line), "page": page}
+            if replacement is not None:
+                replace_line(session, revision, association, replacement)
+                removed[line_id] = association.line_id
             page_lines.append(association)
 
         relink_page(session, revision.id, page, page_lines, removed)

@@ -313,7 +313,7 @@ To repair a revision:
 1. To keep a copy of the script as it is, create a new revision first. The new revision has the same faults, and you can repair either one.
 2. On the **Revisions** tab, click **Fix** beside the revision. It does not need to be the current one.
 3. Open each page listed. The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **The stored order doesn't say what follows here**.
-4. Put the lines right: move them up or down, edit, add or delete them. Deleting a line also removes its cues.
+4. Put the lines right: move them up or down, edit or delete them. Deleting a line also removes its cues. Lines cannot be added here: once the revision is ready, add any which are missing in the script editor.
 5. Click **Save page**, then do the same for the next page. Save a page even if it already looks right, as saving is what links it to the pages either side.
 
 ![](../images/config_show/script_repair.png)

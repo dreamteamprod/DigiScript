@@ -1,4 +1,3 @@
-/* eslint-disable vue/one-component-per-file -- small in-file stubs */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
@@ -37,19 +36,13 @@ const EditorStub = defineComponent({
     modelValue: { type: Object, required: true },
     previousLine: { type: Object, default: null },
     nextLine: { type: Object, default: null },
+    noAddLine: Boolean,
   },
   emits: ['update:modelValue', 'doneEditing', 'deleteLine'],
   render() {
     return h('div', { class: 'editor-stub' });
   },
 });
-const DividerStub = defineComponent({
-  emits: ['add'],
-  render() {
-    return h('div', { class: 'divider-stub' });
-  },
-});
-
 function makeLine(id: number | null, text: string): ScriptLine {
   return {
     id,
@@ -152,7 +145,6 @@ describe('ScriptRepair', () => {
           BSpinner: passthrough('span'),
           BAlert: AlertStub,
           ScriptLineEditor: EditorStub,
-          AddLineDivider: DividerStub,
           IMdiChevronUp: true,
           IMdiChevronDown: true,
           IMdiTrashCan: true,
@@ -217,7 +209,7 @@ describe('ScriptRepair', () => {
     expect(sent('STOP_SCRIPT_EDIT')).toHaveLength(1);
   });
 
-  it('sends moved, added, changed and deleted lines', async () => {
+  it('sends moved and deleted lines', async () => {
     const w = await mountLocked();
 
     await w.findAll('[data-testid="repair-move-up"]')[2].trigger('click');
@@ -226,13 +218,6 @@ describe('ScriptRepair', () => {
     await flushPromises();
     expect(confirmMock.mock.calls[0][0]).toContain('cues');
 
-    w.findComponent(DividerStub).vm.$emit('add', LINE_TYPES.SPACING);
-    await flushPromises();
-    const editor = w.findComponent(EditorStub);
-    expect(editor.props('modelValue')).toMatchObject({ id: null, act_id: 1, page: 2 });
-    expect(save(w).attributes('disabled')).toBeDefined();
-    editor.vm.$emit('doneEditing');
-    await flushPromises();
     await save(w).trigger('click');
     await flushPromises();
 
@@ -241,9 +226,18 @@ describe('ScriptRepair', () => {
       updated: number[];
       deleted: number[];
     };
-    expect(lines.map((line) => line.id)).toEqual([10, null, 12]);
+    expect(lines.map((line) => line.id)).toEqual([10, 12]);
     expect(updated).toEqual([]);
     expect(deleted).toEqual([11]);
+  });
+
+  it('offers no way to add a line', async () => {
+    const w = await mountLocked();
+
+    const labels = w.findAll('button').map((button) => button.text());
+    expect(labels.filter((label) => label.includes('Add'))).toEqual([]);
+    await w.find('.line-edit-trigger').trigger('click');
+    expect(w.findComponent(EditorStub).props('noAddLine')).toBe(true);
   });
 
   it('lists an edited line as updated', async () => {

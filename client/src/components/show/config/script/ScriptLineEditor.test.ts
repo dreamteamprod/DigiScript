@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h } from 'vue';
 import ScriptLineEditor from './ScriptLineEditor.vue';
+import ScriptLinePart from './ScriptLinePart.vue';
 import { passthrough, SelectStub } from './testStubs';
 import { act, scene } from './testFixtures';
 import LineTypeSegmented from './LineTypeSegmented.vue';
@@ -138,6 +139,28 @@ describe('ScriptLineEditor', () => {
       await wrapper.vm.$nextTick();
       expect(wrapper.find('[data-testid="line-act-select"]').exists()).toBe(true);
     });
+  });
+
+  it.each([
+    [false, 'finishAndAddLine', 'doneEditing'],
+    [true, 'doneEditing', 'finishAndAddLine'],
+  ])('on Enter with noAddLine %s emits %s', async (noAddLine, emitted, notEmitted) => {
+    const part = {
+      id: 1,
+      line_id: 1,
+      part_index: 0,
+      character_id: 1,
+      character_group_id: null,
+      line_text: 'text',
+    };
+    const line = makeLine({ line_type: LINE_TYPES.DIALOGUE, line_parts: [part] });
+    wrapper = mountEditor({ modelValue: line, noAddLine });
+
+    wrapper.findComponent(ScriptLinePart).vm.$emit('try-finish-line');
+    await flushPromises();
+
+    expect(wrapper.emitted(emitted)).toHaveLength(1);
+    expect(wrapper.emitted(notEmitted)).toBeUndefined();
   });
 
   describe('keyboard focus on Cue/Gap lines', () => {

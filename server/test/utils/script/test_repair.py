@@ -3,9 +3,7 @@ import random
 from sqlalchemy import select
 
 from models.script import (
-    ScriptLine,
     ScriptLineRevisionAssociation,
-    ScriptLineType,
 )
 from test.conftest import DigiScriptTestCase
 from test.utils.script.test_readiness import seed_revision
@@ -55,7 +53,7 @@ class TestRelinkPage(DigiScriptTestCase):
     """Saving each page named by the problems puts any damaged script right."""
 
     def _save_page(self, session, revision_id, page, rng):
-        """Save a page as a user might: reorder it, and delete or add lines."""
+        """Save a page as a user might: reorder it, and delete lines."""
         lines = line_links(session, revision_id)
         order = order_page(lines, shown_pages(lines), page)
         associations = [
@@ -68,16 +66,6 @@ class TestRelinkPage(DigiScriptTestCase):
             association = associations.pop()
             removed[association.line_id] = None
             session.delete(association)
-        if rng.random() < 0.3:
-            line = ScriptLine(page=page, line_type=ScriptLineType.DIALOGUE)
-            session.add(line)
-            session.flush()
-            added = ScriptLineRevisionAssociation(
-                revision_id=revision_id, line_id=line.id
-            )
-            session.add(added)
-            session.flush()
-            associations.insert(rng.randint(0, len(associations)), added)
         for association in associations:
             association.line.page = page
         relink_page(session, revision_id, page, associations, removed)

@@ -119,9 +119,9 @@
       </BRow>
       <BRow class="keyboard-hints">
         <BCol class="keyboard-hint">
-          <kbd>Enter</kbd> done, then add a line below &middot; <kbd>Tab</kbd> character to text
-          &middot; <kbd>&uarr;</kbd> <kbd>&darr;</kbd> move between lines. Nothing is kept until you
-          press Save.
+          <kbd>Enter</kbd> {{ noAddLine ? 'done' : 'done, then add a line below' }} &middot;
+          <kbd>Tab</kbd> character to text &middot; <kbd>&uarr;</kbd> <kbd>&darr;</kbd> move between
+          lines. Nothing is kept until you press Save.
         </BCol>
         <!-- Counterpart to .keyboard-hint, shown by CSS only while the card itself has focus
              (Cue/Gap lines, no text input). Enter and Tab-to-character are text-field-only,
@@ -166,6 +166,8 @@ const props = defineProps<{
   modelValue: ScriptLine;
   /** Lines which order the character lists by recent use, instead of the editor's pages. */
   recentLines?: Record<string, ScriptLine[]>;
+  /** For a page which can't have lines added: Enter only closes the line. */
+  noAddLine?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -332,7 +334,9 @@ function onStageDirectionStyleChange(styleId: number | null): void {
 
 function tryFinishLine(): void {
   v$.value.$touch();
-  if (lineValid.value) emit('finishAndAddLine');
+  if (!lineValid.value) return;
+  if (props.noAddLine) emit('doneEditing');
+  else emit('finishAndAddLine');
 }
 
 function onEsc(): void {
