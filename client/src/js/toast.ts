@@ -24,3 +24,7 @@ export const toast: Pick<ToastPluginApi, 'success' | 'error' | 'info' | 'warning
   warning: escaped((message, options) => plugin.warning(message, options)),
   clear: () => plugin.clear(),
 };
+
+// Lets the E2E suite clear the screen instead of waiting out each toast. It can't click them,
+// as a click anywhere closes an open dropdown menu.
+window.addEventListener('digiscript:clear-toasts', () => toast.clear());

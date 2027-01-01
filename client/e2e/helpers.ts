@@ -61,8 +61,8 @@ export async function waitForToastsToClear(page: Page): Promise<void> {
   const toasts = page.locator('.v-toast__item');
   // Retried, as another toast can arrive while the last ones are leaving
   await expect(async () => {
-    // A click from script, as moving the mouse onto a toast pauses its timer
-    await toasts.evaluateAll((items) => items.forEach((item) => (item as HTMLElement).click()));
+    // Handled in src/js/toast.ts
+    await page.evaluate(() => window.dispatchEvent(new Event('digiscript:clear-toasts')));
     await expect(toasts).toHaveCount(0, { timeout: 1_000 });
   }).toPass({ timeout: 10_000 });
 }

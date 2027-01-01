@@ -31,6 +31,16 @@ describe('toast', () => {
     }
   );
 
+  it('clears every toast when the E2E suite asks it to', async () => {
+    toast.success('First');
+    toast.error('Second');
+    await shownToast();
+
+    window.dispatchEvent(new Event('digiscript:clear-toasts'));
+
+    await vi.waitFor(() => expect(document.querySelector('.v-toast__item')).toBeNull());
+  });
+
   it('passes options on to the toast, and returns it to be dismissed', async () => {
     const shown = toast.warning('Stay', { position: 'bottom-left' });
 
