@@ -157,7 +157,7 @@
                 @edit-line="editing.add(row.key)"
               />
             </div>
-            <BButtonGroup v-if="canEdit" size="sm">
+            <BButtonGroup v-if="canEdit" size="sm" class="repair-line-actions">
               <BButton
                 variant="outline-light"
                 :disabled="index === 0"
@@ -189,6 +189,7 @@
               </BButton>
             </BButtonGroup>
           </div>
+          <div v-if="index < rows.length - 1" class="repair-line-spacer" aria-hidden="true" />
         </template>
 
         <div v-if="nextLine" class="repair-context" data-testid="repair-context-after">
@@ -655,6 +656,17 @@ onUnmounted(releaseLock);
 <style scoped>
 .min-width-0 {
   min-width: 0;
+}
+/* Lines are spaced as in the script editor: by the height of its resting
+   AddLineDivider, with nothing beside a line making its row any taller */
+.repair-line-spacer {
+  height: 8px;
+}
+.repair-line-actions :deep(.btn) {
+  display: inline-flex;
+  align-items: center;
+  height: 1.5rem;
+  padding: 0 0.4rem;
 }
 .repair-context {
   margin: 0.5rem 0;
