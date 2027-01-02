@@ -291,7 +291,7 @@ export async function selectLines(page: Page, lineTexts: string[]): Promise<void
  * Expects an open script editor whose last row is a saved single-part dialogue line
  * (so the one text input Up opens onto is unambiguous). Always leaves the script as it
  * found it, even when an assertion fails part-way, so a failure here cannot cascade into
- * later serial specs.
+ * later serial tests.
  *
  * @param via `'add'` opens the line with its Add Cue/Add Gap footer button; `'switch'`
  *   adds a Dialogue line and switches it to Cue/Gap with the line type buttons, which

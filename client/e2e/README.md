@@ -110,6 +110,7 @@ The numbers set the order files run in; they do not imply any dependency between
 | `13-live-show.spec.ts`                    | Live show display and cue triggering                                             |
 | `14-user-settings.spec.ts`                | User settings and profile                                                        |
 | `15-collaborative-script-editing.spec.ts` | Collaborative script editing (setting on): draft lifecycle, read-only browsing   |
+| `16-script-page-order.spec.ts`            | Script pages stay usable when page 1 is emptied, or a page fails to load         |
 
 A single spec can be run on its own, for example
 `pnpm run test:e2e tests/08-show-config-cues`. Don't use `--grep` to pick out single tests, as

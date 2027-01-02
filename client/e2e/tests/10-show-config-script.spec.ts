@@ -402,8 +402,7 @@ test('Space on a focused line checkbox toggles the selection', async () => {
 });
 
 test('Move to Scene applies the chosen act and scene to the selection and clears it', async () => {
-  // Only Act 1 / Scene 1 exist by this point in the serial suite (spec 05 deletes the
-  // others), so the move can't change a visible label — this covers the flow: the modal
+  // Only Act 1 / Scene 1 exist here, so the move can't change a visible label — this covers the flow: the modal
   // opens, offers the act/scene, applies, closes, and the selection clears.
   await selectLines(page, ['To be or not to be', 'That is the question']);
 

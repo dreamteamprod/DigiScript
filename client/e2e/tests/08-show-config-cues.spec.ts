@@ -292,7 +292,7 @@ test('Go to Page submits and navigates to the requested page', async () => {
   await expect(page.getByText('Current Page: 1')).toBeVisible();
 });
 
-test('deletes all cue types but LX', async () => {
+test('LX is the only cue type left', async () => {
   await page.click('.nav-link:has-text("Cue Types")');
   const rows = page.locator('.tab-pane.active tbody tr');
   await expect(rows).toHaveCount(1);

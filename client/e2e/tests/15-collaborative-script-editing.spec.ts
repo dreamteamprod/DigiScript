@@ -1,15 +1,13 @@
 /**
  * Collaborative script editing (setting on): join the shared draft, edit it, save/
  * stop/discard it, the selection bar's bulk actions, and cut mode (Phase 3, Steps 1-5).
- * It flips the server-wide `collaborative_script_editing` setting and puts it back in
- * `afterAll`. No other spec sees either, as each restores its own baseline.
+ * It flips the server-wide `collaborative_script_editing` setting, which no other spec sees,
+ * as each restores its own baseline.
  *
  * The setting is turned on through the real Settings page UI in `beforeAll` (proving
  * the admin toggle control itself, now that Step 5 has un-hidden it) rather than the
- * API directly; it is turned back off through the API in `afterAll` since that is
- * cleanup, not a thing under test. The two direct-API tests below (rejecting a
- * non-boolean value, refusing a change mid-edit) exercise the REST contract itself,
- * which does not need the UI.
+ * API directly. The two direct-API tests below (rejecting a non-boolean value, refusing a
+ * change mid-edit) exercise the REST contract itself, which does not need the UI.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -168,7 +166,7 @@ async function enableCollabEditingViaUI(p: Page): Promise<void> {
     .first();
   await expect(toggle).toBeVisible({ timeout: 5_000 });
   // Don't assume it's currently off — only click if it needs to change, so a retry
-  // (or any other state the DB snapshot left it in) can't double-toggle it back off.
+  // (or any other starting state) can't double-toggle it back off.
   if (!(await toggle.isChecked())) await toggle.click();
   await p.click('button:has-text("Submit")');
   await expect(p.locator('.v-toast__item:has-text("Saved settings")')).toBeVisible({
@@ -188,55 +186,8 @@ test.beforeAll(async ({ browser }) => {
 test.afterEach(restoreDraftFolder);
 
 test.afterAll(async () => {
-  // Everyone must actually stop editing before the mode can switch back — the server
-  // refuses while any session is still an editor (409), regardless of which test in
-  // this file failed. Closing a context does not itself send STOP_SCRIPT_EDIT, so do
-  // that first; then poll, since the room closes asynchronously after the last editor
-  // leaves (checkpoint, then ROOM_CLOSED).
-  if (ctx2) {
-    const page2 = ctx2.pages()[0];
-    if (
-      page2 &&
-      (await stopEditing(page2)
-        .isVisible()
-        .catch(() => false))
-    ) {
-      await stopEditing(page2).click();
-    }
-    await ctx2.close();
-  }
-  if (ctx4) {
-    await ctx4.close();
-  }
-  if (
-    await stopEditing(page)
-      .isVisible()
-      .catch(() => false)
-  ) {
-    await stopEditing(page).click();
-  }
-
-  // Stopping only releases the editor lock — Step 2 deliberately keeps the draft
-  // across Stop Editing (D9), and Step 3's tests are the first in this file to
-  // actually write to it, so a draft now persists to disk once the room closes with
-  // no editors left. `has_unsaved_changes()` sees that persisted draft and blocks the
-  // mode flip regardless of who is or isn't an editor. The Step 4 tests below already
-  // exercise Discard through the UI; this REST call is a belt-and-braces cleanup for
-  // whatever state a *failed* attempt at any test in this file leaves behind, same as
-  // the admin's own Discard would do.
-  const discardResponse = await page.request.delete(`${UI_BASE}/api/v1/show/script/draft`, {
-    headers: { Authorization: `Bearer ${await token(page)}` },
-  });
-  expect(
-    discardResponse.ok(),
-    `discarding the script draft failed: ${discardResponse.status()} ${await discardResponse.text()}`
-  ).toBe(true);
-
-  await expect
-    .poll(async () => (await patchSettings(page, { [MODE]: false })).status(), {
-      timeout: 15_000,
-    })
-    .toBe(200);
+  await ctx2?.close();
+  await ctx4?.close();
   await ctx.close();
 });
 
@@ -289,7 +240,7 @@ test('cut mode: toggling a line part requires Save Cuts, exclusive with editing'
   await expect(saveCutsButton).toBeDisabled({ timeout: 10_000 });
 
   // Un-cut it again before leaving — this test's job is to prove the save round trip
-  // works, not to leave a cut line part behind for later tests/specs to work around.
+  // works, not to leave a cut line part behind for later tests to work around.
   await cutLinePart.click();
   await expect(saveCutsButton).toBeEnabled();
   await saveCutsButton.click();

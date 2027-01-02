@@ -25,7 +25,6 @@ import {
   loginAs,
   apiLogin,
   createUser,
-  deleteUserByUsername,
   waitForModal,
   waitForModalFocus,
   confirmModal,
@@ -40,7 +39,7 @@ import {
 } from '../helpers.js';
 import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
-import { ShowApi, seedStagePlan, removeStagePlan, type StagePlan } from '../seed.js';
+import { ShowApi, seedStagePlan } from '../seed.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -57,9 +56,6 @@ let configCtx: BrowserContext | undefined;
 let configPage: Page;
 let leaderPage: Page;
 let followerPage: Page;
-// Seeded so the Stage Manager pane and Plan modal have something to show; allocations can't
-// change once a session is live, so this is created up front and removed after the session ends.
-let stagePlan: StagePlan;
 
 /** The elapsed-time counter ticks every second, so it can't be captured as-is. */
 const elapsedTime = (page: Page) => page.locator('.session-header').getByText(/^Elapsed Time:/);
@@ -68,7 +64,9 @@ test.beforeAll(async ({ browser, request }) => {
   leaderCtx = await newContext(browser);
   leaderPage = await leaderCtx.newPage();
   await loginAsAdmin(leaderPage);
-  stagePlan = await seedStagePlan(await ShowApi.asAdmin(request));
+  // So the Stage Manager pane and Plan modal have something to show. Allocations can't change
+  // once a session is live, so this is created up front.
+  await seedStagePlan(await ShowApi.asAdmin(request));
 
   // Create a distinct, non-admin user for the follower so it has a different
   // user_id from the leader (admin) — see the file header comment.
@@ -80,30 +78,10 @@ test.beforeAll(async ({ browser, request }) => {
   await loginAs(followerPage, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
 });
 
-test.afterAll(async ({ request }) => {
-  // Independent steps: beforeAll may have failed part way, and a failed attempt may have left
-  // the stage plan undeletable (e.g. a session still live). None of that may stop the other
-  // steps running or replace the test's own failure; all cleanup errors are rethrown last.
-  const failures: unknown[] = [];
-  const attempt = async (step: () => Promise<unknown>) => {
-    try {
-      await step();
-    } catch (error) {
-      failures.push(error);
-    }
-  };
-  await attempt(async () => leaderCtx?.close());
-  await attempt(async () => followerCtx?.close());
-  await attempt(async () => configCtx?.close());
-  await attempt(async () => {
-    if (stagePlan) await removeStagePlan(await ShowApi.asAdmin(request), stagePlan);
-  });
-  await attempt(async () => {
-    const adminToken = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
-    await deleteUserByUsername(request, adminToken, FOLLOWER_USERNAME);
-  });
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures, 'afterAll cleanup failed');
+test.afterAll(async () => {
+  await leaderCtx?.close();
+  await followerCtx?.close();
+  await configCtx?.close();
 });
 
 // ── Session lifecycle ──────────────────────────────────────────────────────
@@ -653,9 +631,8 @@ test('can stop the show session', async () => {
 // A show's script mode is fixed when it is created, so the single-column COMPACT live view
 // needs a show of its own. Build a small one, run it live, then put the main show back.
 //
-// The edit lock taken while seeding its script is released before its session starts (a leaked
-// editor would make spec 15's edit/cut requests fail). The show is deleted once the main show
-// is loaded again.
+// The edit lock taken while seeding its script is released before its session starts. The show
+// is deleted once the main show is loaded again.
 
 const COMPACT_SHOW = 'E2E Compact Show';
 
@@ -737,8 +714,7 @@ test('seeds the compact show with a script and cues', async ({ request }) => {
 });
 
 test('the COMPACT live view shows a single-column script with its cues', async () => {
-  // Release the edit lock taken above before running the show. The lock survives a reload and
-  // is a server-wide flag, so a leaked editor would reject spec 15's edit/cut requests.
+  // Release the edit lock taken above before running the show. The lock survives a reload.
   // "Stop Editing" only renders after the WS editor-status round trip, so wait for either
   // settled state before deciding.
   await leaderPage.goto(`${UI_BASE}/show-config/script`);

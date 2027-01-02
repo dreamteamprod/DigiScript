@@ -14,8 +14,8 @@ import { request, test, type APIRequestContext } from '@playwright/test';
 import { BASE_URL, STATE_FILE, SERVER_LOG_FILE, type RunState } from './env.js';
 import { ADMIN_PASSWORD, ADMIN_USERNAME } from './helpers.js';
 import { ShowApi } from './seed.js';
-import { killServer, spawnServer } from './server-process.js';
-import { waitForServer } from './server-health.js';
+import { killServer } from './server-process.js';
+import { startServer, waitForPortFree } from './server-health.js';
 
 export type Baseline = 'empty' | 'admin' | 'show' | 'acts' | 'cast' | 'cues' | 'mics' | 'script';
 
@@ -40,7 +40,7 @@ const STEPS: ReadonlyArray<[Baseline, Step]> = [
           username: ADMIN_USERNAME,
           password: ADMIN_PASSWORD,
           is_admin: true,
-          // Not the default, which spec 03 relies on to show the choice was saved
+          // As chosen in the first-run form by spec 01, which checks that the choice is saved
           telemetry_enabled: false,
         },
       });
@@ -154,6 +154,16 @@ function copyIfPresent(from: string, to: string): void {
   if (fs.existsSync(from)) fs.cpSync(from, to, { recursive: true });
 }
 
+/** Fail on a state with a file missing, which the server would silently replace with a default. */
+function assertComplete(dir: string, name: Baseline): void {
+  const required = ['digiscript.json', 'digiscript.sqlite'];
+  if (name === 'script') required.push('compiled_scripts');
+  const missing = required.filter((item) => !fs.existsSync(path.join(dir, item)));
+  if (missing.length > 0) {
+    throw new Error(`Baseline "${name}" in ${dir} is missing ${missing.join(', ')}`);
+  }
+}
+
 /** Build every state. Called by global setup against the server it has just started. */
 export async function buildBaselines(tempDir: string): Promise<void> {
   const context = await request.newContext();
@@ -164,6 +174,7 @@ export async function buildBaselines(tempDir: string): Promise<void> {
       const target = baselineDir(tempDir, name);
       fs.mkdirSync(target, { recursive: true });
       for (const item of SAVED) copyIfPresent(path.join(tempDir, item), path.join(target, item));
+      assertComplete(target, name);
     }
   } finally {
     await context.dispose();
@@ -172,28 +183,37 @@ export async function buildBaselines(tempDir: string): Promise<void> {
 
 async function restoreAndRestart(name: Baseline): Promise<void> {
   const state = readState();
+  const source = baselineDir(state.tempDir, name);
+  assertComplete(source, name);
+
   killServer(state.pid);
-  await new Promise((r) => setTimeout(r, 500));
+  await waitForPortFree();
 
   for (const item of [...SAVED, ...DISCARDED]) {
     fs.rmSync(path.join(state.tempDir, item), { recursive: true, force: true });
   }
-  const source = baselineDir(state.tempDir, name);
   for (const item of SAVED) {
     copyIfPresent(path.join(source, item), path.join(state.tempDir, item));
   }
 
-  const serverLog = fs.openSync(SERVER_LOG_FILE, 'a');
-  const config = path.join(state.tempDir, 'digiscript.json');
-  const server = spawnServer(config, ['ignore', serverLog, serverLog]);
-  fs.writeFileSync(STATE_FILE, JSON.stringify({ ...state, pid: server.pid! }));
-  server.unref();
-  await waitForServer();
+  try {
+    await startServer(path.join(state.tempDir, 'digiscript.json'), (pid) =>
+      fs.writeFileSync(STATE_FILE, JSON.stringify({ ...state, pid }))
+    );
+  } catch (error) {
+    throw new Error(
+      `Restarting for baseline "${name}" failed: ${(error as Error).message} ` +
+        `(server log: ${SERVER_LOG_FILE})`,
+      { cause: error }
+    );
+  }
 }
 
 /** Call once at the top of each spec file, before any `beforeAll` of its own. */
 export function useBaseline(name: Baseline): void {
   test.beforeAll(async () => {
+    // Longer than the server is given to start, so that its own error is the one reported
+    test.setTimeout(60_000);
     await restoreAndRestart(name);
   });
 }

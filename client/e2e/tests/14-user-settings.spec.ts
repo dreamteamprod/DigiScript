@@ -235,7 +235,6 @@ test('settings which cannot be loaded are not offered for editing, and are retri
 // ── Stage Direction Styles ────────────────────────────────────────────────
 
 test('creates a stage direction style for override testing', async () => {
-  // spec-10 cleaned up after itself, so we need a fresh style here
   await page.goto(`${UI_BASE}/show-config/script`);
   await waitForAppReady(page);
   await page.click('.nav-link:has-text("Stage Direction Styles")');
