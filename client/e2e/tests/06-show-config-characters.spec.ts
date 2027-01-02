@@ -354,6 +354,7 @@ test('navigates to Cast page', async () => {
 
 test('creates a cast member', async () => {
   await page.click('button:has-text("New Cast Member")');
+  await waitForModal(page, /Cast Member/);
   const textInputs = page.locator('.modal.show input[type="text"]');
   await textInputs.nth(0).fill('Jane');
   await textInputs.nth(1).fill('Doe');
