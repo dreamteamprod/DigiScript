@@ -27,7 +27,9 @@ if (process.env.CI) {
 export default defineConfig({
   testDir: './e2e/tests',
   fullyParallel: false,
-  workers: 1,
+  // Spec files run side by side, each worker on a server of its own (see e2e/env.ts).
+  // Screenshots are taken with one, so that they can't depend on which server took them.
+  workers: DOCS_MODE ? 1 : 2,
   retries: 3,
   // Docs screenshots (DOCS_SCREENSHOTS=1, see e2e/docs-shots.ts) are written straight into
   // the user docs, named by their path under docs/images/. `{arg}` includes the .png suffix.

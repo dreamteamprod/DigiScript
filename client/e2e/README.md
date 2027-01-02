@@ -44,12 +44,16 @@ executable for pull requests into `main` and for release tags.
 
 ## How it works
 
-Before the suite runs, `e2e/global-setup.ts` launches the Python backend with a temporary SQLite
-database (and its own temp dir for logs, compiled scripts and draft scripts). After the suite
-finishes, `e2e/global-teardown.ts` stops the server and removes the temp dir. Specs run one at a
-time against the same server, which is restarted with fresh data for each of them.
+Spec files run side by side, two at a time. Each Playwright worker has a server of its own, with
+its own port, temporary SQLite database and temp dir (for logs, compiled scripts and draft
+scripts). `e2e/global-setup.ts` starts them and builds the starting states through each one, and
+`e2e/global-teardown.ts` stops them and removes their directories. A worker runs one spec at a
+time, restarting its server with fresh data for each.
 
-### Starting states
+Pass `--workers=1` to run one spec at a time, for example when reading a server log, or on a
+machine too loaded for two. Documentation screenshots are always taken with one worker.
+
+## Starting states
 
 No spec depends on what an earlier one did. Global setup builds a set of named states over REST
 (`e2e/baselines.ts`), each one on top of the one before, and every spec names the one it starts
@@ -70,7 +74,7 @@ first test and before a retry.
 A spec which needs something else should create it itself. Tests **within** a spec still run in
 order and build on each other.
 
-The server is started with `DIGISCRIPT_CHECKPOINT_INTERVAL=5`, which shortens the 30 s interval
+Each server is started with `DIGISCRIPT_CHECKPOINT_INTERVAL=5`, which shortens the 30 s interval
 between collaborative draft checkpoints so that the test of failing backups does not have to wait
 it out.
 
@@ -79,15 +83,15 @@ action whose toast you want to assert.
 
 ### Running multiple suites in parallel
 
-The backend port is **not** a fixed 8888. `e2e/env.ts` derives a stable port from
-`process.cwd()`, so each checkout (e.g. separate git worktrees driven by parallel CI/agent jobs)
-gets its own port automatically and runs never collide — set `E2E_PORT=<port>` to pin a specific
-one instead (e.g. to reproduce CI's port locally). Setup only ever kills a server it can positively
-identify as its _own_ leftover, by matching a live process's command line against
-`main.py ... --port=<port>` (or the executable under test) — not by trusting a PID pointer file alone, which a crashed run could
-leave stale or missing; if the resolved port is held by something else, the
-suite fails fast with a message telling you to set `E2E_PORT`, rather than killing a process it
-doesn't own.
+The backend ports are **not** fixed. `e2e/env.ts` derives a stable block of ten from
+`process.cwd()`, one per worker, so each checkout (e.g. separate git worktrees driven by parallel
+CI/agent jobs) gets its own and runs never collide — set `E2E_PORT=<port>` to choose where the
+block starts (e.g. to reproduce CI's ports locally). Setup only ever kills a server it can
+positively identify as its _own_ leftover, by matching a live process's command line against
+`main.py ... --port=<port>` (or the executable under test) — not by trusting a PID pointer file
+alone, which a crashed run could leave stale or missing; if a port it needs is held by something
+else, the suite fails fast with a message telling you to set `E2E_PORT`, rather than killing a
+process it doesn't own.
 
 ## Spec files
 
@@ -150,7 +154,7 @@ pnpm run docs:shots:check
   `docs:shots:check` fails. It cannot be combined with `DOCS_UPDATE=all`. If an image you did not
   expect shows up, open it before reverting it: the screen has usually really changed. Commit it
   if so. If it is different again on the next run, usually the spec is capturing before the UI has
-  settled (for a modal form, see `waitForModalFocus`) or some per-run text is not neutralised (see
+  settled (for a modal form, open it with `waitForModal`) or some per-run text is not neutralised (see
   below).
 - **Why Docker.** Chromium renders text a little differently on macOS, Windows and Linux. The
   container (`e2e/docker/Dockerfile`) pins one environment so everyone produces the same pixels.

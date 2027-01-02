@@ -26,7 +26,7 @@ import {
   expectCardLineKeyboardNavigation,
 } from '../helpers.js';
 import { useBaseline } from '../baselines.js';
-import { STATE_FILE, type RunState } from '../env.js';
+import { CURRENT_SLOT, type RunState } from '../env.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
@@ -146,7 +146,7 @@ function restoreDraftFolder(): void {
 }
 
 function draftFolderPaths(): { folder: string; aside: string } {
-  const { tempDir } = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as RunState;
+  const { tempDir } = JSON.parse(fs.readFileSync(CURRENT_SLOT.stateFile, 'utf-8')) as RunState;
   const folder = path.join(tempDir, 'draft_scripts');
   return { folder, aside: `${folder}.aside` };
 }

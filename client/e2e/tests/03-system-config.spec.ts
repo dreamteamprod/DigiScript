@@ -321,6 +321,7 @@ test('logging in as a different user on this tab, without a reload, gives it a n
     await route.continue();
   });
 
+  await waitForToastsToClear(page);
   await page.locator('nav').getByText(ADMIN_USERNAME).click();
   await page.click('button:has-text("Sign Out")');
   await expect(page.locator('a:has-text("Login")')).toBeVisible({ timeout: 5_000 });
@@ -470,6 +471,7 @@ test('can change JWT Token Lifetime and submit successfully', async () => {
   // Change to 6 hours
   await select.selectOption({ label: '6 hours' });
   await expect(page.locator('button:has-text("Submit")')).toBeEnabled({ timeout: 3_000 });
+  await waitForToastsToClear(page);
   await page.locator('button:has-text("Submit")').click();
   // Use .v-toast__item to avoid strict-mode violation (.v-toast has two container elements)
   await expect(page.locator('.v-toast__item:has-text("Saved settings")')).toBeVisible({

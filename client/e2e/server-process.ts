@@ -2,7 +2,7 @@ import { spawn, spawnSync, type ChildProcess, type StdioOptions } from 'node:chi
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { RUN_DIR, SERVER_PORT } from './env.js';
+import { RUN_DIR } from './env.js';
 
 // Set E2E_SERVER_BINARY to run the suite against a built executable instead of
 // the server source.
@@ -13,8 +13,8 @@ const binary = process.env.E2E_SERVER_BINARY
 /** Appears in the command line of every server this module starts. */
 export const SERVER_PROCESS_MARKER = binary ?? 'main.py';
 
-export function spawnServer(configPath: string, stdio: StdioOptions): ChildProcess {
-  const args = [`--port=${SERVER_PORT}`, `--settings_path=${configPath}`, '--debug=false'];
+export function spawnServer(configPath: string, port: number, stdio: StdioOptions): ChildProcess {
+  const args = [`--port=${port}`, `--settings_path=${configPath}`, '--debug=false'];
   // An executable also writes to the user's profile, so give it a throwaway one
   const home = path.dirname(configPath);
   const profile = binary ? { HOME: home, USERPROFILE: home, APPDATA: home } : {};
