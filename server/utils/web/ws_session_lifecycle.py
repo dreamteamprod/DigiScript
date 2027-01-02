@@ -402,6 +402,7 @@ def _clear_privileges(
         if flags and entry is not None and (entry.is_editor or entry.is_cutting):
             entry.is_editor = False
             entry.is_cutting = False
+            app.repair_clients.discard(internal_id)
             flags_cleared = True
         if leadership:
             live_session = get_live_session(app, session)
@@ -495,6 +496,7 @@ def _delete_session_row(
         was_leader = entry.live_session is not None
         session.delete(entry)
         session.commit()
+        app.repair_clients.discard(internal_id)
     return had_lock, was_leader
 
 

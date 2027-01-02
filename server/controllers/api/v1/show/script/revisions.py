@@ -1,4 +1,5 @@
 import os
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select
@@ -28,6 +29,7 @@ from models.session import Session
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import ScriptRevisionsSchema
+from utils.script.readiness import revision_problems
 from utils.web.base_controller import BaseAPIController
 from utils.web.route import ApiRoute, ApiVersion
 from utils.web.web_decorators import no_live_session, requires_show
@@ -111,11 +113,17 @@ class ScriptRevisionsController(BaseAPIController):
 
                 if script:
                     revisions = []
+                    problems = revision_problems(
+                        session, [c.id for c in script.revisions]
+                    )
                     for c in script.revisions:
                         rev_dict = revisions_schema.dump(c)
                         rev_dict["has_draft"] = _revision_is_locked(
                             session, self.application, c.id
                         )
+                        rev_dict["live_problems"] = [
+                            asdict(problem) for problem in problems[c.id]
+                        ]
                         revisions.append(rev_dict)
                     self.set_status(200)
                     self.finish(

@@ -26,6 +26,7 @@ from sqlalchemy import select
 from tornado.ioloop import IOLoop
 from tornado.websocket import WebSocketClosedError
 
+from controllers.api.constants import ERROR_EDIT_BLOCKED_BY_LIVE_SESSION
 from digi_server.logger import get_logger
 from models.script import CompiledScript, Script, ScriptRevision
 from models.script_draft import ScriptDraft
@@ -47,6 +48,8 @@ from utils.script.line_to_ydoc import (
 from utils.script.ydoc_to_lines import _save_script_page, extract_lines_from_ydoc
 from utils.script.yjs_debug import attach_trace_observers
 from utils.web import app_metrics
+from utils.web.repair_lock import holds_repair_lock
+from utils.web.ws_session_lifecycle import get_live_session
 
 
 if TYPE_CHECKING:
@@ -896,6 +899,18 @@ class RoomManager:
                 return
 
             with self._application.get_db().sessionmaker() as session:
+                # A session may have started while this waited for the lock
+                if get_live_session(self._application, session) is not None:
+                    await _try_write(
+                        ws,
+                        {
+                            "OP": "NOOP",
+                            "ACTION": "SAVE_ERROR",
+                            "DATA": {"error": ERROR_EDIT_BLOCKED_BY_LIVE_SESSION},
+                        },
+                        "Failed to notify client of save error",
+                    )
+                    return
                 try:
                     id_update, saved_pages = await room.save_draft(session)
                 except Exception as e:
@@ -1108,6 +1123,17 @@ class RoomManager:
         async with self._room_lock:
             await self._close_active_room_locked()
 
+    async def close_revision_room_locked(self, revision_id: int) -> None:
+        """Close the active room if it is for *revision_id*.
+
+        For a caller which has changed that revision outside the room, and already
+        holds :attr:`script_lock`.
+
+        :param revision_id: The revision which was changed.
+        """
+        if self._room is not None and self._room.revision_id == revision_id:
+            await self._close_active_room_locked()
+
     async def _close_active_room_locked(self):
         """``close_active_room()``'s body. Callers that already hold
         ``_room_lock`` (``get_or_create_room``, ``discard_room``,
@@ -1209,6 +1235,9 @@ class RoomManager:
                     if internal_id is None:
                         continue
                     entry = session.get(Session, internal_id)
+                    # A repair closes the room itself, and may be watching it
+                    if holds_repair_lock(self._application, entry):
+                        continue
                     if entry and (entry.is_editor or entry.is_cutting):
                         entry.is_editor = False
                         entry.is_cutting = False

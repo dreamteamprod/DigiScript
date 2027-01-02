@@ -77,12 +77,7 @@ class CompiledScriptsController(BaseAPIController):
             error = await CompiledScript.compile_script(self.application, revision.id)
             if error:
                 self.set_status(400)
-                await self.finish(
-                    {
-                        "message": "Unable to compile the script: the line order of "
-                        f"page {error.page} is broken"
-                    }
-                )
+                await self.finish({"message": f"Unable to compile the script: {error}"})
                 return
             self.set_status(200)
             await self.finish({})

@@ -138,8 +138,8 @@ class TestScriptModels(DigiScriptTestCase):
                 )
 
     @gen_test
-    async def test_compile_script_returns_when_every_page_is_below_one(self):
-        """A revision holding only negative pages must compile to nothing.
+    async def test_compile_script_refuses_a_script_with_every_page_below_one(self):
+        """A revision holding only negative pages is not ready, so is not compiled.
 
         Such rows can exist from before page numbers were validated (issue #1691),
         and counting up to a negative max page never ended, hanging the server.
@@ -165,16 +165,15 @@ class TestScriptModels(DigiScriptTestCase):
             session.commit()
             revision_id = revision.id
 
-        await CompiledScript.compile_script(self._app, revision_id)
+        reason = await CompiledScript.compile_script(self._app, revision_id)
 
+        self.assertIn("no page number", reason)
         with self._app.get_db().sessionmaker() as session:
-            compiled = session.get(CompiledScript, revision_id)
-            with gzip.open(compiled.data_path) as compiled_file:
-                self.assertEqual({}, json.load(compiled_file))
+            self.assertIsNone(session.get(CompiledScript, revision_id))
 
     @gen_test
     async def test_compile_script_includes_every_page_from_one(self):
-        """Every page from 1 to the highest is compiled, and nothing below it."""
+        """Every page from 1 to the highest is compiled."""
         with self._app.get_db().sessionmaker() as session:
             show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
             session.add(show)
@@ -187,17 +186,17 @@ class TestScriptModels(DigiScriptTestCase):
             revision = ScriptRevision(
                 script_id=script.id, revision=1, description="Test Revision"
             )
-            first, second, stray = (
+            first, second = (
                 ScriptLine(page=page, line_type=ScriptLineType.DIALOGUE)
-                for page in (1, 2, -1)
+                for page in (1, 2)
             )
-            session.add_all([revision, first, second, stray])
+            session.add_all([revision, first, second])
             session.flush()
             associations = {
                 line: ScriptLineRevisionAssociation(
                     revision_id=revision.id, line_id=line.id
                 )
-                for line in (first, second, stray)
+                for line in (first, second)
             }
             session.add_all(associations.values())
             session.flush()

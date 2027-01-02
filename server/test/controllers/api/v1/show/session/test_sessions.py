@@ -1,9 +1,22 @@
-import tornado.escape
+import asyncio
 
-from models.script import Script, ScriptRevision
-from models.session import ShowSession
+import tornado.escape
+from sqlalchemy import select
+from tornado.httpclient import HTTPRequest
+from tornado.testing import gen_test
+
+from models.script import (
+    Script,
+    ScriptLine,
+    ScriptLineRevisionAssociation,
+    ScriptLineType,
+    ScriptRevision,
+)
+from models.session import Session, ShowSession
 from models.show import Show, ShowScriptType
+from models.user import User
 from test.conftest import DigiScriptTestCase
+from test.helpers.script_fixtures import create_show_script_revision
 
 
 class TestSessionsController(DigiScriptTestCase):
@@ -95,3 +108,91 @@ class TestSessionsController(DigiScriptTestCase):
         self.assertEqual(
             "session_id missing", tornado.escape.json_decode(response.body)["message"]
         )
+
+
+class TestSessionStartReadiness(DigiScriptTestCase):
+    """A session only starts on a script which is ready for a live show (#1803)."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            show, _, revision = create_show_script_revision(session)
+            user = User(username="admin", password="x", is_admin=True)
+            session.add(user)
+            session.flush()
+            session.add(Session(internal_id="tab", user_id=user.id))
+            self.show_id = show.id
+            self.revision_id = revision.id
+            self.token = self._app.jwt_service.create_access_token(
+                data={"user_id": user.id}
+            )
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+
+    def _request(self):
+        return HTTPRequest(
+            self.get_url("/api/v1/show/sessions/start"),
+            method="POST",
+            body=tornado.escape.json_encode({"session_id": "tab"}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _start(self):
+        return self.io_loop.run_sync(
+            lambda: self.http_client.fetch(self._request(), raise_error=False)
+        )
+
+    def _add_line(self, page):
+        with self._app.get_db().sessionmaker() as session:
+            line = ScriptLine(page=page, line_type=ScriptLineType.DIALOGUE)
+            session.add(line)
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision_id, line_id=line.id
+                )
+            )
+
+    def _current_session(self):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(Show, self.show_id).current_session_id
+
+    def test_a_ready_script_starts(self):
+        self._add_line(1)
+
+        self.assertEqual(200, self._start().code)
+        self.assertIsNotNone(self._current_session())
+
+    def test_an_unready_script_is_refused(self):
+        self._add_line(None)
+
+        response = self._start()
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            "Revision 1 isn't ready for a live show. See the Revisions tab.",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self.assertIsNone(self._current_session())
+
+    def test_no_current_revision_is_refused(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.scalar(select(Script)).current_revision = None
+
+        response = self._start()
+
+        self.assertEqual(400, response.code)
+        self.assertEqual(
+            "Script does not have a current revision",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+
+    @gen_test
+    async def test_start_waits_for_the_script_lock(self):
+        async with self._app.room_manager.script_lock:
+            pending = self.http_client.fetch(self._request(), raise_error=False)
+            await asyncio.sleep(0.2)
+            self.assertFalse(pending.done())
+            # A save made while waiting is seen by the check
+            self._add_line(None)
+
+        self.assertEqual(409, (await pending).code)

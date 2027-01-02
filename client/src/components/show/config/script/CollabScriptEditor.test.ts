@@ -1245,6 +1245,18 @@ describe('CollabScriptEditor', () => {
     });
   });
 
+  it('says a script needing repair once, with one thing to do', async () => {
+    const w = await mountAsEditor();
+
+    useScriptDraftStore().collabError({ error: 'broken', broken_script: true });
+    await flushPromises();
+
+    expect(w.find('[data-testid="script-broken"]').exists()).toBe(true);
+    expect(w.text()).not.toContain('Could not open the script draft');
+    expect(w.findAll('button').filter((b) => b.text() === 'Go to Revisions')).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   describe('failing draft checkpoints (#1765)', () => {
     const WARNING = 'The server cannot back up this draft';
 

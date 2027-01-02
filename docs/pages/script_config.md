@@ -8,6 +8,8 @@ The **Revisions** tab is where you can manage script revisions. The table shows 
 
 ![](../images/config_show/script_revisions.png)
 
+The **Live** column shows whether each revision is ready to be used for a live show. A revision which is **Not ready** lists what is wrong with it, and a session cannot be started while it is the current one. See [Readiness for Live Shows](#readiness-for-live-shows).
+
 **With collaborative editing on**: when the current revision changes, anyone who is only viewing the script is moved to the new one.
 
 **With collaborative editing on**: if the current revision has an unsaved collaborative draft, loading, creating, or deleting revisions is blocked (with a tooltip explaining why) until the draft is saved or discarded. A banner at the top of this page offers a **Discard Draft** button for exactly this case — it warns if anyone is currently editing, since discarding reverts everyone's unsaved work, not just yours.
@@ -288,17 +290,61 @@ In the classic editor, a save carries on if you move to another page within Digi
 
 **Collaborative editing**: click **Save** at any time while editing (see [Collaborative Editing](#collaborative-editing) above) — there's no separate "finish editing first" step, since a draft can be saved while other editors keep working on it.
 
+#### Readiness for Live Shows
+
+A script is checked before it can be used in a live show, so that a fault is found beforehand and not during a performance. A revision is ready when:
+
+- every line has a page number;
+- the lines follow one another in a single unbroken order, from the first line of the script to the last, without going back to an earlier page;
+- every stored value of each line can be read.
+
+Empty pages and an empty script are allowed. The result is shown in the **Live** column of the Revisions tab, and **Start Session** is refused if the current revision is not ready. A revision which is not ready shows **Not ready** with the number of problems: click it to list them. A compiled copy is not made of a revision which is not ready.
+
+The script editors stop new faults being saved, so a revision is normally only unready because of data saved by an older version of DigiScript. When DigiScript is upgraded it repairs the revisions where the correct order can be worked out. If a session is live during an upgrade on a revision which is not ready, the session is ended and the reason is written to the server log.
+
 #### Broken Line Order
 
-DigiScript stores which line follows which across the whole script. Older versions could, in some cases, leave this order broken. When DigiScript is upgraded it repairs the revisions where the correct order can be worked out. Any it cannot work out are left unchanged, and each is named in the server log with its show, revision number and page numbers.
+DigiScript stores which line follows which across the whole script. If that order is broken, DigiScript cannot know the right order for you, so it shows you the problems and you fix them.
 
-A revision which is still broken cannot be edited collaboratively: clicking **Edit** shows **The line order of this script is broken**, with what is wrong and on which pages. With collaborative editing enabled, a saved draft can be discarded on the Revisions tab.
+In the example below, the lines of page 3 have lost their order, and page 5 is no longer linked to page 4.
 
-A page is damaged if its lines do not form one unbroken run: some cannot be reached by following the line order, or the page has two first lines. A line with no page number in the middle of a page also breaks the run. For a damaged page:
+To repair a revision:
 
-- The classic script editor and the cue editor do not load it, and show that it is damaged instead. Next and Previous still move past it. Collaborative editing can still open a page whose only fault is a line with no page number.
-- The script cannot be compiled. Any compiled copy made earlier is removed, so that an out of date script is never shown, including when DigiScript starts. Generating it on the **Compiled Scripts** tab, under Revisions, reports which page is broken.
-- The live view still shows the lines of the page, with a warning. See [Damaged Pages](./live_show.md#damaged-pages).
+1. To keep a copy of the script as it is, create a new revision first. The new revision has the same faults, and you can repair either one.
+2. On the **Revisions** tab, click the **Not ready** button to see every problem, grouped by page, then click **Repair revision**. The **Repair** button beside the revision does the same. It does not need to be the current revision. If you are editing the script, click **Stop Editing** first.
+
+   ![](../images/config_show/script_revision_not_ready.png)
+
+   ![](../images/config_show/script_revision_problems.png)
+
+3. The repair page opens the first page to save. It shows how many pages are left, **What to do** on this page and why it is listed. **Previous to fix**, **Choose page** and **Next to fix** move between those pages, and **All problems** lists every problem.
+
+   The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **Order unknown here. Does the next line follow on?** The greyed lines above and below are the end of the page before and the start of the page after. A line with no page number is outlined.
+
+   ![](../images/config_show/script_repair.png)
+
+4. Put the lines right: move them up or down, edit or delete them. Deleting a line also removes its cues. Lines cannot be added here: once the revision is ready, add any which are missing in the script editor.
+
+   ![](../images/config_show/script_repair_reordered.png)
+
+5. Click **Save page** at the bottom of the window. The next page to save opens.
+6. A page which is only missing its link to another page often needs no changes. Check that it follows on from the greyed lines, then save it, as saving is what links it to the pages either side.
+
+   ![](../images/config_show/script_repair_context.png)
+
+7. When no pages are left, the revision is ready for a live show.
+
+   ![](../images/config_show/script_repair_ready.png)
+
+The revision is ready once no problems are left. Saving one page can change the problems of the pages next to it.
+
+Check the order carefully, especially at each divider. Where the stored order says nothing at all, the lines are roughly in the order they were created, which may not be the order of the script.
+
+The repair page works in both classic and collaborative editing. While the repair page is open nobody else can edit or cut the script, and it cannot be used during a live session, or while the revision has an unsaved collaborative draft: save or discard the draft first.
+
+The **Repair** button is not offered if a line holds a value which cannot be read. Load an earlier revision which is ready, or have the database corrected.
+
+While a page is damaged, the classic script editor and the cue editor do not load it, and collaborative editing refuses to open a script with a broken order. Use the repair page instead. Collaborative editing can still open a script whose only fault is lines with no page number, and saving it gives them one.
 
 The classic editor also refuses to save a page which was changed since you loaded it, and shows **Unable to save script**. Reload the page and make your changes again.
 

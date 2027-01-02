@@ -117,16 +117,12 @@
 
     <BRow v-if="!pageLoaded && !reloadingPage" class="script-row">
       <BCol cols="12">
-        <BAlert variant="danger" :model-value="true">
-          {{
-            scriptStore.damagedPages.includes(currentPage)
-              ? damagedPageMessage(currentPage)
-              : `Unable to load page ${currentPage}.`
-          }}
-          <BButton variant="outline-light" size="sm" class="ms-2" @click="retryPageLoad">
-            Retry
-          </BButton>
-        </BAlert>
+        <PageLoadAlert
+          :page="currentPage"
+          :damaged="scriptStore.damagedPages.includes(currentPage)"
+          retryable
+          @retry="retryPageLoad"
+        />
       </BCol>
     </BRow>
 
@@ -291,6 +287,7 @@ import {
 import type { SavePageResult } from '@/stores/script';
 import { toast } from '@/js/toast';
 import { damagedPageMessage } from '@/js/damagedPage';
+import PageLoadAlert from './PageLoadAlert.vue';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
 import { firstInvalidScriptLine } from '@/js/scriptDraftValidation';
 import { nextSelectionRange, type SelectionRange } from '@/js/scriptSelectionModel';
@@ -552,6 +549,8 @@ async function loadPage(page: number): Promise<boolean> {
 }
 
 function pageLoadErrorToast(page: number): void {
+  // The page being looked at already says so where its lines would be
+  if (page === currentPage.value && scriptStore.damagedPages.includes(page)) return;
   toast.error(
     scriptStore.damagedPages.includes(page)
       ? damagedPageMessage(page)

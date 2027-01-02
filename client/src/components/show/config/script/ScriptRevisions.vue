@@ -77,9 +77,46 @@
         </span>
         <span v-else>N/A</span>
       </template>
-      <template #cell(btn)="data">
-        <BButtonGroup v-if="systemStore.isScriptEditor && data.item.revision !== 1">
+      <template #cell(live)="data">
+        <template v-if="data.item.live_problems">
+          <BBadge
+            v-if="data.item.live_problems.length === 0"
+            variant="success"
+            data-testid="revision-live-ready"
+          >
+            Ready
+          </BBadge>
           <BButton
+            v-else
+            size="sm"
+            variant="danger"
+            class="text-nowrap"
+            data-testid="revision-live-not-ready"
+            @click="showProblems(data.item.id)"
+          >
+            Not ready - {{ data.item.live_problems.length }}
+            {{ data.item.live_problems.length === 1 ? 'problem' : 'problems' }}
+          </BButton>
+        </template>
+      </template>
+      <template #cell(btn)="data">
+        <BButtonGroup
+          v-if="systemStore.isScriptEditor && (data.item.revision !== 1 || isRepairable(data.item))"
+        >
+          <BButton
+            v-if="isRepairable(data.item)"
+            variant="info"
+            data-testid="revision-fix"
+            :disabled="Boolean(data.item.has_draft)"
+            :title="
+              data.item.has_draft ? 'This revision has an unsaved collaborative draft' : undefined
+            "
+            :to="repairRoute(data.item.id)"
+          >
+            Repair
+          </BButton>
+          <BButton
+            v-if="data.item.revision !== 1"
             variant="warning"
             :disabled="
               !canChangeRevisions ||
@@ -94,6 +131,7 @@
             Edit
           </BButton>
           <BButton
+            v-if="data.item.revision !== 1"
             variant="danger"
             :disabled="
               !canChangeRevisions ||
@@ -129,10 +167,17 @@
               New Revision
             </BButton>
           </BTd>
-          <BTd /><BTd /><BTd /><BTd /><BTd /><BTd />
+          <BTd /><BTd /><BTd /><BTd /><BTd /><BTd /><BTd />
         </BTr>
       </template>
     </BTable>
+
+    <ReadinessProblemsModal
+      v-model="problemsShown"
+      :problems="problemsRevision?.live_problems ?? []"
+      :revision="problemsRevision?.revision ?? ''"
+      :repair-to="problemsRepairTo"
+    />
 
     <BModal
       ref="newRevisionModal"
@@ -228,6 +273,7 @@ import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
 import type { ScriptRevision } from '@/types/api/script';
 import RevisionGraph from './RevisionGraph.vue';
+import ReadinessProblemsModal from './ReadinessProblemsModal.vue';
 import RevisionDetailModal from './RevisionDetailModal.vue';
 
 const showStore = useShowStore();
@@ -244,6 +290,7 @@ const revisionColumns = [
   { key: 'edited_at', label: 'Edited At' },
   { key: 'description', label: 'Description' },
   { key: 'previous_revision_id', label: 'Previous Revision' },
+  { key: 'live', label: 'Live' },
   { key: 'btn', label: '' },
 ];
 
@@ -324,6 +371,33 @@ const changeRevisionsDisabledReason = computed<string | null>(() => {
 function rowLockedReason(item: ScriptRevision): string | null {
   if (item.has_draft) return 'This revision has an unsaved collaborative draft';
   return changeRevisionsDisabledReason.value;
+}
+
+function isRepairable(item: ScriptRevision): boolean {
+  const problems = item.live_problems ?? [];
+  return problems.length > 0 && problems.every((problem) => problem.fixable);
+}
+
+const problemsShown = ref(false);
+const problemsRevisionId = ref<number | null>(null);
+const problemsRevision = computed(() =>
+  showStore.scriptRevisions.find((r) => r.id === problemsRevisionId.value)
+);
+
+function repairRoute(revisionId: number) {
+  return { name: 'show-config-script-repair', params: { revisionId } };
+}
+
+/** The same revisions are offered a repair here as in their row. */
+const problemsRepairTo = computed(() => {
+  const item = problemsRevision.value;
+  if (!systemStore.isScriptEditor || !item || item.has_draft || !isRepairable(item)) return null;
+  return repairRoute(item.id);
+});
+
+function showProblems(revisionId: number): void {
+  problemsRevisionId.value = revisionId;
+  problemsShown.value = true;
 }
 
 function resetNewRevForm(event?: BvTriggerableEvent): void {

@@ -34,7 +34,6 @@ describe('ScriptViewPane page loading', () => {
   /** How many more times each page is to fail. */
   let failures: Record<number, number>;
   let requests: number[];
-  let partial: (string | null)[];
   let compiled: Record<string, unknown> | null;
 
   beforeEach(() => {
@@ -43,7 +42,6 @@ describe('ScriptViewPane page loading', () => {
     errors = [];
     failures = {};
     requests = [];
-    partial = [];
     compiled = null;
     sendObj.mockClear();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -53,7 +51,6 @@ describe('ScriptViewPane page loading', () => {
       }
       const number = Number(url.searchParams.get('page'));
       requests.push(number);
-      partial.push(url.searchParams.get('partial'));
       if (failures[number]) {
         failures[number] -= 1;
         return json({}, 500);
@@ -235,7 +232,6 @@ describe('ScriptViewPane page loading', () => {
     await vi.advanceTimersByTimeAsync((2 + 4 + 8 + 15 + 15) * 1000);
 
     expect(requests.filter((number) => number === 2)).toHaveLength(6);
-    expect(partial).toEqual(Array(7).fill('true'));
   });
 
   it('starts again from a short wait once every page has arrived', async () => {

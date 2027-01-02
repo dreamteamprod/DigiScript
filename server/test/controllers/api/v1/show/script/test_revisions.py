@@ -8,6 +8,7 @@ from models.script import (
     Script,
     ScriptLine,
     ScriptLineRevisionAssociation,
+    ScriptLineType,
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
@@ -75,6 +76,35 @@ class TestScriptRevisionsController(DigiScriptTestCase):
         response_body = tornado.escape.json_decode(response.body)
         self.assertEqual(self.revision1_id, response_body["current_revision"])
         self.assertEqual(2, len(response_body["revisions"]))
+
+    def test_get_revisions_reports_what_stops_a_live_show(self):
+        with self._app.get_db().sessionmaker() as session:
+            line = ScriptLine(page=None, line_type=ScriptLineType.DIALOGUE)
+            session.add(line)
+            session.flush()
+            session.add(
+                ScriptLineRevisionAssociation(
+                    revision_id=self.revision2_id, line_id=line.id
+                )
+            )
+
+        response = self.fetch("/api/v1/show/script/revisions")
+
+        revisions = tornado.escape.json_decode(response.body)["revisions"]
+        self.assertEqual(
+            {
+                self.revision1_id: [],
+                self.revision2_id: [
+                    {
+                        "pages": [1],
+                        "message": "1 line on page 1 has no page number",
+                        "advice": "Check it is in the right place, then save.",
+                        "fixable": True,
+                    }
+                ],
+            },
+            {revision["id"]: revision["live_problems"] for revision in revisions},
+        )
 
     def test_get_revisions_no_script(self):
         """Test GET /api/v1/show/script/revisions returns 404 when no script exists."""

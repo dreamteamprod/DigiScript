@@ -98,6 +98,8 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
     // The server cannot currently write the draft to disk (#1765).
     checkpointFailing: false,
     lastCollabError: null as string | null,
+    /** The last join was refused because the script needs repair. */
+    scriptBroken: false,
     members: [] as RoomMember[],
     // Phase 4 Step C (extended for presence): the last-known awareness snapshot each
     // other room member has broadcast, keyed by their `client_id`. Ephemeral — not
@@ -267,6 +269,7 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
       this.isDraftDirty = false;
       this.hasUnsentChanges = false;
       this.lastCollabError = null;
+      this.scriptBroken = false;
       this.pageSnapshots = {};
       this.deletedLineIds = [];
       this.members = [];
@@ -639,7 +642,9 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
 
     collabError(data: CollabErrorMessage): void {
       this.lastCollabError = data.error;
-      toast.error(data.error);
+      // The editor says a broken script on the page, so it isn't repeated as a toast
+      if (data.broken_script) this.scriptBroken = true;
+      else toast.error(data.error);
       // Save rejections arrive as SAVE_ERROR, never COLLAB_ERROR (#1483) —
       // ownSaveInFlight/isDraftSaving are resolved solely by scriptSaved() and
       // saveError(), so this handler never has to guess whether some

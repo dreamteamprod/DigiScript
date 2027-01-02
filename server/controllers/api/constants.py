@@ -166,6 +166,17 @@ ERROR_COLLAB_EDITING_ENABLED = (
 )
 ERROR_COLLAB_EDITING_DISABLED = "Collaborative editing is disabled"
 ERROR_EDIT_BLOCKED_BY_EDITOR = "Cannot edit: another user is already editing"
+ERROR_REPAIR_BLOCKED_BY_OWN_EDIT = (
+    "Cannot repair while this window is editing the script. Click Stop Editing on "
+    "the Script tab first"
+)
+ERROR_REVISION_ALREADY_READY = "This revision has nothing to repair"
+ERROR_REPAIR_PAGE_CHANGED = (
+    "This page no longer matches the saved script. Reload the page and try again"
+)
+ERROR_REPAIR_LOCK_NOT_HELD = (
+    "This window does not hold the repair lock. Reload the page and try again"
+)
 ERROR_COLLAB_MODE_CHANGE_BLOCKED = (
     "Cannot change collaborative editing while someone is editing or cutting the "
     "script, a collaborative session is open, or an unsaved draft exists"

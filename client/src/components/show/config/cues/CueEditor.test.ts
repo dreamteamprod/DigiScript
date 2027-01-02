@@ -7,7 +7,7 @@ import CueEditor from './CueEditor.vue';
 import CueEmptyState from './CueEmptyState.vue';
 import CueToolbar from './CueToolbar.vue';
 import ScriptLineCueEditor from './ScriptLineCueEditor.vue';
-import { passthrough } from '@/components/show/config/script/testStubs';
+import { passthrough, AlertStub } from '@/components/show/config/script/testStubs';
 import { LINE_TYPES } from '@/constants/lineTypes';
 import { useScriptStore } from '@/stores/script';
 import { useShowStore } from '@/stores/show';
@@ -108,6 +108,8 @@ async function mountEditor() {
     global: {
       stubs: {
         BContainer: passthrough('div'),
+        BAlert: AlertStub,
+        BButton: passthrough('button'),
         BRow: passthrough('div'),
         BCol: passthrough('div'),
         BSpinner: true,
@@ -930,7 +932,7 @@ describe('CueEditor paging, loading and vanished lines', () => {
 
     toolbar(w).vm.$emit('next');
     await flushPromises();
-    expect(w.find('[role="alert"]').text()).toContain('Page 2 is damaged');
+    expect(w.find('[role="alert"]').text()).toContain("Page 2 can't be loaded");
 
     toolbar(w).vm.$emit('next');
     await flushPromises();

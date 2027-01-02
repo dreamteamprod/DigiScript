@@ -17,14 +17,6 @@
         <template v-if="scriptMode === 2">
           <template v-for="page in pageIter" :key="`page_${page}`">
             <BAlert
-              v-if="scriptStore.incompletePages.includes(page)"
-              :model-value="true"
-              variant="warning"
-              class="incomplete-page-warning"
-            >
-              Page {{ page }} is damaged: its lines may be incomplete or out of order.
-            </BAlert>
-            <BAlert
               v-if="missingPages.includes(page)"
               :model-value="true"
               variant="warning"
@@ -65,14 +57,6 @@
         </template>
         <template v-else>
           <template v-for="page in pageIter" :key="`page_${page}`">
-            <BAlert
-              v-if="scriptStore.incompletePages.includes(page)"
-              :model-value="true"
-              variant="warning"
-              class="incomplete-page-warning"
-            >
-              Page {{ page }} is damaged: its lines may be incomplete or out of order.
-            </BAlert>
             <BAlert
               v-if="missingPages.includes(page)"
               :model-value="true"
@@ -829,7 +813,7 @@ async function loadCompiledScript(): Promise<boolean> {
 async function loadNextPage(): Promise<void> {
   if (currentLoadedPage.value < currentMaxPage.value) {
     currentLoadedPage.value++;
-    await scriptStore.loadScriptPage(currentLoadedPage.value, { partial: true });
+    await scriptStore.loadScriptPage(currentLoadedPage.value);
   }
 }
 
@@ -849,9 +833,7 @@ async function retryMissingPages(): Promise<void> {
   retryTimer = null;
   retrying = true;
   retryCount++;
-  await Promise.all(
-    missingPages.value.map((page) => scriptStore.loadScriptPage(page, { partial: true }))
-  );
+  await Promise.all(missingPages.value.map((page) => scriptStore.loadScriptPage(page)));
   retrying = false;
   scheduleRetry();
 }
@@ -920,7 +902,7 @@ async function handleFirstLineChange(
     for (let i = 0; i < pageBatchSize; i++) {
       if ((currentMinLoadedPage.value ?? 0) > 1) {
         currentMinLoadedPage.value = (currentMinLoadedPage.value ?? 1) - 1;
-        await scriptStore.loadScriptPage(currentMinLoadedPage.value, { partial: true });
+        await scriptStore.loadScriptPage(currentMinLoadedPage.value);
       }
     }
   }

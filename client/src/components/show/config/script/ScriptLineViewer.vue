@@ -38,7 +38,7 @@
            microtask after that synchronous revert has already happened — so it's
            always the last write, regardless of what the browser did in between. -->
       <label
-        v-if="canEdit && !isCutMode"
+        v-if="canEdit && !isCutMode && !noSelect"
         class="line-select-checkbox"
         @mouseenter="$emit('hover-checkbox')"
         @mouseleave="$emit('unhover-checkbox')"
@@ -190,6 +190,10 @@ const props = defineProps<{
   linePartCuts: (number | null)[];
   stageDirectionStyles: StageDirectionStyle[];
   stageDirectionStyleOverrides: StageDirectionStyleOverride[];
+  /** Leave out the selection checkbox, where lines can't be acted on as a group. */
+  noSelect?: boolean;
+  /** Take no notice of the script editor's cut mode, which is about the current revision. */
+  ignoreCutMode?: boolean;
   /** Whether this line currently falls within the active selection range. */
   selected?: boolean;
   /** Whether hovering/focusing a checkbox elsewhere means this line's own
@@ -229,7 +233,7 @@ const scriptConfigStore = useScriptConfigStore();
 const userStore = useUserStore();
 const { getStageDirectionStyle, stageDirectionStyling, scriptTextAlign } = useScriptDisplay();
 
-const isCutMode = computed(() => scriptConfigStore.cutMode);
+const isCutMode = computed(() => !props.ignoreCutMode && scriptConfigStore.cutMode);
 const textAlign = computed(() =>
   scriptTextAlign(userStore.userSettings as Record<string, unknown>)
 );

@@ -95,6 +95,12 @@ const router = createRouter({
           meta: { requiresAuth: true, requiresShowAccess: true },
         },
         {
+          name: 'show-config-script-repair',
+          path: 'script-repair/:revisionId',
+          component: () => import('@/views/show/config/ConfigScriptRepair.vue'),
+          meta: { requiresAuth: true, requiresShowAccess: true },
+        },
+        {
           name: 'show-sessions',
           path: 'sessions',
           component: () => import('@/views/show/config/ConfigSessions.vue'),

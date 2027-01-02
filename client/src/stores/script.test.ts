@@ -346,24 +346,6 @@ describe('script store cue loading and results', () => {
     expect(store.script['4']).toBeUndefined();
   });
 
-  it('a partial load marks a damaged page, and a strict load then drops its lines', async () => {
-    const store = useScriptStore();
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ page: 2, lines: [{ id: 1 }], incomplete: true }),
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    await expect(store.loadScriptPage(2, { partial: true })).resolves.toBe(true);
-    expect(fetchMock.mock.calls[0][0]).toContain('page=2&partial=true');
-    expect(store.incompletePages).toEqual([2]);
-
-    stubFetch(() => failed);
-    await expect(store.loadScriptPage(2)).resolves.toBe(false);
-    expect(store.script['2']).toBeUndefined();
-    expect(store.incompletePages).toEqual([]);
-  });
-
   it('a refused page is dropped, and listed as damaged only if its line order is why', async () => {
     const store = useScriptStore();
     stubFetch(() => ok({ page: 2, lines: [{ id: 1 }] }));

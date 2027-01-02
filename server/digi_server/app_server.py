@@ -5,6 +5,7 @@ import secrets
 import shutil
 import sys
 import time
+from datetime import UTC, datetime
 from typing import List, Optional
 
 import sqlalchemy
@@ -48,7 +49,7 @@ from utils.pyinstaller_utils import (
     is_frozen,
     remove_startup_log_handler,
 )
-from utils.script.line_order import LineOrderError, check_pages
+from utils.script.readiness import describe, revision_problems
 from utils.script_room_manager import RoomManager
 from utils.version_checker import VersionChecker
 from utils.web import app_metrics
@@ -57,6 +58,7 @@ from utils.web.pending_disconnects import PendingDisconnects
 from utils.web.request_size_metrics import observe_http_request
 from utils.web.route import Route
 from utils.web.security_headers import SecureStaticFileHandler
+from utils.web.ws_session_lifecycle import get_live_session
 
 
 class _RecordCollector(logging.Handler):
@@ -93,6 +95,8 @@ class DigiScriptServer(PrometheusMixIn, Application):
         models.import_all_models()
 
         self.clients: List[WebSocketController] = []
+        # Clients whose edit lock is for repairing a script, see utils/web/repair_lock
+        self.repair_clients: set[str] = set()
         # Reconnect grace window: owns every timer that releases a disconnected WS
         # client's state, and the window length (issue #1419).
         self.pending_disconnects: PendingDisconnects = PendingDisconnects()
@@ -102,7 +106,7 @@ class DigiScriptServer(PrometheusMixIn, Application):
         self._db: DigiSQLAlchemy = models.db
         self.jwt_service: JWTService = None
         self._migration_warnings: List[str] = []
-        self._compiled_script_warnings: List[str] = []
+        self._startup_warnings: List[str] = []
         self.room_manager: Optional[RoomManager] = None
         self.version_checker: Optional[VersionChecker] = None
         self.telemetry_service: Optional[TelemetryService] = None
@@ -162,8 +166,6 @@ class DigiScriptServer(PrometheusMixIn, Application):
 
         # Brute-force protection for login (per server instance, never global)
         self.login_throttle = LoginThrottle()
-
-        self.remove_unreadable_compiled_scripts()
 
         # On startup, perform the following checks/operations with the database:
         with self._db.sessionmaker() as session:
@@ -315,6 +317,8 @@ class DigiScriptServer(PrometheusMixIn, Application):
             session.execute(delete(Session))
             session.commit()
 
+        self._end_unready_live_session()
+
         # Initialize the RoomManager for collaborative editing
         self.room_manager = RoomManager(self)
         self.room_manager.start()
@@ -451,44 +455,33 @@ class DigiScriptServer(PrometheusMixIn, Application):
             },
         )
 
-    def remove_unreadable_compiled_scripts(self):
-        """Remove compiled copies of revisions which have a page that can't be read.
-
-        Copies made before such pages were refused may be short or out of date.
-        """
-        # Tidying a cache must never stop the server from starting
+    def _end_unready_live_session(self):
+        """End a live session whose script revision is not ready for a live show."""
+        # A check which can't be made must neither stop the server from starting
+        # nor end a show which may be fine
         try:
             with self._db.sessionmaker() as session:
-                for revision_id in session.scalars(
-                    select(CompiledScript.revision_id)
-                ).all():
-                    try:
-                        self._remove_if_unreadable(session, revision_id)
-                    except Exception as exc:
-                        session.rollback()
-                        self._note_unchecked(f"script for revision {revision_id}", exc)
+                live_session = get_live_session(self, session)
+                if live_session is None:
+                    return
+                revision_id = live_session.script_revision_id
+                problems = revision_problems(session, [revision_id])[revision_id]
+                if not problems:
+                    return
+                message = (
+                    f"Ending the live session: script revision {revision_id} isn't "
+                    f"ready for a live show: {describe(problems)}"
+                )
+                live_session.end_date_time = datetime.now(UTC)
+                show = session.get(Show, live_session.show_id)
+                show.current_session_id = None
+                session.commit()
         except Exception as exc:
-            self._note_unchecked("scripts", exc)
-
-    def _note_unchecked(self, what: str, exc: Exception):
-        message = f"Unable to check compiled {what}: {exc!r}"
-        get_logger().exception(message)
-        self._compiled_script_warnings.append(message)
-
-    def _remove_if_unreadable(self, session, revision_id: int):
-        try:
-            check_pages(session, revision_id)
-        except LineOrderError as exc:
-            # __init__ runs the compiled script tidy-up after this, which removes
-            # the now unreferenced file
-            session.delete(session.get(CompiledScript, revision_id))
-            session.commit()
-            message = (
-                f"Removed compiled script for revision {revision_id}: "
-                f"page {exc.page} is broken"
-            )
+            message = f"Unable to check the script of the live session: {exc!r}"
+            get_logger().exception(message)
+        else:
             get_logger().warning(message)
-            self._compiled_script_warnings.append(message)
+        self._startup_warnings.append(message)
 
     @property
     def _alembic_config(self):
@@ -592,9 +585,9 @@ class DigiScriptServer(PrometheusMixIn, Application):
         for message in self._migration_warnings:
             get_logger().warning(f"Database migration: {message}")
         self._migration_warnings.clear()
-        for message in self._compiled_script_warnings:
+        for message in self._startup_warnings:
             get_logger().warning(message)
-        self._compiled_script_warnings.clear()
+        self._startup_warnings.clear()
 
     async def _configure_logging(self):
         get_logger().info("Reconfiguring logging!")

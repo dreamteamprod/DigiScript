@@ -12,8 +12,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sqlalchemy import select
+
 from digi_server.logger import get_logger
+from models.cue import CueAssociation
 from models.script import (
+    ScriptCuts,
     ScriptLine,
     ScriptLinePart,
     ScriptLineRevisionAssociation,
@@ -208,3 +212,83 @@ def create_new_line(
 
     session.flush()
     return line_association, line_obj
+
+
+def validate_page_line(show: Show, line_json, page: int) -> tuple[bool, str]:
+    """Validate a line from a request which is about to be written to ``page``.
+
+    :param show: Show model instance.
+    :param line_json: Line data from the request body.
+    :param page: The page number given in the request.
+    :returns: ``(is_valid, error_message)`` tuple.
+    """
+    if shape_error := line_shape_error(line_json):
+        return False, shape_error
+    valid_status, valid_reason = validate_line(show, line_json)
+    # A line is stored under its own page number, not the requested one
+    if valid_status and line_json.get("page") != page:
+        return False, "Line page does not match the requested page"
+    return valid_status, valid_reason
+
+
+def replace_line(
+    session: Session,
+    revision: ScriptRevision,
+    association: ScriptLineRevisionAssociation,
+    line: dict,
+) -> None:
+    """Point *association* at a new line built from *line*, moving the
+    revision's cues and cuts across to it.
+
+    The old line is left in place, as other links may still refer to it.
+
+    :param session: Active SQLAlchemy session.
+    :param revision: The revision being changed.
+    :param association: The revision's association for the line being replaced.
+    :param line: Dict of line fields, as :func:`create_new_line` takes.
+    """
+    old_line = association.line
+    _, new_line = create_new_line(session, revision, line, None, with_association=False)
+    association.line = new_line
+
+    for old_cue_assoc in session.scalars(
+        select(CueAssociation).where(
+            CueAssociation.revision_id == revision.id,
+            CueAssociation.line_id == old_line.id,
+        )
+    ).all():
+        session.add(
+            CueAssociation(
+                revision_id=revision.id,
+                line_id=new_line.id,
+                cue_id=old_cue_assoc.cue_id,
+                group_id=old_cue_assoc.group_id,
+                sort_order=old_cue_assoc.sort_order,
+            )
+        )
+        session.delete(old_cue_assoc)
+
+    # Parts are matched by index, or by position if the old indexes can't tell
+    # them apart, as cuts must not be merged
+    old_parts = list(old_line.line_parts)
+    # The relationship can list a new part twice
+    built_parts = list(dict.fromkeys(new_line.line_parts))
+    indexes = {part.part_index for part in old_parts}
+    if None in indexes or len(indexes) != len(old_parts):
+        matches = dict(zip(old_parts, built_parts))
+    else:
+        by_index = {part.part_index: part for part in built_parts}
+        matches = {part: by_index.get(part.part_index) for part in old_parts}
+    for old_part in old_parts:
+        for old_cut in session.scalars(
+            select(ScriptCuts).where(
+                ScriptCuts.revision_id == revision.id,
+                ScriptCuts.line_part_id == old_part.id,
+            )
+        ).all():
+            if new_part := matches.get(old_part):
+                session.add(
+                    ScriptCuts(revision_id=revision.id, line_part_id=new_part.id)
+                )
+            session.delete(old_cut)
+    session.flush()

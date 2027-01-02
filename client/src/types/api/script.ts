@@ -26,6 +26,36 @@ export interface ScriptRevision {
   description: string | null;
   previous_revision_id: number | null;
   has_draft?: boolean;
+  /** Why the revision can't be used in a live show; empty when it can. */
+  live_problems?: ReadinessProblem[];
+}
+
+export interface ReadinessProblem {
+  pages: number[];
+  message: string;
+  /** What to do about it on the repair page. Empty if it can't be fixed there. */
+  advice: string;
+  /** Whether the repair page can fix this. */
+  fixable: boolean;
+}
+
+/** The problems of one revision, and the pages to save to repair them. */
+export interface RepairSummary {
+  revision_id: number;
+  problems: ReadinessProblem[];
+  pages: number[];
+  fixable: boolean;
+}
+
+export interface RepairPage {
+  page: number;
+  lines: ScriptLine[];
+  /** `n` means the stored order doesn't say that `lines[n]` follows `lines[n - 1]`. */
+  breaks: number[];
+  /** Lines stored with no page number. */
+  unnumbered: number[];
+  previous_line: ScriptLine | null;
+  next_line: ScriptLine | null;
 }
 
 export interface StageDirectionStyle {
