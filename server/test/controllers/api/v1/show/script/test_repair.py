@@ -167,6 +167,7 @@ class TestScriptRepairGet(_RepairShow, DigiScriptTestCase):
         page = self.get_json(1)
 
         self.assertEqual([1, 1], [line["page"] for line in page["lines"]])
+        self.assertEqual([self.ids[1]], page["unnumbered"])
 
     def test_values_which_cannot_be_read_are_not_fixable(self):
         with self._app.get_db().sessionmaker() as session:

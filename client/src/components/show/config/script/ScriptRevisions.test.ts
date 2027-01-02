@@ -156,7 +156,7 @@ describe('ScriptRevisions', () => {
       const w = await mountWith(makeRevision({ live_problems: [] }));
 
       expect(w.find('[data-testid="revision-live-ready"]').text()).toBe('Ready');
-      expect(button(w, 'Fix')).toBeUndefined();
+      expect(button(w, 'Repair')).toBeUndefined();
     });
 
     it('counts the problems in a button, and lists them only once it is pressed', async () => {
@@ -170,7 +170,13 @@ describe('ScriptRevisions', () => {
       expect(cell.text()).toBe('Not ready - 50 problems');
       await cell.trigger('click');
 
-      expect(w.find('[data-testid="readiness-problems"]').findAll('li')).toHaveLength(50);
+      const list = w.find('[data-testid="readiness-problems"]');
+      expect(list.findAll('li')).toHaveLength(50);
+      expect(list.findAll('[data-testid="problem-group"] h6').map((h) => h.text())).toEqual([
+        'Page 1',
+      ]);
+      // No advice here, which would treble the length of a long list
+      expect(list.text()).not.toContain(problem.advice);
     });
 
     it('offers to fix revision 1', async () => {
@@ -180,7 +186,7 @@ describe('ScriptRevisions', () => {
       expect(cell.text()).toBe('Not ready - 1 problem');
       const fix = w
         .findAllComponents(bootstrapStubs.BButton)
-        .find((b) => b.text().trim() === 'Fix');
+        .find((b) => b.text().trim() === 'Repair');
       expect(fix?.vm.$attrs.to).toEqual({
         name: 'show-config-script-repair',
         params: { revisionId: 7 },
@@ -192,14 +198,14 @@ describe('ScriptRevisions', () => {
         makeRevision({ live_problems: [problem, { ...problem, fixable: false }] })
       );
 
-      expect(button(w, 'Fix')).toBeUndefined();
+      expect(button(w, 'Repair')).toBeUndefined();
     });
 
     it('offers no fix to a user who cannot edit the script', async () => {
       vi.spyOn(useSystemStore(), 'isScriptEditor', 'get').mockReturnValue(false);
       const w = await mountWith(makeRevision({ live_problems: [problem] }));
 
-      expect(button(w, 'Fix')).toBeUndefined();
+      expect(button(w, 'Repair')).toBeUndefined();
     });
   });
 

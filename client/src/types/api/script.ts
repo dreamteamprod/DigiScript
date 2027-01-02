@@ -52,6 +52,8 @@ export interface RepairPage {
   lines: ScriptLine[];
   /** `n` means the stored order doesn't say that `lines[n]` follows `lines[n - 1]`. */
   breaks: number[];
+  /** Lines stored with no page number. */
+  unnumbered: number[];
   previous_line: ScriptLine | null;
   next_line: ScriptLine | null;
 }

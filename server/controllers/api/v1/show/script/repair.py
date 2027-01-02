@@ -37,6 +37,7 @@ from utils.script.line_helpers import (
     validate_page_line,
 )
 from utils.script.line_order import LineOrderError
+from utils.script.line_to_ydoc import is_usable_page
 from utils.script.readiness import (
     Problem,
     pages_to_save,
@@ -87,6 +88,7 @@ def _page_contents(session, revision_id: int, page: int) -> dict:
         "page": page,
         "lines": [dump(line_id) for line_id in order],
         "breaks": page_breaks(links, order),
+        "unnumbered": [i for i in order if not is_usable_page(links[i].page)],
         "previous_line": None
         if earlier is None
         else dump(order_page(links, pages, earlier)[-1]),

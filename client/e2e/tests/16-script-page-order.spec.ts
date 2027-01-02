@@ -326,7 +326,7 @@ test('the next page shows the lines it joins on to', async () => {
   await expectRepairOrder(PAGE_FOUR);
   await expect(page.getByTestId('repair-context-before')).toContainText(PAGE_THREE[4]);
   await expect(page.getByTestId('repair-context-after')).toContainText(PAGE_FIVE[0]);
-  await expect(page.getByTestId('repair-no-gaps')).toBeVisible();
+  await expect(page.getByTestId('repair-what-to-do')).toContainText('Already right? Just save.');
   await waitForToastsToClear(page);
   await docShot(page, 'config_show/script_repair_context');
 

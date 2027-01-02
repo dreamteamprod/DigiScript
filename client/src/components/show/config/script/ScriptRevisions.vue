@@ -111,9 +111,9 @@
             :title="
               data.item.has_draft ? 'This revision has an unsaved collaborative draft' : undefined
             "
-            :to="{ name: 'show-config-script-repair', params: { revisionId: data.item.id } }"
+            :to="repairRoute(data.item.id)"
           >
-            Fix
+            Repair
           </BButton>
           <BButton
             v-if="data.item.revision !== 1"
@@ -175,7 +175,8 @@
     <ReadinessProblemsModal
       v-model="problemsShown"
       :problems="problemsRevision?.live_problems ?? []"
-      :title="`Revision ${problemsRevision?.revision ?? ''} isn't ready`"
+      :revision="problemsRevision?.revision ?? ''"
+      :repair-to="problemsRepairTo"
     />
 
     <BModal
@@ -382,6 +383,17 @@ const problemsRevisionId = ref<number | null>(null);
 const problemsRevision = computed(() =>
   showStore.scriptRevisions.find((r) => r.id === problemsRevisionId.value)
 );
+
+function repairRoute(revisionId: number) {
+  return { name: 'show-config-script-repair', params: { revisionId } };
+}
+
+/** The same revisions are offered a repair here as in their row. */
+const problemsRepairTo = computed(() => {
+  const item = problemsRevision.value;
+  if (!systemStore.isScriptEditor || !item || item.has_draft || !isRepairable(item)) return null;
+  return repairRoute(item.id);
+});
 
 function showProblems(revisionId: number): void {
   problemsRevisionId.value = revisionId;

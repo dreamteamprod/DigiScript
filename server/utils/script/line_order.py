@@ -258,6 +258,6 @@ def check_revision(session: Session, revision_id: int) -> None:
     )
     if problem:
         raise BrokenScriptError(
-            "The line order of this script is broken. Use Fix on the Revisions tab.",
+            "The line order of this script is broken. Use Repair on the Revisions tab.",
             problem,
         )

@@ -92,6 +92,7 @@ describe('ScriptRepair', () => {
       page: 2,
       lines: [makeLine(10, 'first'), makeLine(11, 'second'), makeLine(12, 'third')],
       breaks: [1],
+      unnumbered: [],
       previous_line: { ...makeLine(9, 'before'), page: 1 },
       next_line: { ...makeLine(13, 'after'), page: 3 },
     };
@@ -188,14 +189,14 @@ describe('ScriptRepair', () => {
     const w = await mountRepair();
 
     expect(sendObj).toHaveBeenCalledWith({ OP: 'REQUEST_SCRIPT_EDIT', DATA: { repair: true } });
-    expect(w.find('[data-testid="repair-count"]').text()).toBe('1 problem on 1 page');
+    expect(w.find('[data-testid="repair-count"]').text()).toBe('1 page left to save');
     expect(pageRequests).toBe(0);
 
     await grantLock();
 
     expect(texts(w)).toEqual(['first', 'second', 'third']);
     expect(w.find('[data-testid="repair-break"]').text()).toBe(
-      "The stored order doesn't say what follows here"
+      'Order unknown here. Does the next line follow on?'
     );
     expect(w.find('input[type="checkbox"]').exists()).toBe(false);
   });
@@ -236,7 +237,7 @@ describe('ScriptRepair', () => {
     expect(deleted).toEqual([11]);
   });
 
-  it('shows the lines either side of the page, and what to do about each problem', async () => {
+  it('shows the lines either side of the page, and what to do about it', async () => {
     const w = await mountLocked();
 
     const before = w.find('[data-testid="repair-context-before"]');
@@ -244,31 +245,50 @@ describe('ScriptRepair', () => {
     expect(before.text()).toContain('Last line of page 1');
     expect(before.text()).toContain(repairPage.previous_line!.line_parts[0].line_text);
     expect(after.text()).toContain('First line of page 3');
-    expect(w.find('[data-testid="repair-problems"]').text()).toContain('Put the lines in order.');
+    expect(w.find('[data-testid="repair-problems"]').text()).toContain('Page 2 is out of order');
+    expect(w.find('[data-testid="repair-what-to-do"]').text()).toContain(
+      'Already right? Just save.'
+    );
   });
 
   it.each([
-    [[1], false],
-    [[], true],
-  ])('with breaks at %j says there is nothing to move: %s', async (breaks, shown) => {
+    [[1], 'Check the order, especially at each dashed orange line.'],
+    [[], 'Check the line order, including the first and last lines.'],
+  ])('with breaks at %j says what to check', async (breaks, instruction) => {
     repairPage = { ...repairPage, breaks };
 
     const w = await mountLocked();
 
-    expect(w.find('[data-testid="repair-no-gaps"]').exists()).toBe(shown);
+    expect(w.find('[data-testid="repair-what-to-do"]').text()).toContain(instruction);
   });
 
-  it('stays short however many pages need saving', async () => {
-    const pages = Array.from({ length: 100 }, (_, i) => i + 2);
-    summary = { ...unready, pages, problems: pages.map((n) => ({ ...problem, pages: [n] })) };
+  it('marks the line which has no page number', async () => {
+    repairPage = { ...repairPage, unnumbered: [11] };
 
     const w = await mountLocked();
 
-    expect(w.find('[data-testid="repair-count"]').text()).toBe('100 problems on 100 pages');
-    expect(w.findAll('[data-testid="repair-problems"] li')).toHaveLength(1);
+    const marked = w.findAll('[data-testid="repair-line"]').map((row) => row.classes());
+    expect(marked.map((classes) => classes.includes('repair-unnumbered'))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(w.text()).toContain('This line has no page number');
+  });
+
+  it('moves on to the next page after a save, not back to the first', async () => {
+    summary = { ...unready, pages: [1, 2, 5] };
+    saveResponse = async () => json({ ...unready, pages: [1, 5] });
+    const w = await mountLocked();
+    // The first page listed is shown, so step on to the middle one
     await w.find('[data-testid="repair-page-next"]').trigger('click');
     await flushPromises();
-    expect(vi.mocked(fetch).mock.calls.at(-1)![0]).toContain('page=3');
+    repairPage = { ...repairPage, page: 2 };
+
+    await save(w).trigger('click');
+    await flushPromises();
+
+    expect(vi.mocked(fetch).mock.calls.at(-1)![0]).toContain('page=5');
   });
 
   it('offers no way to add a line', async () => {

@@ -1,46 +1,59 @@
 <template>
   <BContainer class="mx-0 px-0" fluid data-testid="script-repair">
-    <div class="d-flex justify-content-between align-items-center mb-3">
+    <div class="d-flex justify-content-between align-items-center mb-2">
       <h4 class="mb-0">Repair revision {{ revisionNumber }}</h4>
-      <BButton variant="outline-light" :to="{ name: 'show-config-script-revisions' }">
+      <BButton
+        v-if="!isReady"
+        variant="outline-light"
+        :to="{ name: 'show-config-script-revisions' }"
+      >
         Back to Revisions
       </BButton>
     </div>
 
     <BAlert v-if="loadError" variant="danger" :model-value="true" data-testid="repair-load-error">
       {{ loadError }}
-      <BButton variant="link" size="sm" class="btn-alert-action ms-2" @click="refresh"
-        >Retry</BButton
-      >
+      <BButton variant="link" size="sm" class="btn-alert-action ms-2" @click="refresh">
+        Retry
+      </BButton>
     </BAlert>
 
     <div v-if="loading && !summary" class="text-center py-5"><BSpinner label="Loading" /></div>
 
     <template v-if="summary">
-      <BAlert
-        v-if="summary.problems.length === 0"
-        variant="success"
-        :model-value="true"
-        data-testid="repair-ready"
-      >
-        This revision is ready for a live show.
+      <BAlert v-if="isReady" variant="success" :model-value="true" data-testid="repair-ready">
+        <div class="d-flex w-100 justify-content-between align-items-center gap-3">
+          <span>All pages saved. This revision is ready for a live show.</span>
+          <BButton
+            variant="link"
+            class="btn-alert-action"
+            :to="{ name: 'show-config-script-revisions' }"
+          >
+            Back to Revisions
+          </BButton>
+        </div>
       </BAlert>
       <template v-else>
-        <div class="d-flex align-items-center gap-3 mb-2">
-          <span data-testid="repair-count">{{ problemCount }}</span>
+        <p v-if="summary.fixable" class="text-start mb-2">
+          Check each listed page and save it, so this revision can be used live.
+        </p>
+        <div class="d-flex align-items-center gap-3 pb-3 mb-3 border-bottom">
+          <strong data-testid="repair-count">{{ remaining }}</strong>
           <BButton
             size="sm"
-            variant="outline-info"
+            variant="outline-light"
             data-testid="repair-view-all"
             @click="problemsShown = true"
           >
-            View all
+            All problems
           </BButton>
         </div>
         <ReadinessProblemsModal
           v-model="problemsShown"
           :problems="summary.problems"
-          :title="`Revision ${revisionNumber} isn't ready`"
+          :revision="revisionNumber"
+          :can-go="summary.fixable && lockHeld && !saving"
+          @goto="selectPage"
         />
 
         <BAlert
@@ -49,7 +62,7 @@
           :model-value="true"
           data-testid="repair-unfixable"
         >
-          Some of these problems can't be fixed here.
+          This revision can't be repaired here.
         </BAlert>
         <BAlert
           v-else-if="lockMessage"
@@ -57,64 +70,22 @@
           :model-value="true"
           data-testid="repair-lock-status"
         >
-          {{ lockMessage }}
-          <BButton
-            v-if="lock === 'refused' || lock === 'lost'"
-            variant="link"
-            size="sm"
-            class="btn-alert-action ms-2"
-            @click="retryLock"
-          >
-            Try again
-          </BButton>
-        </BAlert>
-
-        <div
-          v-if="summary.fixable"
-          class="d-flex justify-content-center align-items-center gap-2 mb-3"
-        >
-          <BButton
-            size="sm"
-            variant="outline-success"
-            data-testid="repair-page-prev"
-            :disabled="!lockHeld || saving || pageIndex <= 0"
-            @click="selectPage(summary.pages[pageIndex - 1])"
-          >
-            Previous
-          </BButton>
-          <BDropdown
-            size="sm"
-            variant="success"
-            menu-class="repair-page-menu"
-            data-testid="repair-page-select"
-            :text="pageLabel"
-            :disabled="!lockHeld || saving"
-          >
-            <BDropdownItemButton
-              v-for="number in summary.pages"
-              :key="number"
-              :active="number === page"
-              @click="selectPage(number)"
+          <div class="d-flex w-100 justify-content-between align-items-center gap-3">
+            <span>
+              <BSpinner v-if="lock === 'requested'" small class="me-2" />
+              {{ lockMessage }}
+            </span>
+            <BButton
+              v-if="lock === 'refused' || lock === 'lost'"
+              variant="link"
+              size="sm"
+              class="btn-alert-action"
+              @click="retryLock"
             >
-              Page {{ number }}
-            </BDropdownItemButton>
-          </BDropdown>
-          <BButton
-            size="sm"
-            variant="outline-success"
-            data-testid="repair-page-next"
-            :disabled="!lockHeld || saving || pageIndex >= summary.pages.length - 1"
-            @click="selectPage(summary.pages[pageIndex + 1])"
-          >
-            Next
-          </BButton>
-        </div>
-        <ul v-if="pageProblems.length" class="text-start" data-testid="repair-problems">
-          <li v-for="(problem, index) in pageProblems" :key="index" class="mb-1">
-            {{ problem.message }}
-            <div v-if="problem.advice" class="text-muted small">{{ problem.advice }}</div>
-          </li>
-        </ul>
+              Try again
+            </BButton>
+          </div>
+        </BAlert>
       </template>
 
       <BAlert v-if="saveError" variant="danger" :model-value="true" data-testid="repair-save-error">
@@ -131,15 +102,60 @@
       </BAlert>
 
       <template v-if="page !== null">
-        <p
-          v-if="canEdit && breakPairs.size === 0 && !dirty"
-          class="text-muted"
-          data-testid="repair-no-gaps"
-        >
-          There are no gaps on this page. If it reads correctly, save it.
-        </p>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+          <h5 class="mb-0" data-testid="repair-page-heading">Page {{ page }}</h5>
+          <div class="d-flex gap-2">
+            <BButton
+              size="sm"
+              variant="outline-light"
+              data-testid="repair-page-prev"
+              :disabled="!lockHeld || saving || pageIndex <= 0"
+              @click="selectPage(summary.pages[pageIndex - 1])"
+            >
+              <IMdiChevronLeft /> Previous to fix
+            </BButton>
+            <BDropdown
+              size="sm"
+              variant="outline-light"
+              menu-class="repair-page-menu"
+              data-testid="repair-page-select"
+              text="Choose page"
+              :disabled="!lockHeld || saving"
+            >
+              <BDropdownItemButton
+                v-for="number in summary.pages"
+                :key="number"
+                :active="number === page"
+                @click="selectPage(number)"
+              >
+                Page {{ number }}
+              </BDropdownItemButton>
+            </BDropdown>
+            <BButton
+              size="sm"
+              variant="outline-light"
+              data-testid="repair-page-next"
+              :disabled="!lockHeld || saving || pageIndex >= summary.pages.length - 1"
+              @click="selectPage(summary.pages[pageIndex + 1])"
+            >
+              Next to fix <IMdiChevronRight />
+            </BButton>
+          </div>
+        </div>
+        <div class="repair-panel text-start" data-testid="repair-what-to-do">
+          <h6>What to do</h6>
+          <p class="mb-2">{{ instruction }} Already right? Just save.</p>
+          <template v-if="pageProblems.length">
+            <div class="text-muted small">Why this page is listed:</div>
+            <ul class="small text-muted mb-0" data-testid="repair-problems">
+              <li v-for="(problem, index) in pageProblems" :key="index">{{ problem.message }}</li>
+            </ul>
+          </template>
+        </div>
         <div v-if="previousLine" class="repair-context" data-testid="repair-context-before" inert>
-          <div class="repair-context-label">Last line of page {{ previousLine.page }}</div>
+          <div class="repair-context-label">
+            Last line of page {{ previousLine.page }} (for reference)
+          </div>
           <div class="d-flex gap-2">
             <div class="flex-grow-1 min-width-0">
               <ScriptLineViewer
@@ -164,9 +180,16 @@
         </div>
         <template v-for="(row, index) in rows" :key="row.key">
           <div v-if="isBreak(index)" class="repair-break" data-testid="repair-break" role="note">
-            The stored order doesn't say what follows here
+            Order unknown here. Does the next line follow on?
           </div>
-          <div class="d-flex align-items-start gap-2" data-testid="repair-line">
+          <div v-if="isUnnumbered(row)" class="repair-unnumbered-label">
+            This line has no page number
+          </div>
+          <div
+            class="d-flex align-items-start gap-2"
+            :class="{ 'repair-unnumbered': isUnnumbered(row) }"
+            data-testid="repair-line"
+          >
             <div class="flex-grow-1 min-width-0">
               <ScriptLineEditor
                 v-if="canEdit && editing.has(row.key)"
@@ -245,7 +268,9 @@
         </template>
 
         <div v-if="nextLine" class="repair-context" data-testid="repair-context-after" inert>
-          <div class="repair-context-label">First line of page {{ nextLine.page }}</div>
+          <div class="repair-context-label">
+            First line of page {{ nextLine.page }} (for reference)
+          </div>
           <div class="d-flex gap-2">
             <div class="flex-grow-1 min-width-0">
               <ScriptLineViewer
@@ -269,15 +294,21 @@
           </div>
         </div>
 
-        <div class="d-flex justify-content-end align-items-center gap-2 my-3">
-          <small v-if="saveDisabledReason" class="text-muted">{{ saveDisabledReason }}</small>
+        <div class="repair-save-bar" data-testid="repair-save-bar">
+          <span class="text-muted text-start">
+            {{
+              saveDisabledReason ??
+              "Saving confirms this page's order. Check to the bottom of the page."
+            }}
+          </span>
           <BButton
             variant="success"
+            class="flex-shrink-0"
             data-testid="repair-save"
             :disabled="!canEdit || saveDisabledReason !== null"
             @click="savePage"
           >
-            Save page
+            Save page {{ page }}
           </BButton>
         </div>
       </template>
@@ -334,6 +365,8 @@ const rows = ref<Row[]>([]);
 const loadedLines = ref<ScriptLine[]>([]);
 const previousLine = ref<ScriptLine | null>(null);
 const nextLine = ref<ScriptLine | null>(null);
+/** Lines stored with no page number, which the server shows on this one. */
+const unnumbered = ref(new Set<number>());
 /** Pairs of row keys between which the stored order says nothing. */
 const breakPairs = ref(new Set<string>());
 const editing = ref(new Set<number>());
@@ -356,17 +389,25 @@ const pageProblems = computed(() =>
     ? []
     : (summary.value?.problems.filter((problem) => problem.pages.includes(page.value!)) ?? [])
 );
-const pageLabel = computed(() =>
-  page.value === null
-    ? 'Choose a page'
-    : `Page ${page.value} (${pageIndex.value + 1} of ${summary.value?.pages.length} to fix)`
-);
-const problemCount = computed(() => {
+const remaining = computed(() => {
+  const pages = summary.value?.fixable ? summary.value.pages.length : 0;
+  if (pages) return `${pagesLeft(pages)} to save`;
   const problems = summary.value?.problems.length ?? 0;
-  const pages = summary.value?.pages.length ?? 0;
-  const count = `${problems} ${problems === 1 ? 'problem' : 'problems'}`;
-  return pages ? `${count} on ${pages} ${pages === 1 ? 'page' : 'pages'}` : count;
+  return `${problems} ${problems === 1 ? 'problem' : 'problems'}`;
 });
+const isReady = computed(() => summary.value?.problems.length === 0);
+/** What to do on the page in view, whatever is wrong with it. */
+const instruction = computed(() => {
+  const check =
+    breakPairs.value.size > 0
+      ? 'Check the order, especially at each dashed orange line.'
+      : 'Check the line order, including the first and last lines.';
+  return `${check} Move, edit or delete lines if needed.`;
+});
+
+function pagesLeft(pages: number): string {
+  return `${pages} ${pages === 1 ? 'page' : 'pages'} left`;
+}
 const pageLines = computed(() => rows.value.map((row) => row.line));
 const recentLines = computed(() => ({ [String(page.value)]: pageLines.value }));
 
@@ -429,11 +470,11 @@ const lockMessage = computed<string | null>(() => {
   if (scriptConfigStore.cutMode) return 'Stop cutting on the Script tab before repairing.';
   if (lock.value === 'refused') {
     return refusalReason.value
-      ? `Unable to repair the script: ${refusalReason.value}`
-      : 'Unable to repair the script.';
+      ? `You can't repair this yet: ${refusalReason.value}`
+      : "You can't repair this yet.";
   }
-  if (lock.value === 'lost') return 'The repair lock was lost, so nothing can be saved.';
-  if (!lockHeld.value) return 'Waiting to lock the script for repair…';
+  if (lock.value === 'lost') return 'You can no longer save this page.';
+  if (!lockHeld.value) return 'Getting the script ready for repair…';
   return null;
 });
 
@@ -539,6 +580,7 @@ function clearPage(): void {
   loadedLines.value = [];
   previousLine.value = null;
   nextLine.value = null;
+  unnumbered.value = new Set();
   breakPairs.value = new Set();
   editing.value = new Set();
 }
@@ -560,6 +602,7 @@ async function loadPage(pageNo: number): Promise<void> {
   rows.value = loaded;
   previousLine.value = data.previous_line;
   nextLine.value = data.next_line;
+  unnumbered.value = new Set(data.unnumbered);
   breakPairs.value = new Set(
     data.breaks
       .filter((n) => n > 0 && n < loaded.length)
@@ -575,7 +618,13 @@ async function showListedPage(): Promise<void> {
     clearPage();
     return;
   }
-  await loadPage(page.value !== null && pages.includes(page.value) ? page.value : pages[0]);
+  const current = page.value;
+  if (current !== null && pages.includes(current)) {
+    await loadPage(current);
+    return;
+  }
+  // Carry on through the script from where the user was, rather than going back
+  await loadPage(pages.find((number) => current !== null && number > current) ?? pages[0]);
 }
 
 async function refresh(): Promise<void> {
@@ -615,6 +664,10 @@ async function discardAndReload(): Promise<void> {
 
 function pairKey(before: number, after: number): string {
   return `${before}|${after}`;
+}
+
+function isUnnumbered(row: Row): boolean {
+  return row.line.id !== null && unnumbered.value.has(row.line.id);
 }
 
 function isBreak(index: number): boolean {
@@ -704,7 +757,8 @@ async function savePage(): Promise<void> {
   try {
     const result = await sent;
     if (result === null) return;
-    toast.success(`Saved page ${pageNo}`);
+    const left = result.pages.length;
+    toast.success(`Page ${pageNo} saved.${left ? ` ${pagesLeft(left)}.` : ''}`);
     // What was saved is no longer unsaved, whether or not the next page loads
     clearPage();
     page.value = pageNo;
@@ -754,6 +808,37 @@ onUnmounted(releaseLock);
 .repair-actions-column {
   flex: 0 0 6rem;
   text-align: right;
+}
+.repair-panel {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--bs-gray-700);
+  border-radius: 0.375rem;
+  background: rgba(255, 255, 255, 0.04);
+}
+.repair-unnumbered-label {
+  color: var(--bs-warning);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+.repair-unnumbered {
+  outline: 1px solid var(--bs-warning);
+  outline-offset: 3px;
+  border-radius: 0.375rem;
+}
+/* Always in reach, as the editor's own footer is */
+.repair-save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 90;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 1rem;
+  padding: 0.75rem 0;
+  background: var(--body-background);
+  box-shadow: 0 -1px 0 0 var(--bs-gray-700);
 }
 .repair-context {
   margin: 0.5rem 0;

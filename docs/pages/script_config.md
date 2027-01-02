@@ -311,13 +311,15 @@ In the example below, the lines of page 3 have lost their order, and page 5 is n
 To repair a revision:
 
 1. To keep a copy of the script as it is, create a new revision first. The new revision has the same faults, and you can repair either one.
-2. On the **Revisions** tab, click the **Not ready** button to see every problem, then close the list and click **Fix** beside the revision. It does not need to be the current one. If you are editing the script, click **Stop Editing** first.
+2. On the **Revisions** tab, click the **Not ready** button to see every problem, grouped by page, then click **Repair revision**. The **Repair** button beside the revision does the same. It does not need to be the current revision. If you are editing the script, click **Stop Editing** first.
 
    ![](../images/config_show/script_revision_not_ready.png)
 
    ![](../images/config_show/script_revision_problems.png)
 
-3. The repair page opens the first page to save, and lists that page's problems with what to do about each. **Previous**, **Next** and the page menu move between the pages with problems, and **View all** lists every problem. The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **The stored order doesn't say what follows here**. The greyed lines above and below are the end of the page before and the start of the page after.
+3. The repair page opens the first page to save. It shows how many pages are left, **What to do** on this page and why it is listed. **Previous to fix**, **Choose page** and **Next to fix** move between those pages, and **All problems** lists every problem.
+
+   The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **Order unknown here. Does the next line follow on?** The greyed lines above and below are the end of the page before and the start of the page after. A line with no page number is outlined.
 
    ![](../images/config_show/script_repair.png)
 
@@ -325,12 +327,12 @@ To repair a revision:
 
    ![](../images/config_show/script_repair_reordered.png)
 
-5. Click **Save page**. The next page with a problem opens.
-6. A page which is only missing its link to another page often needs no changes. Check that it follows on from the greyed lines, then click **Save page**, as saving is what links it to the pages either side.
+5. Click **Save page** at the bottom of the window. The next page to save opens.
+6. A page which is only missing its link to another page often needs no changes. Check that it follows on from the greyed lines, then save it, as saving is what links it to the pages either side.
 
    ![](../images/config_show/script_repair_context.png)
 
-7. When no problems are left, the revision is ready for a live show.
+7. When no pages are left, the revision is ready for a live show.
 
    ![](../images/config_show/script_repair_ready.png)
 
@@ -340,7 +342,7 @@ Check the order carefully, especially at each divider. Where the stored order sa
 
 The repair page works in both classic and collaborative editing. While the repair page is open nobody else can edit or cut the script, and it cannot be used during a live session, or while the revision has an unsaved collaborative draft: save or discard the draft first.
 
-The **Fix** button is not offered if a line holds a value which cannot be read. Load an earlier revision which is ready, or have the database corrected.
+The **Repair** button is not offered if a line holds a value which cannot be read. Load an earlier revision which is ready, or have the database corrected.
 
 While a page is damaged, the classic script editor and the cue editor do not load it, and collaborative editing refuses to open a script with a broken order. Use the repair page instead. Collaborative editing can still open a script whose only fault is lines with no page number, and saving it gives them one.
 

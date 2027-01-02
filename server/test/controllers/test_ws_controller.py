@@ -677,7 +677,7 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         response_data = json.loads(await ws.read_message())
         self.assertEqual("COLLAB_ERROR", response_data["ACTION"])
         self.assertEqual(
-            "The line order of this script is broken. Use Fix on the Revisions tab.",
+            "The line order of this script is broken. Use Repair on the Revisions tab.",
             response_data["DATA"]["error"],
         )
         self.assertTrue(response_data["DATA"]["broken_script"])
