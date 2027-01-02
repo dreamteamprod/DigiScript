@@ -1,6 +1,6 @@
 /**
  * Authentication: login, wrong credentials error, logout, force-password-change guard.
- * Assumes the admin account was created in 01-first-run.spec.ts.
+ * Starts with the admin account already created.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import {

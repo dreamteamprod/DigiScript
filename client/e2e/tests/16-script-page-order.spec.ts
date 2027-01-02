@@ -1,7 +1,5 @@
 /**
  * Clearing page 1 of the script must leave the pages after it usable (#1677, #1684).
- *
- * Runs last: it replaces page 1's lines, which earlier specs rely on.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { UI_BASE, loginAsAdmin, waitForAppReady, saveClassicScript } from '../helpers.js';

@@ -204,7 +204,7 @@ test('deletes the prop type', async () => {
 //
 // Seeded over the API (building this through the UI would repeat everything above; see
 // seedStagePlan for the layout), then exercised and photographed through the UI, and removed
-// again so later specs are unaffected.
+// again so that the spec leaves the stage as it found it.
 
 let stagePlan: StagePlan;
 

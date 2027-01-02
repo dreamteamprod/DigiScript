@@ -522,7 +522,7 @@ test('switches to Cue Colour Preferences tab', async () => {
 });
 
 test('creates a cue colour override, which is then listed', async () => {
-  // Spec 08 leaves LX as the only cue type of the main show
+  // LX is the only cue type of the main show
   const newButton = page.locator('#cue-colour-table thead button:has-text("New Override")');
   await newButton.click();
   await waitForModal(page, 'Add New Cue Colour Override');

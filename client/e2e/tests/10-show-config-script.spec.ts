@@ -435,7 +435,7 @@ test('Clear Selection removes the selection bar', async () => {
 });
 
 // Last in the selection block: it deletes lines from the unsaved edit, and ends the
-// editing session, discarding that — so later specs still find the saved script intact.
+// editing session, discarding that — so later tests still find the saved script intact.
 test('Delete N Lines removes the whole selection', async () => {
   await selectLines(page, ['To be or not to be', 'That is the question']);
 
@@ -1386,7 +1386,7 @@ test('dialogue line with removed part saves correctly', async () => {
   ).toBeVisible({ timeout: 10_000 });
 });
 
-test('releases the edit lock for the specs which follow', async () => {
+test('releases the edit lock', async () => {
   // The revision cannot be changed while anyone holds it
   await page.click('button:has-text("Stop Editing")');
   await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({

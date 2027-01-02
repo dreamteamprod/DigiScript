@@ -1,12 +1,8 @@
 /**
  * Collaborative script editing (setting on): join the shared draft, edit it, save/
  * stop/discard it, the selection bar's bulk actions, and cut mode (Phase 3, Steps 1-5).
- * Runs last on purpose —
- * it flips the server-wide `collaborative_script_editing` setting, which every earlier
- * spec needs OFF, and puts it back in afterAll. A retry's own `beforeAll` restores the
- * DB and config from the spec's baseline (see `useBaseline`), but that does
- * not help a *final* failed attempt — `afterAll` below is what must actually put the
- * setting back.
+ * It flips the server-wide `collaborative_script_editing` setting and puts it back in
+ * `afterAll`. No other spec sees either, as each restores its own baseline.
  *
  * The setting is turned on through the real Settings page UI in `beforeAll` (proving
  * the admin toggle control itself, now that Step 5 has un-hidden it) rather than the

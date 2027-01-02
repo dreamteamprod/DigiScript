@@ -1,6 +1,6 @@
 /**
  * System config (/config): create + load show, user management, settings.
- * This spec creates and loads a show — all subsequent specs depend on that show being loaded.
+ * The show it creates and loads is used only within this spec.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import {
@@ -124,7 +124,7 @@ test('creates a second show to use as a deletion target', async () => {
     .catch(() => {});
   await page.selectOption('#show-script-mode-input', { index: 0 });
 
-  // Save only — do not load this show; the primary show must remain loaded for later specs.
+  // Save only — do not load this show; the primary show must remain loaded for the tests which follow.
   await page.locator('.modal.show').getByRole('button', { name: 'Save', exact: true }).click();
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("E2E Show to Delete")')).toBeVisible();
@@ -505,7 +505,7 @@ test('can change JWT Token Lifetime and submit successfully', async () => {
   // Let the toasts clear so nothing leaks into the next test.
   await waitForToastsToClear(page);
 
-  // The restore must really have been saved: later specs assume the default lifetime.
+  // The restore must really have been saved: the default lifetime must be back.
   await page.reload();
   await waitForAppReady(page);
   await page.click('.nav-link:has-text("Settings")');

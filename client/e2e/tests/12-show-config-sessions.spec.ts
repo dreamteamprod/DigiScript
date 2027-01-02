@@ -91,7 +91,7 @@ test('starts a session via the Sessions tab Start button', async () => {
   await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
 });
 
-test('stops the session via the navbar to restore state for later specs', async () => {
+test('stops the session via the navbar', async () => {
   await page.locator('text=Live Config').click();
   await page.click('button:has-text("Stop Session")');
   await confirmDialog(page);
