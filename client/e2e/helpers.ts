@@ -90,9 +90,10 @@ export async function loginAsAdmin(page: Page): Promise<void> {
 export async function apiLogin(
   request: APIRequestContext,
   username: string,
-  password: string
+  password: string,
+  baseUrl: string = UI_BASE
 ): Promise<string> {
-  const response = await request.post(`${UI_BASE}/api/v1/auth/login`, {
+  const response = await request.post(`${baseUrl}/api/v1/auth/login`, {
     data: { username, password },
   });
   if (!response.ok()) {

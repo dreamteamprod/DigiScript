@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import net from 'node:net';
 
-import { HEALTH_URL, SERVER_LOG_FILE, SERVER_PORT } from './env.js';
+import type { Slot } from './env.js';
 import { spawnServer } from './server-process.js';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Whether anything is listening on the E2E server's port. */
-export function portInUse(): Promise<boolean> {
+/** Whether anything is listening on the port. */
+export function portInUse(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const tester = net.createServer();
     tester.once('error', () => resolve(true));
@@ -16,16 +16,16 @@ export function portInUse(): Promise<boolean> {
     // in main.py. Probing a specific address (e.g. 127.0.0.1) can spuriously
     // succeed even when something else already holds the port on the
     // wildcard address, producing a false "port free" result.
-    tester.listen(SERVER_PORT);
+    tester.listen(port);
   });
 }
 
 /** Wait for a killed server to give up its port, so that it can't answer for the next one. */
-export async function waitForPortFree(timeoutMs = 10_000): Promise<void> {
+export async function waitForPortFree(port: number, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (await portInUse()) {
+  while (await portInUse(port)) {
     if (Date.now() >= deadline) {
-      throw new Error(`Port ${SERVER_PORT} was still in use after ${timeoutMs}ms`);
+      throw new Error(`Port ${port} was still in use after ${timeoutMs}ms`);
     }
     await sleep(100);
   }
@@ -34,16 +34,18 @@ export async function waitForPortFree(timeoutMs = 10_000): Promise<void> {
 /**
  * Start a server and wait until it is healthy, failing at once if the process exits.
  *
+ * @param slot Whose port to serve on and log to write.
  * @param onSpawn Given the PID before the wait, so that a server which never becomes healthy
  *   can still be cleaned up.
  */
 export async function startServer(
   configPath: string,
+  slot: Slot,
   onSpawn: (pid: number) => void,
   timeoutMs = 30_000
 ): Promise<void> {
-  const log = fs.openSync(SERVER_LOG_FILE, 'a');
-  const server = spawnServer(configPath, ['ignore', log, log]);
+  const log = fs.openSync(slot.logFile, 'a');
+  const server = spawnServer(configPath, slot.port, ['ignore', log, log]);
   fs.closeSync(log);
 
   let failure: string | undefined;
@@ -58,7 +60,9 @@ export async function startServer(
   while (Date.now() < deadline) {
     if (failure) break;
     try {
-      const res = await fetch(HEALTH_URL, { signal: AbortSignal.timeout(1_000) });
+      const res = await fetch(`${slot.baseUrl}/api/v1/health`, {
+        signal: AbortSignal.timeout(1_000),
+      });
       if (res.ok && !failure) return;
     } catch {
       // server not ready yet

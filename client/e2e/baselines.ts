@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { request, test, type APIRequestContext } from '@playwright/test';
 
-import { BASE_URL, STATE_FILE, SERVER_LOG_FILE, type RunState } from './env.js';
+import { CURRENT_SLOT, type RunState, type Slot } from './env.js';
 import { ADMIN_PASSWORD, ADMIN_USERNAME } from './helpers.js';
 import { ShowApi } from './seed.js';
 import { killServer } from './server-process.js';
@@ -19,7 +19,7 @@ import { startServer, waitForPortFree } from './server-health.js';
 
 export type Baseline = 'empty' | 'admin' | 'show' | 'acts' | 'cast' | 'cues' | 'mics' | 'script';
 
-type Step = (context: APIRequestContext) => Promise<void>;
+type Step = (context: APIRequestContext, baseUrl: string) => Promise<void>;
 
 const CAST = 'Hamlet Alice Bob Carol Dave Eve Frank Grace Henry Iris Jack'.split(' ');
 
@@ -27,15 +27,16 @@ const SCRIPT_LINES = ['To be or not to be', 'That is the question', 'Surviving p
 
 const SHOW = { name: 'E2E Test Show', start: '2025-01-01', end: '2025-03-31' };
 
-const api = (context: APIRequestContext) => ShowApi.asAdmin(context);
+const api = (context: APIRequestContext, baseUrl: string) =>
+  ShowApi.asAdmin(context, ADMIN_PASSWORD, baseUrl);
 
 /** In build order: each state is the one above it plus its own step. */
 const STEPS: ReadonlyArray<[Baseline, Step]> = [
   ['empty', async () => {}],
   [
     'admin',
-    async (context) => {
-      const response = await context.post(`${BASE_URL}/api/v1/auth/create`, {
+    async (context, baseUrl) => {
+      const response = await context.post(`${baseUrl}/api/v1/auth/create`, {
         data: {
           username: ADMIN_USERNAME,
           password: ADMIN_PASSWORD,
@@ -49,14 +50,14 @@ const STEPS: ReadonlyArray<[Baseline, Step]> = [
   ],
   [
     'show',
-    async (context) => {
-      await (await api(context)).post('show?load=true', { ...SHOW, script_mode: 1 });
+    async (context, baseUrl) => {
+      await (await api(context, baseUrl)).post('show?load=true', { ...SHOW, script_mode: 1 });
     },
   ],
   [
     'acts',
-    async (context) => {
-      const show = await api(context);
+    async (context, baseUrl) => {
+      const show = await api(context, baseUrl);
       await show.post('show/act', { name: 'Act 1', interval_after: false, previous_act_id: null });
       const actId = await show.idByName('show/act', 'acts', 'Act 1');
       await show.post('show/scene', { act_id: actId, name: 'Scene 1', previous_scene_id: null });
@@ -70,8 +71,8 @@ const STEPS: ReadonlyArray<[Baseline, Step]> = [
   ],
   [
     'cast',
-    async (context) => {
-      const show = await api(context);
+    async (context, baseUrl) => {
+      const show = await api(context, baseUrl);
       for (const name of CAST) {
         await show.post('show/character', { name, description: '' }); // NOSONAR in order
       }
@@ -79,16 +80,16 @@ const STEPS: ReadonlyArray<[Baseline, Step]> = [
   ],
   [
     'cues',
-    async (context) => {
+    async (context, baseUrl) => {
       await (
-        await api(context)
+        await api(context, baseUrl)
       ).post('show/cues/types', { prefix: 'LX', description: 'Lighting', colour: '#ffd23f' });
     },
   ],
   [
     'mics',
-    async (context) => {
-      const show = await api(context);
+    async (context, baseUrl) => {
+      const show = await api(context, baseUrl);
       await show.post('show/microphones', { name: 'Mic 1', description: '' });
       const mic = await show.idByName('show/microphones', 'microphones', 'Mic 1');
       const scene = await show.idByName('show/scene', 'scenes', 'Scene 1');
@@ -98,8 +99,8 @@ const STEPS: ReadonlyArray<[Baseline, Step]> = [
   ],
   [
     'script',
-    async (context) => {
-      const show = await api(context);
+    async (context, baseUrl) => {
+      const show = await api(context, baseUrl);
       const actId = await show.idByName('show/act', 'acts', 'Act 1');
       const sceneId = await show.idByName('show/scene', 'scenes', 'Scene 1');
       const characterId = await show.idByName('show/character', 'characters', 'Hamlet');
@@ -140,7 +141,7 @@ async function waitForCompiledScript(show: ShowApi): Promise<void> {
 }
 
 function readState(): RunState {
-  return JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
+  return JSON.parse(fs.readFileSync(CURRENT_SLOT.stateFile, 'utf-8'));
 }
 
 /** What makes up a state, as names within a run's temp dir. */
@@ -165,11 +166,11 @@ function assertComplete(dir: string, name: Baseline): void {
 }
 
 /** Build every state. Called by global setup against the server it has just started. */
-export async function buildBaselines(tempDir: string): Promise<void> {
+export async function buildBaselines(slot: Slot, tempDir: string): Promise<void> {
   const context = await request.newContext();
   try {
     for (const [name, step] of STEPS) {
-      await step(context);
+      await step(context, slot.baseUrl);
       // Copied with the server running, which is safe as nothing is writing between requests
       const target = baselineDir(tempDir, name);
       fs.mkdirSync(target, { recursive: true });
@@ -187,7 +188,7 @@ async function restoreAndRestart(name: Baseline): Promise<void> {
   assertComplete(source, name);
 
   killServer(state.pid);
-  await waitForPortFree();
+  await waitForPortFree(CURRENT_SLOT.port);
 
   for (const item of [...SAVED, ...DISCARDED]) {
     fs.rmSync(path.join(state.tempDir, item), { recursive: true, force: true });
@@ -197,13 +198,13 @@ async function restoreAndRestart(name: Baseline): Promise<void> {
   }
 
   try {
-    await startServer(path.join(state.tempDir, 'digiscript.json'), (pid) =>
-      fs.writeFileSync(STATE_FILE, JSON.stringify({ ...state, pid }))
+    await startServer(path.join(state.tempDir, 'digiscript.json'), CURRENT_SLOT, (pid) =>
+      fs.writeFileSync(CURRENT_SLOT.stateFile, JSON.stringify({ ...state, pid }))
     );
   } catch (error) {
     throw new Error(
       `Restarting for baseline "${name}" failed: ${(error as Error).message} ` +
-        `(server log: ${SERVER_LOG_FILE})`,
+        `(server log: ${CURRENT_SLOT.logFile})`,
       { cause: error }
     );
   }

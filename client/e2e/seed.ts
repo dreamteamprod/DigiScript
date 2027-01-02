@@ -15,15 +15,21 @@ import { UI_BASE, ADMIN_PASSWORD, ADMIN_USERNAME, apiLogin } from './helpers.js'
 export class ShowApi {
   private constructor(
     private readonly request: APIRequestContext,
-    private readonly token: string
+    private readonly token: string,
+    private readonly baseUrl: string
   ) {}
 
-  /** Log in as the E2E admin (using whichever password the calling spec currently expects). */
+  /**
+   * Log in as the E2E admin (using whichever password the calling spec currently expects).
+   * `baseUrl` is only needed outside a worker, to say which slot's server is meant.
+   */
   static async asAdmin(
     request: APIRequestContext,
-    password: string = ADMIN_PASSWORD
+    password: string = ADMIN_PASSWORD,
+    baseUrl: string = UI_BASE
   ): Promise<ShowApi> {
-    return new ShowApi(request, await apiLogin(request, ADMIN_USERNAME, password));
+    const token = await apiLogin(request, ADMIN_USERNAME, password, baseUrl);
+    return new ShowApi(request, token, baseUrl);
   }
 
   private get headers() {
@@ -31,13 +37,13 @@ export class ShowApi {
   }
 
   async get<T>(path: string): Promise<T> {
-    const res = await this.request.get(`${UI_BASE}/api/v1/${path}`, { headers: this.headers });
+    const res = await this.request.get(`${this.baseUrl}/api/v1/${path}`, { headers: this.headers });
     if (!res.ok()) throw new Error(`GET ${path} failed: ${res.status()} ${await res.text()}`);
     return (await res.json()) as T;
   }
 
   async post(path: string, data: object): Promise<void> {
-    const res = await this.request.post(`${UI_BASE}/api/v1/${path}`, {
+    const res = await this.request.post(`${this.baseUrl}/api/v1/${path}`, {
       headers: this.headers,
       data,
     });
@@ -45,7 +51,7 @@ export class ShowApi {
   }
 
   async patch(path: string, data: Record<string, unknown>): Promise<void> {
-    const res = await this.request.patch(`${UI_BASE}/api/v1/${path}`, {
+    const res = await this.request.patch(`${this.baseUrl}/api/v1/${path}`, {
       headers: this.headers,
       data,
     });
@@ -54,7 +60,7 @@ export class ShowApi {
 
   /** Delete by id, which the API takes as a query argument. */
   async del(path: string, id: number): Promise<void> {
-    const res = await this.request.delete(`${UI_BASE}/api/v1/${path}?id=${id}`, {
+    const res = await this.request.delete(`${this.baseUrl}/api/v1/${path}?id=${id}`, {
       headers: this.headers,
     });
     if (!res.ok()) throw new Error(`DELETE ${path} failed: ${res.status()} ${await res.text()}`);

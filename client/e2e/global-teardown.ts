@@ -1,29 +1,25 @@
 import fs from 'node:fs';
 
-import { STATE_FILE, RUN_DIR, RunState } from './env.js';
+import { MAX_SLOTS, RUN_DIR, slot, type RunState, type Slot } from './env.js';
 import { killServer, preserveServerLogs } from './server-process.js';
 
-export default function globalTeardown(): void {
-  if (fs.existsSync(STATE_FILE)) {
-    let state: RunState | undefined;
-    try {
-      state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
-    } catch {
-      // malformed state file — nothing to act on
-    }
-
-    if (state) {
-      killServer(state.pid);
-      // Before the temp dir goes, as it holds most of the logs
-      preserveServerLogs();
-      try {
-        fs.rmSync(state.tempDir, { recursive: true, force: true });
-      } catch {
-        // best-effort cleanup
-      }
-    }
+/** Kill the server a slot last started, if it has one. */
+export function killSlotServer({ stateFile }: Slot): void {
+  if (!fs.existsSync(stateFile)) return;
+  try {
+    const state: RunState = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+    killServer(state.pid);
+  } catch {
+    // malformed state file — nothing to act on
   }
+}
 
-  // Removes state.json, the run's temp dirs, and server.stdout.log together.
+export default function globalTeardown(): void {
+  for (let index = 0; index < MAX_SLOTS; index++) {
+    killSlotServer(slot(index));
+  }
+  // Before the run dir goes, as it holds the logs
+  preserveServerLogs();
+  // Removes every slot's state file, temp dirs and logs together.
   fs.rmSync(RUN_DIR, { recursive: true, force: true });
 }
