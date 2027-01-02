@@ -13,13 +13,13 @@ import {
   confirmDialog,
   expectRejectedToast,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 import { ShowApi, seedStagePlan, removeStagePlan, type StagePlan } from '../seed.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('cast');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -204,7 +204,7 @@ test('deletes the prop type', async () => {
 //
 // Seeded over the API (building this through the UI would repeat everything above; see
 // seedStagePlan for the layout), then exercised and photographed through the UI, and removed
-// again so later specs are unaffected.
+// again so that the spec leaves the stage as it found it.
 
 let stagePlan: StagePlan;
 

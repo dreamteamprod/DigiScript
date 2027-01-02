@@ -1,16 +1,14 @@
 /**
  * First-run: covers the admin-creation flow that appears when has_admin_user is false.
- * This must be the first spec to run because it establishes the admin account used
- * by all subsequent tests.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import { UI_BASE, ADMIN_PASSWORD, waitForAppReady } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { UI_BASE, ADMIN_USERNAME, ADMIN_PASSWORD, apiLogin, waitForAppReady } from '../helpers.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('empty');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -61,10 +59,8 @@ test('telemetry checkbox is visible and checked by default', async () => {
 test('creates the admin user and transitions to the main UI', async () => {
   await page.getByLabel('Password', { exact: true }).fill(ADMIN_PASSWORD);
   await page.getByLabel('Confirm Password').fill(ADMIN_PASSWORD);
-  // Unchecked deliberately: System Config's test for this later asserts the setting
-  // reads disabled, which only actually proves the checkbox's value reached the saved
-  // setting if it differs from telemetry_enabled's own default (true) — matching the
-  // default would pass even if the save silently did nothing at all.
+  // Unchecked deliberately: the next tests check that this reached the saved setting, which
+  // only proves anything if it differs from telemetry_enabled's own default (true)
   await page.getByLabel('Send anonymous usage statistics').uncheck();
   await page.click('button:has-text("Save")');
 
@@ -92,4 +88,13 @@ test('can log in with the newly created admin credentials', async () => {
 
   // Logged-in username appears in the navbar dropdown
   await expect(page.locator('nav').getByText('admin')).toBeVisible();
+});
+
+test('the telemetry choice made on the first-run form was saved', async ({ request }) => {
+  const token = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
+  const response = await request.get(`${UI_BASE}/api/v1/settings`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toMatchObject({ telemetry_enabled: false });
 });

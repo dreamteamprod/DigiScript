@@ -1,6 +1,6 @@
 /**
  * System config (/config): create + load show, user management, settings.
- * This spec creates and loads a show — all subsequent specs depend on that show being loaded.
+ * The show it creates and loads is used only within this spec.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import {
@@ -17,12 +17,12 @@ import {
   expectRejectedToast,
   waitForToastsToClear,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('admin');
 
 /** Created/last-login/last-seen times in the users table are wall-clock values of this run. */
 function userTableDates(page: Page) {
@@ -124,7 +124,7 @@ test('creates a second show to use as a deletion target', async () => {
     .catch(() => {});
   await page.selectOption('#show-script-mode-input', { index: 0 });
 
-  // Save only — do not load this show; the primary show must remain loaded for later specs.
+  // Save only — do not load this show; the primary show must remain loaded for the tests which follow.
   await page.locator('.modal.show').getByRole('button', { name: 'Save', exact: true }).click();
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("E2E Show to Delete")')).toBeVisible();
@@ -453,15 +453,12 @@ test('Telemetry category is visible in the settings page', async () => {
   });
 });
 
-test('Telemetry category can be expanded, reflecting the choice saved during first-run', async () => {
+test('Telemetry category can be expanded, reflecting the saved choice', async () => {
   // Collapsed by default — click the header to expand
   await page.locator('.card-header:has-text("Telemetry")').click();
   const telemetryCheckbox = page.locator('#telemetry_enabled-input');
   await expect(telemetryCheckbox).toBeVisible({ timeout: 5_000 });
-  // 01-first-run.spec.ts deliberately unchecked this before submitting — off here proves
-  // the first-run checkbox's value actually reached the saved setting, not just local form
-  // state. Checking for the default (true) wouldn't prove anything, since that's also what
-  // the setting would read even if the save had silently done nothing at all.
+  // Off, unlike the default, so this shows the saved value rather than the form's own
   await expect(telemetryCheckbox).not.toBeChecked();
   await docShot(page, 'config_system/settings_telemetry_category', {
     fixText: settingsPaths(page),
@@ -505,7 +502,7 @@ test('can change JWT Token Lifetime and submit successfully', async () => {
   // Let the toasts clear so nothing leaks into the next test.
   await waitForToastsToClear(page);
 
-  // The restore must really have been saved: later specs assume the default lifetime.
+  // The restore must really have been saved: the default lifetime must be back.
   await page.reload();
   await waitForAppReady(page);
   await page.click('.nav-link:has-text("Settings")');

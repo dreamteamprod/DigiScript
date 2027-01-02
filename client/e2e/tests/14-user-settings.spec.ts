@@ -18,12 +18,12 @@ import {
   networkSwitch,
   ADMIN_USERNAME,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -235,7 +235,6 @@ test('settings which cannot be loaded are not offered for editing, and are retri
 // ── Stage Direction Styles ────────────────────────────────────────────────
 
 test('creates a stage direction style for override testing', async () => {
-  // spec-10 cleaned up after itself, so we need a fresh style here
   await page.goto(`${UI_BASE}/show-config/script`);
   await waitForAppReady(page);
   await page.click('.nav-link:has-text("Stage Direction Styles")');
@@ -522,7 +521,7 @@ test('switches to Cue Colour Preferences tab', async () => {
 });
 
 test('creates a cue colour override, which is then listed', async () => {
-  // Spec 08 leaves LX as the only cue type of the main show
+  // LX is the only cue type of the main show
   const newButton = page.locator('#cue-colour-table thead button:has-text("New Override")');
   await newButton.click();
   await waitForModal(page, 'Add New Cue Colour Override');

@@ -3,8 +3,8 @@ import { defineConfig, devices, type ReporterDescription } from '@playwright/tes
 import { BASE_URL } from './e2e/env.js';
 import { DOCS_MODE } from './e2e/docs-shots.js';
 
-// Retries exist because the suite is globally serial with DB-restore retry
-// hooks (see e2e/db-snapshot.ts) — a test that fails then passes on retry is
+// Each spec restores its own starting state, on retries too (see e2e/baselines.ts),
+// so a test that fails then passes on retry is
 // "flaky" rather than a hard failure. By default that only shows up as a
 // buried "N flaky" line in the run summary. In CI, add reporters that make
 // flaky tests visible instead of silent:

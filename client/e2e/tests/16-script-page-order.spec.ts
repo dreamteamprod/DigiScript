@@ -1,16 +1,14 @@
 /**
  * Clearing page 1 of the script must leave the pages after it usable (#1677, #1684).
- *
- * Runs last: it replaces page 1's lines, which earlier specs rely on.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { UI_BASE, loginAsAdmin, waitForAppReady, saveClassicScript } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 let ctx: BrowserContext;
 let page: Page;

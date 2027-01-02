@@ -1,6 +1,6 @@
 /**
  * Show Config — Acts & Scenes tab: full CRUD for acts and scenes.
- * Creates Act 1 + Scene 1 that later specs (characters, script) depend on.
+ * The later tests here build on the Act 1 and Scene 1 which the first ones create.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import {
@@ -15,12 +15,12 @@ import {
   expectUnreachableToast,
   waitForToastsToClear,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('show');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -47,7 +47,7 @@ async function createTempAct() {
   await waitForModalClosed(page);
 }
 
-/** Delete 'Temp Act', so later specs see only Act 1. */
+/** Delete 'Temp Act', so later tests see only Act 1. */
 async function deleteTempAct() {
   await page.getByRole('tab', { name: 'Acts' }).click();
   const actRow = page.locator('#acts-table tbody tr', {
@@ -248,7 +248,7 @@ test('moving a scene to another act leaves the old act in order', async () => {
     });
   const firstSceneRow = (act: string) => page.locator('#first-scenes-table tr', { hasText: act });
 
-  // A temporary act and scene, removed at the end so later specs see only Act 1 and Scene 1
+  // A temporary act and scene, removed at the end so later tests see only Act 1 and Scene 1
   await createTempAct();
 
   await scenesTab.click();

@@ -123,32 +123,6 @@ export async function createUser(
   }
 }
 
-/** Delete a user by username via the admin-only auth/delete endpoint (looked up via auth/users). */
-export async function deleteUserByUsername(
-  request: APIRequestContext,
-  adminToken: string,
-  username: string
-): Promise<void> {
-  const listResponse = await request.get(`${UI_BASE}/api/v1/auth/users`, {
-    headers: { Authorization: `Bearer ${adminToken}` },
-  });
-  if (!listResponse.ok()) {
-    throw new Error(`deleteUserByUsername: listing users failed: ${listResponse.status()}`);
-  }
-  const { users } = (await listResponse.json()) as { users: { id: number; username: string }[] };
-  const match = users.find((u) => u.username === username);
-  if (!match) return;
-  const deleteResponse = await request.post(`${UI_BASE}/api/v1/auth/delete`, {
-    headers: { Authorization: `Bearer ${adminToken}` },
-    data: { id: match.id },
-  });
-  if (!deleteResponse.ok()) {
-    throw new Error(
-      `deleteUserByUsername failed for ${username}: ${deleteResponse.status()} ${await deleteResponse.text()}`
-    );
-  }
-}
-
 /** Wait for a Bootstrap modal with the given title to be visible. */
 export async function waitForModal(page: Page, title: string | RegExp): Promise<void> {
   await page
@@ -291,7 +265,7 @@ export async function selectLines(page: Page, lineTexts: string[]): Promise<void
  * Expects an open script editor whose last row is a saved single-part dialogue line
  * (so the one text input Up opens onto is unambiguous). Always leaves the script as it
  * found it, even when an assertion fails part-way, so a failure here cannot cascade into
- * later serial specs.
+ * later serial tests.
  *
  * @param via `'add'` opens the line with its Add Cue/Add Gap footer button; `'switch'`
  *   adds a Dialogue line and switches it to Cue/Gap with the line type buttons, which

@@ -2,7 +2,8 @@
  * REST seeding for states that are slow or fiddly to build through the UI (currently a
  * populated stage plan; the mic-allocation scenario seeds inline in its spec using `ShowApi`).
  * The UI is still what gets exercised and photographed, but the data behind it is created
- * here, and removed again afterwards so later specs see the database they expect.
+ * here. A spec only needs to remove it again if its own later tests need it gone, as the next
+ * spec restores its own starting state.
  *
  * `idByName` matches the first item with that name, so seed only into a database where the
  * names it uses (Chair, Table, Castle Wall, Alice, Bob, ...) don't already exist.
@@ -35,7 +36,7 @@ export class ShowApi {
     return (await res.json()) as T;
   }
 
-  async post(path: string, data: Record<string, unknown>): Promise<void> {
+  async post(path: string, data: object): Promise<void> {
     const res = await this.request.post(`${UI_BASE}/api/v1/${path}`, {
       headers: this.headers,
       data,
@@ -93,7 +94,7 @@ export async function seedStagePlan(api: ShowApi): Promise<StagePlan> {
   try {
     await buildStagePlan(api, plan);
   } catch (error) {
-    // Don't strand a half-built plan in the database for later specs. If the rollback fails
+    // Don't strand a half-built plan in the database for later tests. If the rollback fails
     // too, report both errors: the build failure is the one that explains what went wrong.
     try {
       await removeStagePlan(api, plan);

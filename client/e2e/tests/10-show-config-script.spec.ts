@@ -18,12 +18,12 @@ import {
   expectUnreachableToast,
   saveClassicScript,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('mics');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -402,8 +402,7 @@ test('Space on a focused line checkbox toggles the selection', async () => {
 });
 
 test('Move to Scene applies the chosen act and scene to the selection and clears it', async () => {
-  // Only Act 1 / Scene 1 exist by this point in the serial suite (spec 05 deletes the
-  // others), so the move can't change a visible label — this covers the flow: the modal
+  // Only Act 1 / Scene 1 exist here, so the move can't change a visible label — this covers the flow: the modal
   // opens, offers the act/scene, applies, closes, and the selection clears.
   await selectLines(page, ['To be or not to be', 'That is the question']);
 
@@ -435,7 +434,7 @@ test('Clear Selection removes the selection bar', async () => {
 });
 
 // Last in the selection block: it deletes lines from the unsaved edit, and ends the
-// editing session, discarding that — so later specs still find the saved script intact.
+// editing session, discarding that — so later tests still find the saved script intact.
 test('Delete N Lines removes the whole selection', async () => {
   await selectLines(page, ['To be or not to be', 'That is the question']);
 
@@ -1386,7 +1385,7 @@ test('dialogue line with removed part saves correctly', async () => {
   ).toBeVisible({ timeout: 10_000 });
 });
 
-test('releases the edit lock for the specs which follow', async () => {
+test('releases the edit lock', async () => {
   // The revision cannot be changed while anyone holds it
   await page.click('button:has-text("Stop Editing")');
   await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
