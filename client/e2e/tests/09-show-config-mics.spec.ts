@@ -12,13 +12,13 @@ import {
   confirmDialog,
   expectRejectedToast,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 import { ShowApi } from '../seed.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('cues');
 
 let ctx: BrowserContext;
 let page: Page;

@@ -38,13 +38,13 @@ import {
   expectRejectedToast,
   saveClassicScript,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 import { ShowApi, seedStagePlan, removeStagePlan, type StagePlan } from '../seed.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 const FOLLOWER_USERNAME = 'live-follower';
 const FOLLOWER_PASSWORD = 'followerpass';

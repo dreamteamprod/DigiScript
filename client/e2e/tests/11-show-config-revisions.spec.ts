@@ -12,12 +12,12 @@ import {
   waitForModalClosed,
   confirmDialog,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 /** Created/edited times in the revisions table are wall-clock values of this run. */
 function revisionDates(page: Page) {

@@ -3,13 +3,15 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
-import { SERVER_PORT, HEALTH_URL, RUN_DIR, STATE_FILE, SERVER_LOG_FILE, RunState } from './env.js';
+import { SERVER_PORT, RUN_DIR, STATE_FILE, SERVER_LOG_FILE, RunState } from './env.js';
 import {
   killServer,
   preserveServerLogs,
   spawnServer,
   SERVER_PROCESS_MARKER,
 } from './server-process.js';
+import { waitForServer } from './server-health.js';
+import { buildBaselines } from './baselines.js';
 
 export default async function globalSetup(): Promise<void> {
   fs.mkdirSync(RUN_DIR, { recursive: true });
@@ -49,6 +51,7 @@ export default async function globalSetup(): Promise<void> {
 
   try {
     await waitForServer();
+    await buildBaselines(tempDir);
   } catch (err) {
     // Teardown does not run when setup fails
     preserveServerLogs();
@@ -66,7 +69,7 @@ export default async function globalSetup(): Promise<void> {
  * executable under test in place of `main.py`).
  * Matching on process identity, rather than trusting `state.json`'s recorded
  * PID, also catches a server left behind by a crashed run whose state file
- * was already removed — e.g. a race between db-snapshot.ts's retry-restart
+ * was already removed — e.g. a race between a spec's server restart
  * hook and Playwright's own globalTeardown.
  */
 // Fixed, unwriteable locations only — never resolved via $PATH — so this
@@ -140,18 +143,4 @@ async function assertPortFree(): Promise<void> {
         `free port and retry.`
     );
   }
-}
-
-export async function waitForServer(timeoutMs = 30_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(HEALTH_URL);
-      if (res.ok) return;
-    } catch {
-      // server not ready yet
-    }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`DigiScript test server did not become healthy within ${timeoutMs}ms`);
 }

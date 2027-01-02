@@ -5,12 +5,12 @@
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { UI_BASE, loginAsAdmin, waitForAppReady, saveClassicScript } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 let ctx: BrowserContext;
 let page: Page;

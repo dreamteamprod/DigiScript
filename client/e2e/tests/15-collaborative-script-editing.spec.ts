@@ -4,7 +4,7 @@
  * Runs last on purpose —
  * it flips the server-wide `collaborative_script_editing` setting, which every earlier
  * spec needs OFF, and puts it back in afterAll. A retry's own `beforeAll` restores the
- * DB and config from the spec-start snapshot (see `registerRetryHooks`), but that does
+ * DB and config from the spec's baseline (see `useBaseline`), but that does
  * not help a *final* failed attempt — `afterAll` below is what must actually put the
  * setting back.
  *
@@ -31,13 +31,13 @@ import {
   addDialogueLine,
   expectCardLineKeyboardNavigation,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { STATE_FILE, type RunState } from '../env.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 const MODE = 'collaborative_script_editing';
 const SCRIPT_URL = `${UI_BASE}/show-config/script`;

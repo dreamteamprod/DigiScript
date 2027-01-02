@@ -18,12 +18,12 @@ import {
   expectUnreachableToast,
   saveClassicScript,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('mics');
 
 let ctx: BrowserContext;
 let page: Page;

@@ -35,7 +35,7 @@ export class ShowApi {
     return (await res.json()) as T;
   }
 
-  async post(path: string, data: Record<string, unknown>): Promise<void> {
+  async post(path: string, data: object): Promise<void> {
     const res = await this.request.post(`${UI_BASE}/api/v1/${path}`, {
       headers: this.headers,
       data,
