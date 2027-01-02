@@ -55,10 +55,13 @@ from utils.script.line_to_ydoc import (
 )
 from utils.script_room_manager import (
     CHECKPOINT_INTERVAL,
+    CHECKPOINT_INTERVAL_ENV,
     CLOSE_CHECKPOINT_ATTEMPTS,
+    DEFAULT_CHECKPOINT_INTERVAL,
     RoomManager,
     ScriptRoom,
     _broadcast_to_room,
+    _checkpoint_interval,
     _write_checkpoint_sync,
 )
 from utils.web import app_metrics
@@ -3089,3 +3092,21 @@ class TestServerShutdown:
             stop_signal, pause=1.2, write_seconds=30, broken_stderr=True
         )
         assert code == 128 + stop_signal
+
+
+class TestCheckpointInterval:
+    def test_default_without_override(self, monkeypatch):
+        monkeypatch.delenv(CHECKPOINT_INTERVAL_ENV, raising=False)
+
+        assert _checkpoint_interval() == DEFAULT_CHECKPOINT_INTERVAL
+
+    def test_positive_override_is_used(self, monkeypatch):
+        monkeypatch.setenv(CHECKPOINT_INTERVAL_ENV, "2.5")
+
+        assert _checkpoint_interval() == 2.5
+
+    @pytest.mark.parametrize("value", ["", "soon", "0", "-1", "nan", "inf"])
+    def test_unusable_override_is_ignored(self, monkeypatch, value):
+        monkeypatch.setenv(CHECKPOINT_INTERVAL_ENV, value)
+
+        assert _checkpoint_interval() == DEFAULT_CHECKPOINT_INTERVAL

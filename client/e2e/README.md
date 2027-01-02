@@ -49,6 +49,13 @@ database (and its own temp dir for logs, compiled scripts and draft scripts). Af
 finishes, `e2e/global-teardown.ts` stops the server and removes the temp dir. All tests share
 this single server instance and database.
 
+The server is started with `DIGISCRIPT_CHECKPOINT_INTERVAL=5`, which shortens the 30 s interval
+between collaborative draft checkpoints so that the test of failing backups does not have to wait
+it out.
+
+Toasts are dismissed rather than left to time out: call `waitForToastsToClear(page)` before an
+action whose toast you want to assert.
+
 ### Running multiple suites in parallel
 
 The backend port is **not** a fixed 8888. `e2e/env.ts` derives a stable port from

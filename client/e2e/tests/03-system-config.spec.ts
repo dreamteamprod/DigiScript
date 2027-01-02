@@ -15,6 +15,7 @@ import {
   confirmModal,
   confirmDialog,
   expectRejectedToast,
+  waitForToastsToClear,
 } from '../helpers.js';
 import { registerRetryHooks } from '../db-snapshot.js';
 import { newContext, docShot } from '../docs-shots.js';
@@ -235,12 +236,8 @@ test('can configure RBAC permissions for testuser', async () => {
     timeout: 5_000,
   });
 
-  // Wait for the "Revoked role from user" toast to clear before clicking the modal close button,
-  // otherwise it sits over .btn-close and intercepts pointer events. Wait on .v-toast__item (removed
-  // on dismiss), not .v-toast: the latter are two permanent containers, so it would be a strict-mode
-  // violation and could never detach. Don't move the mouse onto the toast while waiting - hovering
-  // pauses its auto-dismiss timer.
-  await expect(page.locator('.v-toast__item')).toHaveCount(0, { timeout: 10_000 });
+  // The "Revoked role from user" toast sits over .btn-close and intercepts pointer events
+  await waitForToastsToClear(page);
   await page.locator('.modal.show .modal-header .btn-close').click();
   await waitForModalClosed(page);
 });
@@ -506,7 +503,7 @@ test('can change JWT Token Lifetime and submit successfully', async () => {
     ).toBe(true);
   }).toPass({ timeout: 30_000 });
   // Let the toasts clear so nothing leaks into the next test.
-  await expect(page.locator('.v-toast__item')).toHaveCount(0, { timeout: 15_000 });
+  await waitForToastsToClear(page);
 
   // The restore must really have been saved: later specs assume the default lifetime.
   await page.reload();

@@ -26,7 +26,14 @@ export function spawnServer(configPath: string, stdio: StdioOptions): ChildProce
     stdio,
     // Every E2E run otherwise starts a real TelemetryService that would phone home to the
     // live collector — CI and local runs alike, since this isn't set anywhere by default.
-    env: { ...process.env, ...profile, DIGISCRIPT_TELEMETRY: '0' },
+    // The checkpoint interval is shortened so a test of failing draft backups need not
+    // wait out the default
+    env: {
+      ...process.env,
+      ...profile,
+      DIGISCRIPT_TELEMETRY: '0',
+      DIGISCRIPT_CHECKPOINT_INTERVAL: '5',
+    },
   });
 }
 
