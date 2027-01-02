@@ -1412,12 +1412,14 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
         try:
             room = await room_manager.get_or_create_room(revision_id)
         except BrokenScriptError as exc:
-            get_logger().error(f"Not opening revision {revision_id}: {exc}")
+            get_logger().error(
+                f"Not opening revision {revision_id}: {exc} ({exc.problem})"
+            )
             await self.write_message(
                 {
                     "OP": "NOOP",
                     "ACTION": "COLLAB_ERROR",
-                    "DATA": {"error": str(exc)},
+                    "DATA": {"error": str(exc), "broken_script": True},
                 }
             )
             return

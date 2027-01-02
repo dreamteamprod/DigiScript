@@ -86,33 +86,37 @@
           >
             Ready
           </BBadge>
-          <div v-else data-testid="revision-live-not-ready">
-            <BBadge variant="danger">Not ready</BBadge>
-            <ul class="live-problems list-unstyled">
-              <li v-for="(problem, index) in data.item.live_problems" :key="index">
-                {{ problem.message }}
-              </li>
-            </ul>
-          </div>
+          <BButton
+            v-else
+            size="sm"
+            variant="danger"
+            class="text-nowrap"
+            data-testid="revision-live-not-ready"
+            @click="showProblems(data.item.id)"
+          >
+            Not ready - {{ data.item.live_problems.length }}
+            {{ data.item.live_problems.length === 1 ? 'problem' : 'problems' }}
+          </BButton>
         </template>
       </template>
       <template #cell(btn)="data">
-        <!-- Outside the group below, which revision 1 does not have -->
-        <BButton
-          v-if="systemStore.isScriptEditor && isRepairable(data.item)"
-          variant="info"
-          class="me-2"
-          data-testid="revision-fix"
-          :disabled="Boolean(data.item.has_draft)"
-          :title="
-            data.item.has_draft ? 'This revision has an unsaved collaborative draft' : undefined
-          "
-          :to="{ name: 'show-config-script-repair', params: { revisionId: data.item.id } }"
+        <BButtonGroup
+          v-if="systemStore.isScriptEditor && (data.item.revision !== 1 || isRepairable(data.item))"
         >
-          Fix
-        </BButton>
-        <BButtonGroup v-if="systemStore.isScriptEditor && data.item.revision !== 1">
           <BButton
+            v-if="isRepairable(data.item)"
+            variant="info"
+            data-testid="revision-fix"
+            :disabled="Boolean(data.item.has_draft)"
+            :title="
+              data.item.has_draft ? 'This revision has an unsaved collaborative draft' : undefined
+            "
+            :to="{ name: 'show-config-script-repair', params: { revisionId: data.item.id } }"
+          >
+            Fix
+          </BButton>
+          <BButton
+            v-if="data.item.revision !== 1"
             variant="warning"
             :disabled="
               !canChangeRevisions ||
@@ -127,6 +131,7 @@
             Edit
           </BButton>
           <BButton
+            v-if="data.item.revision !== 1"
             variant="danger"
             :disabled="
               !canChangeRevisions ||
@@ -166,6 +171,12 @@
         </BTr>
       </template>
     </BTable>
+
+    <ReadinessProblemsModal
+      v-model="problemsShown"
+      :problems="problemsRevision?.live_problems ?? []"
+      :title="`Revision ${problemsRevision?.revision ?? ''} isn't ready`"
+    />
 
     <BModal
       ref="newRevisionModal"
@@ -261,6 +272,7 @@ import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
 import type { ScriptRevision } from '@/types/api/script';
 import RevisionGraph from './RevisionGraph.vue';
+import ReadinessProblemsModal from './ReadinessProblemsModal.vue';
 import RevisionDetailModal from './RevisionDetailModal.vue';
 
 const showStore = useShowStore();
@@ -363,6 +375,17 @@ function rowLockedReason(item: ScriptRevision): string | null {
 function isRepairable(item: ScriptRevision): boolean {
   const problems = item.live_problems ?? [];
   return problems.length > 0 && problems.every((problem) => problem.fixable);
+}
+
+const problemsShown = ref(false);
+const problemsRevisionId = ref<number | null>(null);
+const problemsRevision = computed(() =>
+  showStore.scriptRevisions.find((r) => r.id === problemsRevisionId.value)
+);
+
+function showProblems(revisionId: number): void {
+  problemsRevisionId.value = revisionId;
+  problemsShown.value = true;
 }
 
 function resetNewRevForm(event?: BvTriggerableEvent): void {
@@ -525,10 +548,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.live-problems {
-  margin: 0.25rem 0 0;
-  font-size: 0.8125rem;
-}
 .collapsed-card :deep(.card-body) {
   padding: 0;
 }

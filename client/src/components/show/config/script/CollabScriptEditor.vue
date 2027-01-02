@@ -188,12 +188,24 @@
     />
 
     <BAlert :model-value="joinFailed" variant="danger" class="mt-3">
-      <div class="d-flex justify-content-between align-items-center">
-        <span>
-          Could not open the script draft.
-          <template v-if="draftStore.lastCollabError">{{ draftStore.lastCollabError }}</template>
-        </span>
-        <BButton size="sm" variant="outline-danger" @click="retryJoin">Retry</BButton>
+      <div class="d-flex w-100 justify-content-between align-items-center gap-3">
+        <template v-if="draftStore.scriptBroken">
+          <span data-testid="script-broken">
+            This script needs repair before it can be edited.
+          </span>
+          <BButton size="sm" variant="link" class="btn-alert-action" @click="goToRepair">
+            Go to Revisions
+          </BButton>
+        </template>
+        <template v-else>
+          <span>
+            Could not open the script draft.
+            <template v-if="draftStore.lastCollabError">{{ draftStore.lastCollabError }}</template>
+          </span>
+          <BButton size="sm" variant="link" class="btn-alert-action" @click="retryJoin">
+            Retry
+          </BButton>
+        </template>
       </div>
     </BAlert>
 
@@ -268,13 +280,14 @@
           </template>
         </template>
         <template v-else>
-          <BAlert :model-value="scriptStore.failedPages.includes(currentPage)" variant="danger">
-            {{
-              scriptStore.damagedPages.includes(currentPage)
-                ? damagedPageMessage(currentPage)
-                : `Unable to load page ${currentPage}.`
-            }}
-          </BAlert>
+          <PageLoadAlert
+            v-if="
+              scriptStore.failedPages.includes(currentPage) &&
+              !(joinFailed && draftStore.scriptBroken)
+            "
+            :page="currentPage"
+            :damaged="scriptStore.damagedPages.includes(currentPage)"
+          />
           <ScriptLineViewer
             v-for="(line, index) in viewerLines"
             :key="`page_${currentPage}_line_${index}`"
@@ -398,7 +411,8 @@ import { useLeaveWarning } from '@/composables/useLeaveWarning';
 import { useConfirm } from '@/composables/useConfirm';
 import log from 'loglevel';
 import { toast } from '@/js/toast';
-import { damagedPageMessage } from '@/js/damagedPage';
+import PageLoadAlert from './PageLoadAlert.vue';
+import { useRouter } from 'vue-router';
 import { snapshotPagesToScriptLines } from '@/js/yjs/draftAdapter';
 import { firstInvalidDraftLine } from '@/js/scriptDraftValidation';
 import { lineTypeLabel } from '@/js/lineTypeLabels';
@@ -439,6 +453,7 @@ const systemStore = useSystemStore();
 const scriptStore = useScriptStore();
 const scriptConfigStore = useScriptConfigStore();
 const draftStore = useScriptDraftStore();
+const router = useRouter();
 const userStore = useUserStore();
 const wsStore = useWebSocketStore();
 const { sendObj } = useWebSocket();
@@ -1021,11 +1036,9 @@ function insertLineAt(index: number, lineType: LineType): void {
 async function loadViewerPage(page: number): Promise<void> {
   if (page > 1) await scriptStore.loadScriptPage(page - 1);
   if (!(await scriptStore.loadScriptPage(page))) {
-    toast.error(
-      scriptStore.damagedPages.includes(page)
-        ? damagedPageMessage(page)
-        : `Unable to load page ${page}. Please try again.`
-    );
+    // A damaged page says so where its lines would be
+    if (scriptStore.damagedPages.includes(page)) return;
+    toast.error(`Unable to load page ${page}. Please try again.`);
   }
 }
 
@@ -1200,6 +1213,12 @@ function stopEditing(): void {
     return;
   }
   stopEditingModal.value?.show();
+}
+
+/** Repair is refused while this window is editing, so editing is stopped on the way. */
+function goToRepair(): void {
+  sendStop();
+  void router.push({ name: 'show-config-script-revisions' });
 }
 
 function keepDraftAndStop(): void {

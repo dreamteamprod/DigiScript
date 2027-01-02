@@ -401,7 +401,7 @@ describe('ScriptEditor', () => {
       await press(w, text);
 
       expect(w.text()).toContain('Current Page: 2');
-      expect(w.text()).toContain('Page 2 is damaged');
+      expect(w.text()).toContain("Page 2 can't be loaded");
     });
 
     it('shows a viewer the page once it has been fetched again', async () => {
@@ -413,7 +413,7 @@ describe('ScriptEditor', () => {
       seedSavedPage(2, [makeLine(5)]);
       await flushPromises();
 
-      expect(w.text()).not.toContain('Page 2 is damaged');
+      expect(w.text()).not.toContain("Page 2 can't be loaded");
       expect(useScriptConfigStore().tmpScript['2']).toEqual([makeLine(5)]);
     });
   });

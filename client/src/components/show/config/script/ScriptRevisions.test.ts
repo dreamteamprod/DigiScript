@@ -159,12 +159,25 @@ describe('ScriptRevisions', () => {
       expect(button(w, 'Fix')).toBeUndefined();
     });
 
-    it('lists the problems, and offers to fix revision 1', async () => {
+    it('counts the problems in a button, and lists them only once it is pressed', async () => {
+      const problems = Array.from({ length: 50 }, (_, i) => ({
+        ...problem,
+        message: `Problem ${i}`,
+      }));
+      const w = await mountWith(makeRevision({ live_problems: problems }));
+
+      const cell = w.find('[data-testid="revision-live-not-ready"]');
+      expect(cell.text()).toBe('Not ready - 50 problems');
+      await cell.trigger('click');
+
+      expect(w.find('[data-testid="readiness-problems"]').findAll('li')).toHaveLength(50);
+    });
+
+    it('offers to fix revision 1', async () => {
       const w = await mountWith(makeRevision({ id: 7, revision: 1, live_problems: [problem] }));
 
       const cell = w.find('[data-testid="revision-live-not-ready"]');
-      expect(cell.text()).toContain('Not ready');
-      expect(cell.text()).toContain('Page 1 is out of order');
+      expect(cell.text()).toBe('Not ready - 1 problem');
       const fix = w
         .findAllComponents(bootstrapStubs.BButton)
         .find((b) => b.text().trim() === 'Fix');

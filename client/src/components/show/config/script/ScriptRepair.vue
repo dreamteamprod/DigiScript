@@ -9,7 +9,9 @@
 
     <BAlert v-if="loadError" variant="danger" :model-value="true" data-testid="repair-load-error">
       {{ loadError }}
-      <BButton variant="outline-light" size="sm" class="ms-2" @click="refresh">Retry</BButton>
+      <BButton variant="link" size="sm" class="btn-alert-action ms-2" @click="refresh"
+        >Retry</BButton
+      >
     </BAlert>
 
     <div v-if="loading && !summary" class="text-center py-5"><BSpinner label="Loading" /></div>
@@ -24,13 +26,22 @@
         This revision is ready for a live show.
       </BAlert>
       <template v-else>
-        <h5 class="text-start">Problems</h5>
-        <ul class="text-start" data-testid="repair-problems">
-          <li v-for="(problem, index) in summary.problems" :key="index" class="mb-1">
-            {{ problem.message }}
-            <div v-if="problem.advice" class="text-muted small">{{ problem.advice }}</div>
-          </li>
-        </ul>
+        <div class="d-flex align-items-center gap-3 mb-2">
+          <span data-testid="repair-count">{{ problemCount }}</span>
+          <BButton
+            size="sm"
+            variant="outline-info"
+            data-testid="repair-view-all"
+            @click="problemsShown = true"
+          >
+            View all
+          </BButton>
+        </div>
+        <ReadinessProblemsModal
+          v-model="problemsShown"
+          :problems="summary.problems"
+          :title="`Revision ${revisionNumber} isn't ready`"
+        />
 
         <BAlert
           v-if="!summary.fixable"
@@ -49,36 +60,70 @@
           {{ lockMessage }}
           <BButton
             v-if="lock === 'refused' || lock === 'lost'"
-            variant="outline-light"
+            variant="link"
             size="sm"
-            class="ms-2"
+            class="btn-alert-action ms-2"
             @click="retryLock"
           >
             Try again
           </BButton>
         </BAlert>
 
-        <BButtonGroup v-if="summary.fixable" class="mb-3">
+        <div
+          v-if="summary.fixable"
+          class="d-flex justify-content-center align-items-center gap-2 mb-3"
+        >
           <BButton
-            v-for="number in summary.pages"
-            :key="number"
-            :variant="number === page ? 'success' : 'outline-success'"
-            :data-testid="`repair-page-${number}`"
-            :disabled="!lockHeld || saving"
-            @click="selectPage(number)"
+            size="sm"
+            variant="outline-success"
+            data-testid="repair-page-prev"
+            :disabled="!lockHeld || saving || pageIndex <= 0"
+            @click="selectPage(summary.pages[pageIndex - 1])"
           >
-            Page {{ number }}
+            Previous
           </BButton>
-        </BButtonGroup>
+          <BDropdown
+            size="sm"
+            variant="success"
+            menu-class="repair-page-menu"
+            data-testid="repair-page-select"
+            :text="pageLabel"
+            :disabled="!lockHeld || saving"
+          >
+            <BDropdownItemButton
+              v-for="number in summary.pages"
+              :key="number"
+              :active="number === page"
+              @click="selectPage(number)"
+            >
+              Page {{ number }}
+            </BDropdownItemButton>
+          </BDropdown>
+          <BButton
+            size="sm"
+            variant="outline-success"
+            data-testid="repair-page-next"
+            :disabled="!lockHeld || saving || pageIndex >= summary.pages.length - 1"
+            @click="selectPage(summary.pages[pageIndex + 1])"
+          >
+            Next
+          </BButton>
+        </div>
+        <ul v-if="pageProblems.length" class="text-start" data-testid="repair-problems">
+          <li v-for="(problem, index) in pageProblems" :key="index" class="mb-1">
+            {{ problem.message }}
+            <div v-if="problem.advice" class="text-muted small">{{ problem.advice }}</div>
+          </li>
+        </ul>
       </template>
 
       <BAlert v-if="saveError" variant="danger" :model-value="true" data-testid="repair-save-error">
         {{ saveError }}
         <BButton
           v-if="outcomeUnknown"
-          variant="outline-light"
+          variant="link"
           size="sm"
-          class="ms-2"
+          class="btn-alert-action ms-2"
           @click="discardAndReload"
         >
           Reload the page
@@ -93,24 +138,29 @@
         >
           There are no gaps on this page. If it reads correctly, save it.
         </p>
-        <div v-if="previousLine" class="repair-context" data-testid="repair-context-before">
+        <div v-if="previousLine" class="repair-context" data-testid="repair-context-before" inert>
           <div class="repair-context-label">Last line of page {{ previousLine.page }}</div>
-          <ScriptLineViewer
-            :line-index="0"
-            :line="previousLine"
-            :page="[previousLine]"
-            :acts="showStore.actList"
-            :scenes="showStore.sceneList"
-            :characters="showStore.characterList"
-            :character-groups="showStore.characterGroupList"
-            :previous-line="null"
-            :can-edit="false"
-            :line-part-cuts="[]"
-            :stage-direction-styles="scriptStore.stageDirectionStyles"
-            :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
-            no-select
-            ignore-cut-mode
-          />
+          <div class="d-flex gap-2">
+            <div class="flex-grow-1 min-width-0">
+              <ScriptLineViewer
+                :line-index="0"
+                :line="previousLine"
+                :page="[previousLine]"
+                :acts="showStore.actList"
+                :scenes="showStore.sceneList"
+                :characters="showStore.characterList"
+                :character-groups="showStore.characterGroupList"
+                :previous-line="null"
+                :can-edit="canEdit"
+                :line-part-cuts="[]"
+                :stage-direction-styles="scriptStore.stageDirectionStyles"
+                :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
+                no-select
+                ignore-cut-mode
+              />
+            </div>
+            <div class="repair-actions-column" />
+          </div>
         </div>
         <template v-for="(row, index) in rows" :key="row.key">
           <div v-if="isBreak(index)" class="repair-break" data-testid="repair-break" role="note">
@@ -157,59 +207,66 @@
                 @edit-line="editing.add(row.key)"
               />
             </div>
-            <BButtonGroup v-if="canEdit" size="sm" class="repair-line-actions">
-              <BButton
-                variant="outline-light"
-                :disabled="index === 0"
-                :aria-label="`Move line ${index + 1} up`"
-                title="Move up"
-                data-testid="repair-move-up"
-                @click="move(index, -1)"
-              >
-                <IMdiChevronUp />
-              </BButton>
-              <BButton
-                variant="outline-light"
-                :disabled="index === rows.length - 1"
-                :aria-label="`Move line ${index + 1} down`"
-                title="Move down"
-                data-testid="repair-move-down"
-                @click="move(index, 1)"
-              >
-                <IMdiChevronDown />
-              </BButton>
-              <BButton
-                variant="outline-danger"
-                :aria-label="`Delete line ${index + 1}`"
-                title="Delete line"
-                data-testid="repair-delete"
-                @click="deleteLine(row.key)"
-              >
-                <IMdiTrashCan />
-              </BButton>
-            </BButtonGroup>
+            <div class="repair-actions-column">
+              <BButtonGroup v-if="canEdit" size="sm" class="repair-line-actions">
+                <BButton
+                  variant="outline-light"
+                  :disabled="index === 0"
+                  :aria-label="`Move line ${index + 1} up`"
+                  title="Move up"
+                  data-testid="repair-move-up"
+                  @click="move(index, -1)"
+                >
+                  <IMdiChevronUp />
+                </BButton>
+                <BButton
+                  variant="outline-light"
+                  :disabled="index === rows.length - 1"
+                  :aria-label="`Move line ${index + 1} down`"
+                  title="Move down"
+                  data-testid="repair-move-down"
+                  @click="move(index, 1)"
+                >
+                  <IMdiChevronDown />
+                </BButton>
+                <BButton
+                  variant="outline-danger"
+                  :aria-label="`Delete line ${index + 1}`"
+                  title="Delete line"
+                  data-testid="repair-delete"
+                  @click="deleteLine(row.key)"
+                >
+                  <IMdiTrashCan />
+                </BButton>
+              </BButtonGroup>
+            </div>
           </div>
           <div v-if="index < rows.length - 1" class="repair-line-spacer" aria-hidden="true" />
         </template>
 
-        <div v-if="nextLine" class="repair-context" data-testid="repair-context-after">
+        <div v-if="nextLine" class="repair-context" data-testid="repair-context-after" inert>
           <div class="repair-context-label">First line of page {{ nextLine.page }}</div>
-          <ScriptLineViewer
-            :line-index="0"
-            :line="nextLine"
-            :page="[nextLine]"
-            :acts="showStore.actList"
-            :scenes="showStore.sceneList"
-            :characters="showStore.characterList"
-            :character-groups="showStore.characterGroupList"
-            :previous-line="null"
-            :can-edit="false"
-            :line-part-cuts="[]"
-            :stage-direction-styles="scriptStore.stageDirectionStyles"
-            :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
-            no-select
-            ignore-cut-mode
-          />
+          <div class="d-flex gap-2">
+            <div class="flex-grow-1 min-width-0">
+              <ScriptLineViewer
+                :line-index="0"
+                :line="nextLine"
+                :page="[nextLine]"
+                :acts="showStore.actList"
+                :scenes="showStore.sceneList"
+                :characters="showStore.characterList"
+                :character-groups="showStore.characterGroupList"
+                :previous-line="null"
+                :can-edit="canEdit"
+                :line-part-cuts="[]"
+                :stage-direction-styles="scriptStore.stageDirectionStyles"
+                :stage-direction-style-overrides="userStore.stageDirectionStyleOverrides"
+                no-select
+                ignore-cut-mode
+              />
+            </div>
+            <div class="repair-actions-column" />
+          </div>
         </div>
 
         <div class="d-flex justify-content-end align-items-center gap-2 my-3">
@@ -246,6 +303,7 @@ import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
 import ScriptLineEditor from './ScriptLineEditor.vue';
 import ScriptLineViewer from './ScriptLineViewer.vue';
+import ReadinessProblemsModal from './ReadinessProblemsModal.vue';
 import type { RepairPage, RepairSummary, ScriptLine } from '@/types/api/script';
 
 const props = defineProps<{ revisionId: number }>();
@@ -288,6 +346,27 @@ let pageRequest = 0;
 const revisionNumber = computed(
   () => showStore.scriptRevisionById(props.revisionId)?.revision ?? ''
 );
+const problemsShown = ref(false);
+const pageIndex = computed(() =>
+  page.value === null ? -1 : (summary.value?.pages.indexOf(page.value) ?? -1)
+);
+/** Only those of the page in view, so the list stays short however many there are. */
+const pageProblems = computed(() =>
+  page.value === null
+    ? []
+    : (summary.value?.problems.filter((problem) => problem.pages.includes(page.value!)) ?? [])
+);
+const pageLabel = computed(() =>
+  page.value === null
+    ? 'Choose a page'
+    : `Page ${page.value} (${pageIndex.value + 1} of ${summary.value?.pages.length} to fix)`
+);
+const problemCount = computed(() => {
+  const problems = summary.value?.problems.length ?? 0;
+  const pages = summary.value?.pages.length ?? 0;
+  const count = `${problems} ${problems === 1 ? 'problem' : 'problems'}`;
+  return pages ? `${count} on ${pages} ${pages === 1 ? 'page' : 'pages'}` : count;
+});
 const pageLines = computed(() => rows.value.map((row) => row.line));
 const recentLines = computed(() => ({ [String(page.value)]: pageLines.value }));
 
@@ -668,10 +747,19 @@ onUnmounted(releaseLock);
   height: 1.5rem;
   padding: 0 0.4rem;
 }
+:deep(.repair-page-menu) {
+  max-height: 20rem;
+  overflow-y: auto;
+}
+.repair-actions-column {
+  flex: 0 0 6rem;
+  text-align: right;
+}
 .repair-context {
   margin: 0.5rem 0;
   padding: 0.25rem 0;
-  border: 1px dashed var(--bs-gray-600);
+  /* An outline takes no width, where a border would shift the text inside it */
+  outline: 1px dashed var(--bs-gray-600);
   border-radius: 0.375rem;
   opacity: 0.65;
 }
@@ -679,8 +767,10 @@ onUnmounted(releaseLock);
   font-size: 0.8125rem;
   text-align: center;
 }
-/* A neighbour's position on its own page isn't known here */
-.repair-context :deep(.line-number) {
+/* A neighbour is laid out as the page's own lines are, so that its text lines up with
+   theirs, but shows neither its position, which isn't known here, nor a way to edit */
+.repair-context :deep(.line-number),
+.repair-context :deep(.line-edit-trigger) {
   visibility: hidden;
 }
 .repair-break {

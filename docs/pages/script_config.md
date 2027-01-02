@@ -298,24 +298,26 @@ A script is checked before it can be used in a live show, so that a fault is fou
 - the lines follow one another in a single unbroken order, from the first line of the script to the last, without going back to an earlier page;
 - every stored value of each line can be read.
 
-Empty pages and an empty script are allowed. The result is shown in the **Live** column of the Revisions tab, and **Start Session** is refused, with the reason, if the current revision is not ready. A compiled copy is not made of a revision which is not ready.
+Empty pages and an empty script are allowed. The result is shown in the **Live** column of the Revisions tab, and **Start Session** is refused if the current revision is not ready. A revision which is not ready shows **Not ready** with the number of problems: click it to list them. A compiled copy is not made of a revision which is not ready.
 
 The script editors stop new faults being saved, so a revision is normally only unready because of data saved by an older version of DigiScript. When DigiScript is upgraded it repairs the revisions where the correct order can be worked out. If a session is live during an upgrade on a revision which is not ready, the session is ended and the reason is written to the server log.
 
 #### Broken Line Order
 
-DigiScript stores which line follows which across the whole script. If that order is broken, DigiScript cannot know the right order for you, so it lists the problems and you fix them.
+DigiScript stores which line follows which across the whole script. If that order is broken, DigiScript cannot know the right order for you, so it shows you the problems and you fix them.
 
 In the example below, the lines of page 3 have lost their order, and page 5 is no longer linked to page 4.
 
 To repair a revision:
 
 1. To keep a copy of the script as it is, create a new revision first. The new revision has the same faults, and you can repair either one.
-2. On the **Revisions** tab, click **Fix** beside the revision. It does not need to be the current one. If you are editing the script, click **Stop Editing** first.
+2. On the **Revisions** tab, click the **Not ready** button to see every problem, then close the list and click **Fix** beside the revision. It does not need to be the current one. If you are editing the script, click **Stop Editing** first.
 
    ![](../images/config_show/script_revision_not_ready.png)
 
-3. The repair page lists each problem and what to do about it, and opens the first page to save. The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **The stored order doesn't say what follows here**. The greyed lines above and below are the end of the page before and the start of the page after.
+   ![](../images/config_show/script_revision_problems.png)
+
+3. The repair page opens the first page to save, and lists that page's problems with what to do about each. **Previous**, **Next** and the page menu move between the pages with problems, and **View all** lists every problem. The lines are shown in the best order which can be worked out from what is stored. Where nothing says what comes next, a divider reads **The stored order doesn't say what follows here**. The greyed lines above and below are the end of the page before and the start of the page after.
 
    ![](../images/config_show/script_repair.png)
 
@@ -332,7 +334,7 @@ To repair a revision:
 
    ![](../images/config_show/script_repair_ready.png)
 
-The revision is ready once no problems are listed. Saving one page can change what is listed for the pages next to it.
+The revision is ready once no problems are left. Saving one page can change the problems of the pages next to it.
 
 Check the order carefully, especially at each divider. Where the stored order says nothing at all, the lines are roughly in the order they were created, which may not be the order of the script.
 

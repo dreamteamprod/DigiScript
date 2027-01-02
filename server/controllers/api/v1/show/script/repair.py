@@ -39,7 +39,6 @@ from utils.script.line_helpers import (
 from utils.script.line_order import LineOrderError
 from utils.script.readiness import (
     Problem,
-    describe,
     pages_to_save,
     revision_problems,
 )
@@ -166,7 +165,7 @@ class ScriptRepairController(BaseAPIController):
             return None
         if not all(problem.fixable for problem in problems):
             self._refuse(
-                409, f"This revision can't be repaired here: {describe(problems)}"
+                409, "This revision can't be repaired here. See the Revisions tab."
             )
             return None
         return problems

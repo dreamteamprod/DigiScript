@@ -169,8 +169,7 @@ class TestSessionStartReadiness(DigiScriptTestCase):
 
         self.assertEqual(409, response.code)
         self.assertEqual(
-            "Revision 1 isn't ready for a live show: 1 line on page 1 has no page "
-            "number. Fix it on the Revisions tab.",
+            "Revision 1 isn't ready for a live show. See the Revisions tab.",
             tornado.escape.json_decode(response.body)["message"],
         )
         self.assertIsNone(self._current_session())

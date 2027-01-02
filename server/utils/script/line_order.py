@@ -258,8 +258,6 @@ def check_revision(session: Session, revision_id: int) -> None:
     )
     if problem:
         raise BrokenScriptError(
-            f"The line order of this script is broken: {problem}. Nothing has been "
-            "changed, but it can't be edited collaboratively until this is fixed. Use "
-            "Fix on the Revisions tab to repair it.",
+            "The line order of this script is broken. Use Fix on the Revisions tab.",
             problem,
         )

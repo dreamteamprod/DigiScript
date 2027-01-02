@@ -9,7 +9,7 @@ from models.session import Interval, Session, ShowSession
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import IntervalSchema, ShowSessionSchema
-from utils.script.readiness import describe, revision_problems
+from utils.script.readiness import revision_problems
 from utils.web.base_controller import BaseAPIController
 from utils.web.json_body import get_json_object
 from utils.web.route import ApiRoute, ApiVersion
@@ -156,8 +156,8 @@ class SessionStartController(BaseAPIController):
         problems = revision_problems(session, [revision.id])[revision.id]
         if problems:
             return 409, (
-                f"Revision {revision.revision} isn't ready for a live show: "
-                f"{describe(problems)}. Fix it on the Revisions tab."
+                f"Revision {revision.revision} isn't ready for a live show. "
+                "See the Revisions tab."
             )
         return None, None
 

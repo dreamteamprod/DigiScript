@@ -152,7 +152,7 @@ for (const [editor, path] of [
     );
     await tab.goto(`${UI_BASE}/show-config/${path}`);
     await waitForAppReady(tab);
-    const failed = tab.getByRole('alert').filter({ hasText: 'Page 1 is damaged' });
+    const failed = tab.getByRole('alert').filter({ hasText: "Page 1 can't be loaded" });
     await expect(failed).toBeVisible({ timeout: 15_000 });
 
     await tab.getByRole('button', { name: 'Next Page' }).click();
@@ -283,7 +283,7 @@ test('the broken page is put in order on the repair page', async () => {
   await page.goto(`${UI_BASE}/show-config/script-revisions`);
   await waitForAppReady(page);
   const unready = page.getByTestId('revision-live-not-ready');
-  await expect(unready).toContainText("The script doesn't record the full order of page 3");
+  await expect(unready).toHaveText('Not ready - 2 problems');
   await docShot(page, 'config_show/script_revision_not_ready', {
     fixText: [
       {
@@ -296,6 +296,14 @@ test('the broken page is put in order on the repair page', async () => {
       },
     ],
   });
+
+  await unready.click();
+  const problems = page.getByTestId('readiness-problems');
+  await expect(problems).toContainText("The script doesn't record the full order of page 3");
+  await expect(problems).toBeVisible();
+  await docShot(page, 'config_show/script_revision_problems');
+  await page.keyboard.press('Escape');
+  await expect(problems).toBeHidden();
 
   await page.getByTestId('revision-fix').click();
   await expectRepairOrder([a, b, d, e, c]);

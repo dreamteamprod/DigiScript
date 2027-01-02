@@ -188,7 +188,7 @@ describe('ScriptRepair', () => {
     const w = await mountRepair();
 
     expect(sendObj).toHaveBeenCalledWith({ OP: 'REQUEST_SCRIPT_EDIT', DATA: { repair: true } });
-    expect(w.find('[data-testid="repair-problems"]').text()).toContain('Page 2 is out of order');
+    expect(w.find('[data-testid="repair-count"]').text()).toBe('1 problem on 1 page');
     expect(pageRequests).toBe(0);
 
     await grantLock();
@@ -258,19 +258,32 @@ describe('ScriptRepair', () => {
     expect(w.find('[data-testid="repair-no-gaps"]').exists()).toBe(shown);
   });
 
+  it('stays short however many pages need saving', async () => {
+    const pages = Array.from({ length: 100 }, (_, i) => i + 2);
+    summary = { ...unready, pages, problems: pages.map((n) => ({ ...problem, pages: [n] })) };
+
+    const w = await mountLocked();
+
+    expect(w.find('[data-testid="repair-count"]').text()).toBe('100 problems on 100 pages');
+    expect(w.findAll('[data-testid="repair-problems"] li')).toHaveLength(1);
+    await w.find('[data-testid="repair-page-next"]').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(fetch).mock.calls.at(-1)![0]).toContain('page=3');
+  });
+
   it('offers no way to add a line', async () => {
     const w = await mountLocked();
 
     const labels = w.findAll('button').map((button) => button.text());
     expect(labels.filter((label) => label.includes('Add'))).toEqual([]);
-    await w.find('.line-edit-trigger').trigger('click');
+    await w.find('[data-testid="repair-line"] .line-edit-trigger').trigger('click');
     expect(w.findComponent(EditorStub).props('noAddLine')).toBe(true);
   });
 
   it('lists an edited line as updated', async () => {
     const w = await mountLocked();
 
-    await w.find('.line-edit-trigger').trigger('click');
+    await w.find('[data-testid="repair-line"] .line-edit-trigger').trigger('click');
     const editor = w.findComponent(EditorStub);
     expect(editor.props('previousLine')).toMatchObject({ id: 9 });
     expect(editor.props('nextLine')).toMatchObject({ id: 11 });
@@ -391,7 +404,7 @@ describe('ScriptRepair', () => {
 
     await grantLock();
 
-    expect(w.find('.line-edit-trigger').exists()).toBe(false);
+    expect(w.find('[data-testid="repair-line"] .line-edit-trigger').exists()).toBe(false);
     expect(save(w).attributes('disabled')).toBeDefined();
     arrive(json(summary));
   });

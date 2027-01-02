@@ -12,6 +12,8 @@ export interface RoomMembersMessage {
 
 export interface CollabErrorMessage {
   error: string;
+  /** The script's line order is broken, so the room can't be opened until it is repaired. */
+  broken_script?: boolean;
 }
 
 export interface CollabWarningMessage {

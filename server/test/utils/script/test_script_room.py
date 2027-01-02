@@ -2587,11 +2587,11 @@ class TestRoomManagerBrokenLineOrder(_ScriptTestSetup):
             await RoomManager(self._app).get_or_create_room(self.revision_id)
 
         self.assertEqual(
-            f"The line order of this script is broken: {message}. Nothing has been "
-            "changed, but it can't be edited collaboratively until this is fixed. Use "
-            "Fix on the Revisions tab to repair it.",
+            "The line order of this script is broken. Use Fix on the Revisions tab.",
             str(raised.exception),
         )
+        # The detail, which can run to many pages, is for the log
+        self.assertEqual(message, raised.exception.problem)
         self.assertEqual(before, self._links())
 
     def _store_empty_draft(self):

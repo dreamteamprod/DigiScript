@@ -61,3 +61,24 @@ body {
   width: 100%;
   text-align: center;
 }
+
+// The one action offered in an alert. Bootstrap's own outline and light buttons are
+// grey in this theme, which can barely be seen on a coloured alert.
+.alert .btn.btn-alert-action {
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid #fff;
+  color: #fff;
+  text-decoration: none;
+
+  &:hover,
+  &:focus-visible {
+    background: #fff;
+    color: #222;
+  }
+}
+
+// BAlert shrinks its body to its content, which would leave the action beside the text
+.alert .alert-body:has(.btn-alert-action) {
+  flex: 1;
+}

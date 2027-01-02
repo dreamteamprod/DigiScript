@@ -37,17 +37,14 @@
       </output>
       <output v-if="notice" class="cue-banner">{{ notice }}</output>
 
-      <div v-if="pageFailed" class="cue-page-error" role="alert">
-        <p>{{ pageErrorText }}</p>
-        <button
-          type="button"
-          class="btn btn-outline-light"
-          :disabled="changingPage"
-          @click="retryPage"
-        >
-          Retry
-        </button>
-      </div>
+      <PageLoadAlert
+        v-if="pageFailed"
+        :page="currentEditPage"
+        :damaged="scriptStore.damagedPages.includes(currentEditPage)"
+        :busy="changingPage"
+        retryable
+        @retry="retryPage"
+      />
 
       <BRow class="script-row cue-colhead">
         <BCol cols="3">Cues</BCol>
@@ -112,6 +109,7 @@ import log from 'loglevel';
 import type { BModal } from 'bootstrap-vue-next';
 import CueEmptyState from '@/components/show/config/cues/CueEmptyState.vue';
 import CueToolbar from '@/components/show/config/cues/CueToolbar.vue';
+import PageLoadAlert from '@/components/show/config/script/PageLoadAlert.vue';
 import ScriptLineCueEditor from '@/components/show/config/cues/ScriptLineCueEditor.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { useCueDisplay } from '@/composables/useCueDisplay';
@@ -200,11 +198,6 @@ function readStoredPage(): string | null {
 const loadError = ref(false);
 /** Also true when a reload fails under the editor, such as after a revision change. */
 const pageFailed = computed(() => scriptStore.failedPages.includes(currentEditPage.value));
-const pageErrorText = computed(() =>
-  scriptStore.damagedPages.includes(currentEditPage.value)
-    ? damagedPageMessage(currentEditPage.value)
-    : `Unable to load page ${currentEditPage.value}.`
-);
 
 /** Keep a page number inside the script (a remembered or typed page can be past its end now). */
 function clampPage(pageNo: number): number {
@@ -299,6 +292,8 @@ async function goToPageInner(pageNo: number): Promise<boolean> {
 }
 
 function pageFailureToast(page: number): void {
+  // The page being looked at already says so where its lines would be
+  if (page === currentEditPage.value && scriptStore.damagedPages.includes(page)) return;
   toast.error(
     scriptStore.damagedPages.includes(page)
       ? damagedPageMessage(page)
@@ -572,7 +567,6 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
-.cue-page-error,
 .cue-load-error {
   max-width: 560px;
   margin: 32px auto;
