@@ -3,6 +3,7 @@ import { detailedDiff } from 'deep-object-diff';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { useWebSocketStore } from '@/stores/websocket';
 import type { ScriptLine, PageStatus } from '@/types/api/script';
 
 /**
@@ -76,6 +77,13 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     lineKeys: {} as Record<string, string[]>,
     editStatus: { canRequestEdit: false, currentEditor: null } as EditStatus,
     cutMode: false,
+    // Progress of the classic editor's page save, or null when none is running. Held here
+    // because a save outlives the editor which started it, and a reopened editor must not
+    // change the pages it is still working through.
+    pageSave: null as { page: number; total: number } | null,
+    // Set when a failed page save must not be repeated without the user. Held here as the
+    // unsaved pages are, so that a reopened editor does not send them again by itself
+    autosavePaused: null as null | 'rejected' | 'unknown',
     // Collab model fields, kept alongside the old single-editor editStatus above
     // rather than in the newer scriptDraft store, since GET_SCRIPT_CONFIG_STATUS can
     // only be handled by one store's action (useWebSocket dispatches by camelCase
@@ -85,6 +93,25 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
     editors: [] as ScriptConfigParticipant[],
     cutters: [] as ScriptConfigParticipant[],
     hasDraft: false,
+    // Outcome of the latest status refresh, as a new object each time, so that the cut
+    // editors can react to failures and to a later success
+    statusResult: null as { ok: boolean } | null,
+    // Refreshes can overlap, and an old response must not overwrite a newer one
+    statusRequests: 0,
+    statusApplied: 0,
+    statusFailed: 0,
+    // Set when the cut lock (in the classic editor, the edit lock) was given up without
+    // knowing whether the server had it
+    releaseUnconfirmed: false,
+    // The same for a request to edit. Kept apart, as in collaborative mode asking to edit
+    // again must not forget a cut lock which is still to be released
+    editReleaseUnconfirmed: false,
+    // Set from asking to edit until a status shows the lock was granted. Cut mode itself
+    // shows that the cut lock is wanted
+    editRequested: false,
+    // True from a page load until the first status, or until the user enters or leaves cut
+    // mode. A reload forgets cut mode, while the server keeps the lock for this tab (#1749)
+    adoptCutLock: true,
   }),
 
   getters: {
@@ -199,30 +226,62 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       this.lineKeys = {};
       this.deletedLines = {};
       this.insertedLines = {};
+      // The changes which failed to save are gone
+      this.autosavePaused = null;
     },
 
     setCutMode(val: boolean): void {
       this.cutMode = val;
+      this.adoptCutLock = false;
     },
 
     setEditStatus(status: EditStatus): void {
       this.editStatus = status;
     },
 
-    async getScriptConfigStatus(): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/config'));
-      if (response.ok) {
-        const data = await response.json();
-        this.editStatus = {
-          canRequestEdit: data.canRequestEdit,
-          currentEditor: data.currentEditor,
-        };
-        this.editors = data.editors ?? [];
-        this.cutters = data.cutters ?? [];
-        this.hasDraft = data.hasDraft ?? false;
-      } else {
-        log.error('Unable to get script config status');
+    async getScriptConfigStatus(): Promise<boolean> {
+      this.statusRequests += 1;
+      const request = this.statusRequests;
+      let data = null;
+      try {
+        const response = await fetch(makeURL('/api/v1/show/script/config'));
+        if (response.ok) data = await response.json();
+      } catch (error) {
+        log.error(error);
       }
+      // The status held is from a newer request than this one, so is current enough
+      if (request < this.statusApplied) return true;
+      if (data === null) {
+        log.error('Unable to get script config status');
+        this.statusFailed = Math.max(this.statusFailed, request);
+        this.statusResult = { ok: false };
+        return false;
+      }
+      this.statusApplied = request;
+      this.editStatus = {
+        canRequestEdit: data.canRequestEdit,
+        currentEditor: data.currentEditor,
+      };
+      this.editors = data.editors ?? [];
+      this.cutters = data.cutters ?? [];
+      this.hasDraft = data.hasDraft ?? false;
+      const uuid = useWebSocketStore().internalUUID;
+      const listed = (holders: ScriptConfigParticipant[]) =>
+        holders.some((holder) => holder.internal_id === uuid);
+      // Being listed as a cutter answers it too, as that request was sent after it
+      if (
+        uuid !== null &&
+        (this.editStatus.currentEditor === uuid || listed(this.editors) || listed(this.cutters))
+      ) {
+        this.editRequested = false;
+      }
+      if (this.adoptCutLock) {
+        this.adoptCutLock = false;
+        if (!this.releaseUnconfirmed && listed(this.cutters)) this.cutMode = true;
+      }
+      // Whatever is retrying a newer failure must carry on, as this may be out of date
+      if (request > this.statusFailed) this.statusResult = { ok: true };
+      return true;
     },
 
     async requestEditFailure(data?: { reason?: string }): Promise<void> {
@@ -231,8 +290,11 @@ export const useScriptConfigStore = defineStore('scriptConfig', {
       // closest one-size-fits-all label. The server sends a reason (mode mismatch, a
       // live show, a cutter/editor in the way, missing permission); show it.
       toast.error(data?.reason ? `Unable to edit script: ${data.reason}` : 'Unable to edit script');
-      await this.getScriptConfigStatus();
+      // In cut mode it may be the cut which was refused, because an edit was granted
+      if (!this.cutMode) this.editRequested = false;
+      // Before the refresh, which may find that a reload left this tab holding the cut lock
       this.cutMode = false;
+      await this.getScriptConfigStatus();
     },
   },
 });

@@ -25,21 +25,25 @@ import {
   loginAs,
   apiLogin,
   createUser,
-  deleteUserByUsername,
   waitForModal,
+  waitForModalFocus,
   confirmModal,
   waitForModalClosed,
   confirmDialog,
   addDialogueLine,
   selectLines,
+  expectUnreachableToast,
+  waitForToastsToClear,
+  expectRejectedToast,
+  saveClassicScript,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
-import { ShowApi, seedStagePlan, removeStagePlan, type StagePlan } from '../seed.js';
+import { ShowApi, seedStagePlan } from '../seed.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 const FOLLOWER_USERNAME = 'live-follower';
 const FOLLOWER_PASSWORD = 'followerpass';
@@ -47,11 +51,11 @@ const FOLLOWER_PASSWORD = 'followerpass';
 // Undefined until beforeAll gets that far, so afterAll must tolerate them missing.
 let leaderCtx: BrowserContext | undefined;
 let followerCtx: BrowserContext | undefined;
+// A second admin page, left open on System Config while the session starts
+let configCtx: BrowserContext | undefined;
+let configPage: Page;
 let leaderPage: Page;
 let followerPage: Page;
-// Seeded so the Stage Manager pane and Plan modal have something to show; allocations can't
-// change once a session is live, so this is created up front and removed after the session ends.
-let stagePlan: StagePlan;
 
 /** The elapsed-time counter ticks every second, so it can't be captured as-is. */
 const elapsedTime = (page: Page) => page.locator('.session-header').getByText(/^Elapsed Time:/);
@@ -60,7 +64,9 @@ test.beforeAll(async ({ browser, request }) => {
   leaderCtx = await newContext(browser);
   leaderPage = await leaderCtx.newPage();
   await loginAsAdmin(leaderPage);
-  stagePlan = await seedStagePlan(await ShowApi.asAdmin(request));
+  // So the Stage Manager pane and Plan modal have something to show. Allocations can't change
+  // once a session is live, so this is created up front.
+  await seedStagePlan(await ShowApi.asAdmin(request));
 
   // Create a distinct, non-admin user for the follower so it has a different
   // user_id from the leader (admin) — see the file header comment.
@@ -72,29 +78,10 @@ test.beforeAll(async ({ browser, request }) => {
   await loginAs(followerPage, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
 });
 
-test.afterAll(async ({ request }) => {
-  // Independent steps: beforeAll may have failed part way, and a failed attempt may have left
-  // the stage plan undeletable (e.g. a session still live). None of that may stop the other
-  // steps running or replace the test's own failure; all cleanup errors are rethrown last.
-  const failures: unknown[] = [];
-  const attempt = async (step: () => Promise<unknown>) => {
-    try {
-      await step();
-    } catch (error) {
-      failures.push(error);
-    }
-  };
-  await attempt(async () => leaderCtx?.close());
-  await attempt(async () => followerCtx?.close());
-  await attempt(async () => {
-    if (stagePlan) await removeStagePlan(await ShowApi.asAdmin(request), stagePlan);
-  });
-  await attempt(async () => {
-    const adminToken = await apiLogin(request, ADMIN_USERNAME, ADMIN_PASSWORD);
-    await deleteUserByUsername(request, adminToken, FOLLOWER_USERNAME);
-  });
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures, 'afterAll cleanup failed');
+test.afterAll(async () => {
+  await leaderCtx?.close();
+  await followerCtx?.close();
+  await configCtx?.close();
 });
 
 // ── Session lifecycle ──────────────────────────────────────────────────────
@@ -108,6 +95,39 @@ test('Start Session button is enabled before a session exists', async () => {
   await expect(leaderPage.locator('button:has-text("Start Session")')).toBeEnabled();
 });
 
+/** Open the Live Config menu, if the dialog that was just dealt with closed it. */
+async function openLiveConfigMenu(): Promise<void> {
+  const item = leaderPage.locator('button:has-text("Start Session")');
+  if (!(await item.isVisible())) await leaderPage.locator('text=Live Config').click();
+  await expect(item).toBeVisible();
+}
+
+test('a start which cannot reach the server can be tried again', async () => {
+  const start = leaderPage.locator('button:has-text("Start Session")');
+  await expectUnreachableToast(
+    leaderPage,
+    '/api/v1/show/sessions/start',
+    'POST',
+    'Unable to start new show session',
+    async () => {
+      await start.click();
+      await confirmDialog(leaderPage);
+    }
+  );
+  await openLiveConfigMenu();
+  await expect(start).toBeEnabled();
+});
+
+test('opens System Config on a second admin page before the session starts', async ({
+  browser,
+}) => {
+  configCtx = await newContext(browser);
+  configPage = await configCtx.newPage();
+  await loginAsAdmin(configPage);
+  await configPage.click('a:has-text("System Config")');
+  await expect(configPage.locator('button:has-text("Setup New Show")')).toBeVisible();
+});
+
 test('starts a show session via the navbar', async () => {
   await leaderPage.click('button:has-text("Start Session")');
   await confirmDialog(leaderPage);
@@ -115,6 +135,23 @@ test('starts a show session via the navbar', async () => {
   await expect(leaderPage.locator('a:has-text("Live")')).not.toHaveClass(/disabled/, {
     timeout: 10_000,
   });
+});
+
+test('the Shows page will not load a show while the session is live', async () => {
+  // The new session moved the page to /live; its history still leads back to System Config
+  await configPage.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+  await configPage.goBack();
+  await configPage.waitForURL(`${UI_BASE}/config`);
+
+  await expect(
+    configPage.getByText("Shows can't be loaded or deleted during a live session.")
+  ).toBeVisible();
+  await configPage.click('button:has-text("Setup New Show")');
+  await waitForModal(configPage, 'Setup New Show');
+  const modal = configPage.locator('.modal.show');
+  await expect(modal.getByRole('button', { name: 'Save and Load' })).toBeDisabled();
+  await expect(modal.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await configCtx?.close();
 });
 
 // ── Leader navigates to /live ─────────────────────────────────────────────
@@ -196,8 +233,9 @@ test('follower survives leader page navigation via Jump To Page reload', async (
   await leaderPage.locator('text=Live Config').click();
   const jumpBtn = leaderPage.locator('a:has-text("Jump To Page"), button:has-text("Jump To Page")');
   await jumpBtn.click();
-  await leaderPage.waitForSelector('.modal.show', { timeout: 5_000 });
+  await waitForModalFocus(leaderPage, 'Go to Page');
   await leaderPage.fill('#page-input', '1');
+  await expect(leaderPage.locator('.modal.show #page-input')).toBeFocused();
   await docShot(leaderPage, 'live_show/live_jump_to_page_modal', {
     mask: [elapsedTime(leaderPage)],
   });
@@ -245,6 +283,90 @@ test('pressing C enables cue add mode showing + buttons on the live page', async
   await expect(leaderPage.locator('.add-cue-btn').first()).toBeVisible({ timeout: 5_000 });
 });
 
+test('a rejected cue add keeps the modal open with its values', async () => {
+  await leaderPage.locator('.add-cue-btn').first().click();
+  await waitForModal(leaderPage, 'Add Cue');
+  const modal = leaderPage.locator('.modal.show');
+  await modal.locator('#cue-type-input').selectOption({ index: 1 });
+  await modal.locator('#ident-input').fill('999');
+
+  // The cue store shows one generic message for any failure
+  await expectRejectedToast(
+    leaderPage,
+    '/api/v1/show/cues',
+    'POST',
+    () => modal.locator('button:has-text("Add Cue")').click(),
+    'Unable to add new cue'
+  );
+
+  await expect(modal.locator('#ident-input')).toHaveValue('999');
+  await modal.locator('.modal-footer button:has-text("Cancel")').click();
+  await waitForModalClosed(leaderPage);
+});
+
+test('a rejected cue group add keeps the modal open with its cues', async () => {
+  await leaderPage.locator('.add-cue-btn').first().click();
+  await waitForModal(leaderPage, 'Add Cue');
+  const modal = leaderPage.locator('.modal.show');
+  await modal.locator('.nav-link:has-text("Cue Group")').click();
+  const range = modal.locator('input[placeholder="1 > 100"]');
+  await expect(range).toBeVisible({ timeout: 10_000 });
+  await modal.locator('.tab-pane.active select').selectOption({ index: 0 });
+  await range.fill('900 > 901');
+  await modal.locator('button:has-text("Add Range")').click();
+  const idents = modal.locator('.tab-pane.active input[placeholder="Identifier"]');
+  await expect(idents).toHaveCount(2);
+
+  await expectRejectedToast(
+    leaderPage,
+    '/api/v1/show/cues/groups',
+    'POST',
+    () => modal.locator('button:has-text("Save Group")').click(),
+    'Unable to add cue group'
+  );
+
+  await expect(idents).toHaveCount(2);
+  await modal.locator('.modal-footer button:has-text("Cancel")').click();
+  await waitForModalClosed(leaderPage);
+});
+
+test('a late reply does not close a reopened Add Cue modal', async () => {
+  const cues = '**/api/v1/show/cues';
+  let reply = () => {};
+  const held = new Promise<void>((resolve) => (reply = resolve));
+  await leaderPage.route(cues, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await held;
+    // Answered here, so that no cue is really added
+    await route.fulfill({ json: {} });
+  });
+  const modal = leaderPage.locator('.modal.show');
+  try {
+    await waitForToastsToClear(leaderPage);
+    await leaderPage.locator('.add-cue-btn').first().click();
+    await waitForModal(leaderPage, 'Add Cue');
+    await modal.locator('#cue-type-input').selectOption({ index: 1 });
+    await modal.locator('#ident-input').fill('998');
+    await modal.locator('button:has-text("Add Cue")').click();
+    await modal.locator('.modal-footer button:has-text("Cancel")').click();
+    await waitForModalClosed(leaderPage);
+
+    await leaderPage.locator('.add-cue-btn').first().click();
+    await waitForModal(leaderPage, 'Add Cue');
+    await modal.locator('#ident-input').fill('997');
+    reply();
+    await expect(leaderPage.locator('.v-toast__item', { hasText: 'Added new cue!' })).toBeVisible();
+
+    await expect(modal.locator('#ident-input')).toHaveValue('997');
+    await modal.locator('.modal-footer button:has-text("Cancel")').click();
+    await waitForModalClosed(leaderPage);
+  } finally {
+    reply();
+    await leaderPage.unroute(cues);
+  }
+  await waitForToastsToClear(leaderPage);
+});
+
 test('can add an individual cue from the live view', async () => {
   await leaderPage.locator('.add-cue-btn').first().click();
   await waitForModal(leaderPage, 'Add Cue');
@@ -288,12 +410,125 @@ test('can add a cue group from the live view', async () => {
   await expect(leaderPage.locator('.cue-group-btn').first()).toContainText('LX 200 - LX 202');
 });
 
+test('current cue footer is shown while the user settings cannot be loaded', async ({
+  browser,
+  request,
+}) => {
+  // The login page can't be used: the app leaves it for /live while a session is running
+  const token = await apiLogin(request, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
+  const context = await newContext(browser);
+  try {
+    await context.addInitScript(
+      (value) => localStorage.setItem('digiscript_auth_token', value),
+      token
+    );
+    const page = await context.newPage();
+    let refused = 0;
+    await page.route('**/api/v1/user/settings', (route) => {
+      refused++;
+      return route.fulfill({ status: 500 });
+    });
+    await page.goto(`${UI_BASE}/`);
+    await waitForAppReady(page);
+    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+    await expect(page.locator('.current-cue-footer')).toBeInViewport({ timeout: 15_000 });
+    // The stored value is also true, so the footer alone would not show the fetch failed
+    expect(refused).toBeGreaterThan(0);
+  } finally {
+    await context.close();
+  }
+});
+
 test('current cue footer still shows exactly one badge for the cue type after grouped cues are added', async () => {
   // Grouped cues are tracked individually — the footer collapses to the single most
   // recently passed cue of that type, whichever one that ends up being.
   await expect(leaderPage.locator('.current-cue-footer .cue-button')).toHaveCount(1, {
     timeout: 5_000,
   });
+});
+
+test('current cue footer is shown to a guest', async ({ browser }) => {
+  const context = await newContext(browser);
+  try {
+    const page = await context.newPage();
+    await page.goto(`${UI_BASE}/live`);
+    await waitForAppReady(page);
+    await expect(page.locator('.current-cue-footer')).toBeInViewport({ timeout: 15_000 });
+    await expect(page.locator('.current-cue-footer .cue-button')).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
+
+test('a damaged script page is shown with a warning', async ({ browser, request }) => {
+  // The API can't leave a page broken, so the server's answers for one are stood in
+  const token = await apiLogin(request, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
+  const context = await newContext(browser);
+  try {
+    await context.addInitScript(
+      (value) => localStorage.setItem('digiscript_auth_token', value),
+      token
+    );
+    const page = await context.newPage();
+    await page.route('**/api/v1/show/script/compiled', (route) => route.fulfill({ status: 404 }));
+    const asked: string[] = [];
+    await page.route(/\/api\/v1\/show\/script\?page=1(&|$)/, async (route) => {
+      asked.push(route.request().url());
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...(await response.json()), incomplete: true } });
+    });
+    await page.goto(`${UI_BASE}/`);
+    await waitForAppReady(page);
+    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+
+    await expect(page.locator('.incomplete-page-warning')).toContainText('Page 1 is damaged', {
+      timeout: 15_000,
+    });
+    await expect(page.locator('#page_1_line_0')).toBeVisible();
+    expect(asked[0]).toContain('partial=true');
+  } finally {
+    await context.close();
+  }
+});
+
+test('a script page which fails to load is asked for until it arrives', async ({
+  browser,
+  request,
+}) => {
+  // The waits below add up to more than the default
+  test.setTimeout(60_000);
+  const token = await apiLogin(request, FOLLOWER_USERNAME, FOLLOWER_PASSWORD);
+  const context = await newContext(browser);
+  try {
+    await context.addInitScript(
+      (value) => localStorage.setItem('digiscript_auth_token', value),
+      token
+    );
+    const page = await context.newPage();
+    await page.route('**/api/v1/show/script/compiled', (route) => route.fulfill({ status: 404 }));
+    let failing = true;
+    await page.route(/\/api\/v1\/show\/script\?page=1(&|$)/, async (route) => {
+      if (failing) await route.abort();
+      else await route.continue();
+    });
+    await page.goto(`${UI_BASE}/`);
+    await waitForAppReady(page);
+    await page.waitForURL(`${UI_BASE}/live`, { timeout: 10_000 });
+
+    const notice = page.locator('.failed-page-notice');
+    await expect(notice).toBeVisible({ timeout: 15_000 });
+    await expect(notice).toContainText('Page 1 could not be loaded');
+    await expect(page.locator('#page_1_line_0')).toHaveCount(0);
+
+    failing = false;
+
+    // The wait between attempts grows to 15 seconds
+    await expect(page.locator('#page_1_line_0')).toBeVisible({ timeout: 20_000 });
+    await expect(notice).toHaveCount(0);
+    await expect(page.locator('#script-container .current-line')).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
 });
 
 test('cue group buttons in live view are non-interactive display-only buttons', async () => {
@@ -362,6 +597,25 @@ test('Reload Clients triggers and all clients reload', async () => {
 
 // ── Stop session ───────────────────────────────────────────────────────────
 
+test('a stop which cannot reach the server can be tried again', async () => {
+  await openLiveConfigMenu();
+  const stop = leaderPage.locator('button:has-text("Stop Session")');
+  await expectUnreachableToast(
+    leaderPage,
+    '/api/v1/show/sessions/stop',
+    'POST',
+    'Unable to stop show session',
+    async () => {
+      await stop.click();
+      await confirmDialog(leaderPage);
+    }
+  );
+  await openLiveConfigMenu();
+  await expect(stop).toBeEnabled();
+  await leaderPage.keyboard.press('Escape');
+  await expect(stop).toBeHidden();
+});
+
 test('can stop the show session', async () => {
   await leaderPage.locator('text=Live Config').click();
   await leaderPage.click('button:has-text("Stop Session")');
@@ -377,12 +631,8 @@ test('can stop the show session', async () => {
 // A show's script mode is fixed when it is created, so the single-column COMPACT live view
 // needs a show of its own. Build a small one, run it live, then put the main show back.
 //
-// The COMPACT show is left in the database afterwards because deleting it currently fails
-// (#1561; see the fixme test at the end). That is safe for the specs after this one: spec 14
-// only touches user settings, and spec 15 works on whichever show is loaded (the main show,
-// reloaded below). The COMPACT show's session has ended, its script and cues belong to it
-// alone, and the edit lock taken while seeding its script is released before its session starts
-// (a leaked editor would make spec 15's edit/cut requests fail).
+// The edit lock taken while seeding its script is released before its session starts. The show
+// is deleted once the main show is loaded again.
 
 const COMPACT_SHOW = 'E2E Compact Show';
 
@@ -442,13 +692,7 @@ test('seeds the compact show with a script and cues', async ({ request }) => {
   await leaderPage.getByTestId('bulk-scene-select').selectOption({ label: 'Scene 2' });
   await confirmModal(leaderPage);
   await waitForModalClosed(leaderPage);
-  await leaderPage.getByRole('button', { name: 'Save', exact: true }).click();
-  await waitForModal(leaderPage, 'Saving Script');
-  await expect(leaderPage.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
-    timeout: 15_000,
-  });
-  await confirmModal(leaderPage);
-  await waitForModalClosed(leaderPage);
+  await saveClassicScript(leaderPage);
 
   await leaderPage.goto(`${UI_BASE}/show-config/cues`);
   await waitForAppReady(leaderPage);
@@ -470,8 +714,7 @@ test('seeds the compact show with a script and cues', async ({ request }) => {
 });
 
 test('the COMPACT live view shows a single-column script with its cues', async () => {
-  // Release the edit lock taken above before running the show. The lock survives a reload and
-  // is a server-wide flag, so a leaked editor would reject spec 15's edit/cut requests.
+  // Release the edit lock taken above before running the show. The lock survives a reload.
   // "Stop Editing" only renders after the WS editor-status round trip, so wait for either
   // settled state before deciding.
   await leaderPage.goto(`${UI_BASE}/show-config/script`);
@@ -515,6 +758,44 @@ test('the COMPACT live view shows a single-column script with its cues', async (
   });
 });
 
+test('refuses an act order which contradicts the script', async ({ request }) => {
+  const api = await ShowApi.asAdmin(request);
+  const act1Id = await api.idByName('show/act', 'acts', 'Act 1');
+  const act2Id = await api.idByName('show/act', 'acts', 'Act 2');
+  // Take Act 2 out of the order and put it first, leaving Act 1 free to follow it
+  await api.patch('show/act', {
+    id: act2Id,
+    name: 'Act 2',
+    interval_after: false,
+    previous_act_id: null,
+  });
+  const show = await api.get<{ name: string; start_date: string; end_date: string }>('show');
+  await api.patch('show', {
+    name: show.name,
+    start_date: show.start_date,
+    end_date: show.end_date,
+    first_act_id: act2Id,
+  });
+
+  await leaderPage.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(leaderPage);
+  const actRow = leaderPage.locator('#acts-table tbody tr', { hasText: 'Act 1' }).first();
+  await actRow.getByRole('button', { name: 'Edit' }).click();
+  await waitForModal(leaderPage, 'Edit Act');
+  await leaderPage.locator('#edit-previous-act-input').selectOption(String(act2Id));
+  await confirmModal(leaderPage);
+
+  await expect(
+    leaderPage.getByText('has lines in act Act 1 before lines in act Act 2')
+  ).toBeVisible();
+  await leaderPage.locator('.modal.show .modal-footer button.btn-secondary').click();
+  await waitForModalClosed(leaderPage);
+  const acts = await api.get<{ acts: Array<{ id: number; previous_act: number | null }> }>(
+    'show/act'
+  );
+  expect(acts.acts.find((act) => act.id === act1Id)?.previous_act).toBeNull();
+});
+
 test('reloads the main show', async () => {
   await leaderPage.goto(`${UI_BASE}/config`);
   await waitForAppReady(leaderPage);
@@ -528,9 +809,8 @@ test('reloads the main show', async () => {
   await expect(mainRow.locator('button:has-text("Loaded")')).toBeVisible({ timeout: 10_000 });
 });
 
-// Deleting a show that has script lines and cues returns a 500 after ~5s, so the COMPACT show
-// above is left in the database. Remove this fixme and delete the show there once fixed.
-test.fixme('deletes the COMPACT show (#1561)', async () => {
+// Its script, cues and finished session go with it, as does the role granted on each cue type
+test('deletes the COMPACT show', async () => {
   const compactRow = leaderPage.locator('tr', {
     has: leaderPage.locator(`td:has-text("${COMPACT_SHOW}")`),
   });

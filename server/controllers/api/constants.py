@@ -13,6 +13,8 @@ All error messages follow the existing API contract patterns.
 ERROR_SHOW_NOT_FOUND = "404 show not found"
 ERROR_ACT_NOT_FOUND = "404 act not found"
 ERROR_SCENE_NOT_FOUND = "404 scene not found"
+ERROR_PREVIOUS_ACT_FOLLOWED = "Previous act is already followed by another act"
+ERROR_PREVIOUS_SCENE_FOLLOWED = "Previous scene is already followed by another scene"
 
 # People
 ERROR_CAST_MEMBER_NOT_FOUND = "404 cast member not found"
@@ -60,6 +62,7 @@ ERROR_CREW_ASSIGNMENT_NOT_FOUND = "404 crew assignment not found"
 
 # Generic
 ERROR_ID_MISSING = "ID missing"
+ERROR_ID_NOT_ROW_ID = "ID must be a positive 64-bit integer"
 ERROR_NAME_MISSING = "Name missing"
 ERROR_INVALID_ID = "Invalid ID"
 
@@ -80,6 +83,7 @@ ERROR_PREFIX_MISSING = "Prefix missing"
 ERROR_CUE_TYPE_MISSING = "Cue Type missing"
 ERROR_CUE_ID_MISSING = "Cue ID missing"
 ERROR_IDENTIFIER_MISSING = "Identifier missing"
+ERROR_LINE_ID_INVALID = "Line ID is not valid"
 ERROR_LINE_ID_MISSING = "Line ID missing"
 
 # Stage direction styles
@@ -119,8 +123,22 @@ ERROR_CANNOT_MERGE_SAME_CHARACTER = (
 )
 
 # Collaborative script editing
+# Carries the caller's WebSocket session id, to tie a REST request to its locks
+CLIENT_SESSION_HEADER = "X-Client-Session-ID"
+ERROR_CUT_LOCK_NOT_HELD = (
+    "Cuts can only be saved while you are cutting the script. Reload the page if "
+    "this keeps happening."
+)
+ERROR_NO_SHOW_LOADED = "No show loaded. Load a show in System Config, then try again"
+ERROR_LIVE_SESSION = (
+    "Current session in progress. Stop the show session, then try again"
+)
 ERROR_SCRIPT_DRAFT_ACTIVE = (
     "409 cannot modify script while collaborative edit in progress"
+)
+ERROR_SCRIPT_IN_USE = (
+    "The script is being edited or has an unsaved draft. Save or discard the "
+    "changes and stop editing, then try again"
 )
 ERROR_EDIT_BLOCKED_BY_CUTTER = "Cannot edit: another user is in cuts mode"
 ERROR_CUTS_BLOCKED_BY_EDITOR = "Cannot enter cuts mode: another user is editing"
@@ -132,6 +150,10 @@ ERROR_ROOM_OPEN_LOAD = (
 )
 ERROR_ROOM_OPEN_OR_DRAFT = (
     "Cannot perform this operation: target revision has an active room or unsaved draft"
+)
+ERROR_REVISION_CHANGE_LOCKED = (
+    "Cannot change the current revision while someone is editing or cutting the "
+    "script. Stop editing or cutting first"
 )
 ERROR_EDIT_BLOCKED_BY_LIVE_SESSION = (
     "Cannot edit script while a live session is in progress"

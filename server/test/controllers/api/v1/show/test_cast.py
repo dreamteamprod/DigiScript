@@ -18,6 +18,7 @@ from models.show import (
     Show,
     ShowScriptType,
 )
+from models.user import User
 from test.conftest import DigiScriptTestCase
 
 
@@ -262,3 +263,34 @@ class TestCastStatsWithoutShow(DigiScriptTestCase):
     def test_no_show_loaded_is_a_client_error(self):
         response = self.fetch("/api/v1/show/cast/stats")
         self.assertEqual(400, response.code)
+
+
+class TestCastController(DigiScriptTestCase):
+    """Test suite for /api/v1/show/cast."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Test Show", script_mode=ShowScriptType.FULL)
+            admin = User(username="admin", is_admin=True, password="test")
+            session.add_all([show, admin])
+            session.flush()
+            cast_member = Cast(show_id=show.id, first_name="Jane", last_name="Doe")
+            session.add(cast_member)
+            session.flush()
+            show_id, user_id, self.cast_id = show.id, admin.id, cast_member.id
+
+        self._app.digi_settings.settings["current_show"].set_value(show_id)
+        self.token = self._app.jwt_service.create_access_token({"user_id": user_id})
+
+    def test_rejected_edit_saves_nothing(self):
+        response = self.fetch(
+            "/api/v1/show/cast",
+            method="PATCH",
+            body=tornado.escape.json_encode({"id": self.cast_id, "firstName": "New"}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(400, response.code)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual("Jane", session.get(Cast, self.cast_id).first_name)

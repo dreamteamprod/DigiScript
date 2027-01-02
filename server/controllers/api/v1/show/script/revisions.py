@@ -1,12 +1,13 @@
 import os
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from tornado import escape
 from tornado.web import MissingArgumentError
 
 from controllers.api.constants import (
     ERROR_DESCRIPTION_MISSING,
+    ERROR_REVISION_CHANGE_LOCKED,
     ERROR_ROOM_OPEN_LOAD,
     ERROR_ROOM_OPEN_OR_DRAFT,
     ERROR_SCRIPT_NOT_FOUND,
@@ -23,6 +24,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
+from models.session import Session
 from models.show import Show
 from rbac.role import Role
 from schemas.schemas import ScriptRevisionsSchema
@@ -32,7 +34,10 @@ from utils.web.web_decorators import no_live_session, requires_show
 
 
 def _revision_is_locked(session, application, rev_id: int) -> bool:
-    """Return True if a revision has an active draft or an editor in its room.
+    """Return True if a revision has an active draft, or its room is in use.
+
+    A room is in use while it has an editor, or edits which aren't checkpointed.
+
 
     :param session: Active SQLAlchemy session.
     :param application: Tornado application instance.
@@ -45,15 +50,48 @@ def _revision_is_locked(session, application, rev_id: int) -> bool:
     room_manager = getattr(application, "room_manager", None)
     if room_manager:
         room = room_manager.get_active_room()
-        # has_editors, not "not room.is_empty": Phase 4 Step A made a mere
-        # viewer join the room too (to watch the live draft) — nobody is
-        # actually editing, so there's nothing a revision switch would
+        # is_in_use, not "not room.is_empty": Phase 4 Step A made a mere
+        # viewer join the room too (to watch the live draft) — with nobody
+        # editing and no unsaved edits, there's nothing a revision switch would
         # disrupt. Without this, the Revisions page would show every
         # revision as locked for as long as anyone merely has the script tab
         # open, not just while someone is actually editing.
-        if room and room.revision_id == rev_id and room.has_editors:
+        if room and room.revision_id == rev_id and room.is_in_use:
             return True
     return False
+
+
+def _script_lock_held(session) -> bool:
+    """Return True if any client holds the script's edit or cut lock.
+
+    Cuts, and the classic editor's pages, are saved to whichever revision is current
+    when they arrive, so it must not change under whoever is holding the lock (#1689).
+    This is kept apart from :func:`_revision_is_locked`, which also tells the client
+    which revisions have a draft.
+
+    :param session: Active SQLAlchemy session.
+    """
+    holder = session.scalar(
+        select(Session.internal_id)
+        .where(or_(Session.is_editor, Session.is_cutting))
+        .limit(1)
+    )
+    return holder is not None
+
+
+async def _close_replaced_room(application, current_revision_id: int) -> None:
+    """Close a draft room left open on a revision which is no longer current.
+
+    Call after committing a change of current revision. The caller has already
+    refused the change if that room was in use, so only viewers are in it, and
+    closing it lets them rejoin on the new revision.
+
+    :param application: Tornado application instance.
+    :param current_revision_id: The revision which is now current.
+    """
+    room_manager = getattr(application, "room_manager", None)
+    if room_manager:
+        await room_manager.close_room_if_stale_revision(current_revision_id)
 
 
 @ApiRoute("show/script/revisions", ApiVersion.V1)
@@ -146,6 +184,19 @@ class ScriptRevisionsController(BaseAPIController):
                     await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
                     return
 
+                if set_as_current:
+                    # The revision being replaced, which need not be the parent
+                    if _revision_is_locked(
+                        session, self.application, script.current_revision
+                    ):
+                        self.set_status(409)
+                        await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
+                        return
+                    if _script_lock_held(session):
+                        self.set_status(409)
+                        await self.finish({"message": ERROR_REVISION_CHANGE_LOCKED})
+                        return
+
                 max_rev = session.scalar(
                     select(func.max(ScriptRevision.revision)).where(
                         ScriptRevision.script_id == script.id
@@ -203,6 +254,9 @@ class ScriptRevisionsController(BaseAPIController):
                     script.current_revision = new_rev.id
 
                 session.commit()
+
+                if set_as_current:
+                    await _close_replaced_room(self.application, new_rev.id)
 
                 # Create a new compiled version of the script
                 await CompiledScript.compile_script(self.application, new_rev.id)
@@ -268,6 +322,11 @@ class ScriptRevisionsController(BaseAPIController):
                     await self.finish({"message": ERROR_ROOM_OPEN_OR_DRAFT})
                     return
 
+                if script.current_revision == rev.id and _script_lock_held(session):
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_REVISION_CHANGE_LOCKED})
+                    return
+
                 changed_rev = False
                 if script.current_revision == rev.id:
                     changed_rev = True
@@ -304,6 +363,11 @@ class ScriptRevisionsController(BaseAPIController):
                     session.delete(compiled_script)
 
                 session.commit()
+
+                if changed_rev:
+                    await _close_replaced_room(
+                        self.application, script.current_revision
+                    )
 
                 self.set_status(200)
                 await self.finish({"message": "Successfully deleted script revision"})
@@ -394,25 +458,15 @@ class ScriptCurrentRevisionController(BaseAPIController):
                     await self.finish({"message": ERROR_ROOM_OPEN_LOAD})
                     return
 
+                if _script_lock_held(session):
+                    self.set_status(409)
+                    await self.finish({"message": ERROR_REVISION_CHANGE_LOCKED})
+                    return
+
                 script.current_revision = new_rev.id
                 session.commit()
 
-                # A viewer-only room (no editor — _revision_is_locked above already
-                # confirmed that) left open on the just-replaced revision would keep
-                # every viewer watching a Y.Doc for a revision that's no longer
-                # current. Close it so they drop back to REST and can rejoin fresh
-                # against the new revision. close_room_if_stale_revision re-checks
-                # identity and the revision mismatch under the room lock, rather
-                # than checking here and closing separately — closing unlocked
-                # could otherwise race a concurrent JOIN_SCRIPT_ROOM building the
-                # new revision's own room and close that fresh one instead.
-                room_manager = getattr(self.application, "room_manager", None)
-                if room_manager:
-                    room = room_manager.get_active_room()
-                    if room:
-                        await room_manager.close_room_if_stale_revision(
-                            room, new_rev.id
-                        )
+                await _close_replaced_room(self.application, new_rev.id)
 
                 # If there isn't a compiled script or there is one but it was last updated
                 # before the revision was updated, then create a compiled script

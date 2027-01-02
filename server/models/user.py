@@ -18,7 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from models.models import db
-from registry.user_overrides import UserOverridesRegistry
+from registry.user_overrides import OverrideValidationError, UserOverridesRegistry
 
 
 if TYPE_CHECKING:
@@ -166,7 +166,7 @@ class UserOverrides(db.Model):
 
         errors = UserOverridesRegistry.validate(self.settings_type, merged)
         if errors:
-            raise ValueError(f"Invalid settings: {', '.join(errors)}")
+            raise OverrideValidationError(f"Invalid settings: {', '.join(errors)}")
 
         # Apply the update
         self.settings = json.dumps(merged)
@@ -189,7 +189,7 @@ class UserOverrides(db.Model):
         """Create settings with validation"""
         errors = UserOverridesRegistry.validate(settings_type, settings_data)
         if errors:
-            raise ValueError(f"Invalid settings: {', '.join(errors)}")
+            raise OverrideValidationError(f"Invalid settings: {', '.join(errors)}")
 
         settings = cls(
             user_id=user_id,

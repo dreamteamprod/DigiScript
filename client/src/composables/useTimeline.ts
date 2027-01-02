@@ -144,7 +144,7 @@ export function useTimeline(scenes: Ref<Scene[]>, rows: Ref<TimelineRow[]>) {
   }
 
   function groupConsecutiveScenes(
-    allocations: Array<Record<string, unknown>>,
+    allocations: ReadonlyArray<object>,
     sceneIdField = 'scene_id'
   ): TimelineSegment[] {
     if (!allocations || allocations.length === 0) return [];
@@ -153,7 +153,9 @@ export function useTimeline(scenes: Ref<Scene[]>, rows: Ref<TimelineRow[]>) {
     let currentSegment: TimelineSegment | null = null;
 
     scenes.value.forEach((scene, sceneIndex) => {
-      const hasAllocation = allocations.some((a) => a[sceneIdField] === scene.id);
+      const hasAllocation = allocations.some(
+        (a) => (a as Record<string, unknown>)[sceneIdField] === scene.id
+      );
       currentSegment = processAllocationEntry(
         hasAllocation,
         scene,

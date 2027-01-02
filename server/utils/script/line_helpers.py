@@ -20,6 +20,7 @@ from models.script import (
     ScriptLineType,
 )
 from utils.show.line_type_validator import LineTypeValidatorRegistry
+from utils.show.script_lines import act_of_scene
 
 
 if TYPE_CHECKING:
@@ -27,6 +28,77 @@ if TYPE_CHECKING:
 
     from models.script import ScriptRevision
     from models.show import Show
+
+
+# The range of integers SQLite can hold
+MIN_DB_INTEGER = -(2**63)
+MAX_DB_INTEGER = 2**63 - 1
+
+
+def _is_id(value) -> bool:
+    """Whether *value* can be stored in an integer column."""
+    # Not isinstance, which would let booleans through
+    return type(value) is int and MIN_DB_INTEGER <= value <= MAX_DB_INTEGER
+
+
+def _is_optional_id(value) -> bool:
+    return value is None or _is_id(value)
+
+
+def _is_optional_text(value) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        # A lone surrogate can arrive in JSON, but can't be stored
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+_LINE_FIELDS = {
+    "act_id": _is_optional_id,
+    "scene_id": _is_optional_id,
+    "stage_direction_style_id": _is_optional_id,
+    "line_type": lambda value: value is not None,
+    "line_parts": lambda value: isinstance(value, list),
+}
+
+_LINE_PART_FIELDS = {
+    "part_index": _is_id,
+    "character_id": _is_optional_id,
+    "character_group_id": _is_optional_id,
+    "line_text": _is_optional_text,
+}
+
+
+def _field_error(data, fields: dict, name: str) -> str | None:
+    if not isinstance(data, dict):
+        return f"{name} must be an object"
+    for field, is_valid in fields.items():
+        if field not in data or not is_valid(data[field]):
+            return f"{name} has a missing or invalid `{field}`"
+    return None
+
+
+def line_shape_error(line_json) -> str | None:
+    """Check that a line from a request has the fields needed to store it.
+
+    A value of the wrong type can fail to store, or be stored and then stop
+    its page from being read. ``page`` is not checked here. ``validate_line``
+    checks the line type rules, but not that referenced ids exist.
+
+    :param line_json: Line data from the request body.
+    :returns: A description of the first problem, or None.
+    """
+    if error := _field_error(line_json, _LINE_FIELDS, "Line"):
+        return error
+    for part in line_json["line_parts"]:
+        if error := _field_error(part, _LINE_PART_FIELDS, "Line part"):
+            return error
+    return None
 
 
 def validate_line(show: Show, line_json: dict) -> tuple[bool, str]:
@@ -50,9 +122,8 @@ def create_new_line(
 ) -> tuple[ScriptLineRevisionAssociation | None, ScriptLine]:
     """Create a new ``ScriptLine`` and optionally its revision association.
 
-    Mirrors the logic in ``ScriptController._create_new_line``.  Both the
-    REST endpoint and the collaborative save path use this function so the
-    line-creation logic stays in one place.
+    Both the REST endpoints and the collaborative save path use this function so
+    the line-creation logic stays in one place.
 
     :param session: Active SQLAlchemy session.
     :param revision: The target ``ScriptRevision``.
@@ -63,11 +134,12 @@ def create_new_line(
     :param with_association: When ``True`` (default) a
         ``ScriptLineRevisionAssociation`` is created and its pointers set.
         Pass ``False`` when the caller will manage the association itself
-        (e.g. the PATCH "updated" branch).
+        (e.g. when replacing an edited line).
     :returns: ``(association_or_None, line_object)`` tuple.
     """
+    # From the scene, as the caller's copy predates any move of the scene
     line_obj = ScriptLine(
-        act_id=line["act_id"],
+        act_id=act_of_scene(session, line["scene_id"], line["act_id"]),
         scene_id=line["scene_id"],
         page=line["page"],
         line_type=ScriptLineType(line["line_type"]),

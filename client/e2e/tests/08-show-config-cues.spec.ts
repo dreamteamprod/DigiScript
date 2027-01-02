@@ -10,12 +10,12 @@ import {
   confirmModal,
   waitForModalClosed,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('cast');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -292,7 +292,7 @@ test('Go to Page submits and navigates to the requested page', async () => {
   await expect(page.getByText('Current Page: 1')).toBeVisible();
 });
 
-test('leaves LX as the only cue type, which the later specs rely on', async () => {
+test('LX is the only cue type left', async () => {
   await page.click('.nav-link:has-text("Cue Types")');
   const rows = page.locator('.tab-pane.active tbody tr');
   await expect(rows).toHaveCount(1);

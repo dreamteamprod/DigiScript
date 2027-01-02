@@ -16,6 +16,22 @@
       <template v-else>
         <template v-if="scriptMode === 2">
           <template v-for="page in pageIter" :key="`page_${page}`">
+            <BAlert
+              v-if="scriptStore.incompletePages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="incomplete-page-warning"
+            >
+              Page {{ page }} is damaged: its lines may be incomplete or out of order.
+            </BAlert>
+            <BAlert
+              v-if="missingPages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="failed-page-notice"
+            >
+              Page {{ page }} could not be loaded. Retrying…
+            </BAlert>
             <ScriptLineViewerCompact
               v-for="(line, index) in scriptStore.getScriptPage(page)"
               v-show="
@@ -49,6 +65,22 @@
         </template>
         <template v-else>
           <template v-for="page in pageIter" :key="`page_${page}`">
+            <BAlert
+              v-if="scriptStore.incompletePages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="incomplete-page-warning"
+            >
+              Page {{ page }} is damaged: its lines may be incomplete or out of order.
+            </BAlert>
+            <BAlert
+              v-if="missingPages.includes(page)"
+              :model-value="true"
+              variant="warning"
+              class="failed-page-notice"
+            >
+              Page {{ page }} could not be loaded. Retrying…
+            </BAlert>
             <ScriptLineViewer
               v-for="(line, index) in scriptStore.getScriptPage(page)"
               v-show="
@@ -96,7 +128,6 @@
     <BModal
       ref="intervalModal"
       title="Start Interval"
-      size="md"
       ok-title="Start"
       :ok-disabled="intervalTimerLength === 0"
       ok-only
@@ -170,45 +201,46 @@
       size="lg"
       scrollable
       @show="newCueModalOpen = true"
-      @hidden="
-        newCueModalOpen = false;
-        resetNewCueForm();
-      "
+      @hidden="onNewCueHidden"
     >
-      <BTabs v-model:index="activeTab" class="mt-1">
-        <BTab title="Individual Cue">
-          <BForm class="mt-3" @submit.stop.prevent="onSubmitNewCue">
-            <BFormGroup label="Cue Type" label-for="cue-type-input">
-              <BFormSelect
-                id="cue-type-input"
-                v-model="v$.newCueFormState.cueType.$model"
-                :options="cueTypeOptions"
-                :state="validateFieldState('cueType')"
-              />
-              <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-            </BFormGroup>
-            <BFormGroup label="Identifier" label-for="ident-input">
-              <BFormInput
-                id="ident-input"
-                v-model="v$.newCueFormState.ident.$model"
-                :state="validateFieldState('ident')"
-              />
-              <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-              <BFormText v-if="isDuplicateCue" class="text-warning">
-                A cue with this identifier already exists for this cue type
-              </BFormText>
-            </BFormGroup>
-          </BForm>
-        </BTab>
-        <BTab title="Cue Group">
-          <CueGroupForm
-            ref="newGroupForm"
-            :cue-type-options="cueTypeOptions"
-            class="mt-3"
-            @update:valid="newGroupFormValid = $event"
-          />
-        </BTab>
-      </BTabs>
+      <fieldset :disabled="lockedNewCue">
+        <BTabs v-model:index="activeTab" class="mt-1">
+          <BTab title="Individual Cue">
+            <BForm class="mt-3" @submit.stop.prevent="onSubmitNewCue">
+              <BFormGroup label="Cue Type" label-for="cue-type-input">
+                <BFormSelect
+                  id="cue-type-input"
+                  :model-value="newCueFormState.cueType"
+                  :options="cueTypeOptions"
+                  :state="validateFieldState('cueType')"
+                  @update:model-value="v$.newCueFormState.cueType.$model = $event"
+                />
+                <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+              </BFormGroup>
+              <BFormGroup label="Identifier" label-for="ident-input">
+                <BFormInput
+                  id="ident-input"
+                  :model-value="newCueFormState.ident"
+                  :state="validateFieldState('ident')"
+                  @update:model-value="v$.newCueFormState.ident.$model = $event"
+                />
+                <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+                <BFormText v-if="isDuplicateCue" class="text-warning">
+                  A cue with this identifier already exists for this cue type
+                </BFormText>
+              </BFormGroup>
+            </BForm>
+          </BTab>
+          <BTab title="Cue Group">
+            <CueGroupForm
+              ref="newGroupForm"
+              :cue-type-options="cueTypeOptions"
+              class="mt-3"
+              @update:valid="newGroupFormValid = $event"
+            />
+          </BTab>
+        </BTabs>
+      </fieldset>
       <template #footer>
         <BButton variant="secondary" @click="(newCueModal as any)?.hide()">Cancel</BButton>
         <template v-if="activeTab === 0">
@@ -223,10 +255,10 @@
         <template v-else>
           <BButton
             variant="primary"
-            :disabled="!newGroupFormValid || submittingNewCueGroup"
+            :disabled="!newGroupFormValid || submittingNewCue"
             @click="onSubmitNewCueGroup"
           >
-            {{ submittingNewCueGroup ? 'Saving…' : 'Save Group' }}
+            {{ submittingNewCue ? 'Saving…' : 'Save Group' }}
           </BButton>
         </template>
       </template>
@@ -250,6 +282,7 @@ import { useUserStore } from '@/stores/user';
 import { useSystemStore } from '@/stores/system';
 import { useWebSocket } from '@/composables/useWebSocket';
 import { toast } from '@/js/toast';
+import { useModalSave } from '@/composables/useModalSave';
 import ScriptLineViewer from './ScriptLineViewer.vue';
 import ScriptLineViewerCompact from './ScriptLineViewerCompact.vue';
 import CueGroupForm from '@/components/show/config/cues/CueGroupForm.vue';
@@ -292,6 +325,14 @@ const currentFirstPage = ref(1);
 const currentLastPage = ref(1);
 const currentMinLoadedPage = ref<number | null>(null);
 const pageBatchSize = 3;
+// How long to wait before asking for a failed page again. The last is repeated
+const retryDelaysMs = [2000, 4000, 8000, 15000];
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retrying = false;
+let retryCount = 0;
+let unmounted = false;
+// Where the view should be, while the page it is on has not arrived
+let awaitedPosition: { page: number; line: number } | null = null;
 const assignedLastLine = ref(false);
 
 // Script load state
@@ -316,10 +357,15 @@ const newCueFormState = ref({
   ident: null as string | null,
   lineId: null as number | null,
 });
-const submittingNewCue = ref(false);
+// One for both tabs, so that neither can be submitted while the other is saving
+const {
+  saving: submittingNewCue,
+  locked: lockedNewCue,
+  save: saveNewCue,
+  dismiss: dismissNewCue,
+} = useModalSave('new cue');
 const activeTab = ref(0);
 const newGroupFormValid = ref(false);
-const submittingNewCueGroup = ref(false);
 
 // Interval modal state
 const intervalActId = ref<number | null>(null);
@@ -342,6 +388,16 @@ const v$ = useVuelidate(rules, { newCueFormState });
 
 // Computed
 const pageIter = computed(() => [...new Array(currentMaxPage.value).keys()].map((i) => i + 1));
+
+/** Pages this view has asked for and does not have. */
+const missingPages = computed(() =>
+  pageIter.value.filter(
+    (page) =>
+      page >= (currentMinLoadedPage.value ?? 1) &&
+      page <= currentLoadedPage.value &&
+      scriptStore.failedPages.includes(page)
+  )
+);
 
 const intervalTimerLength = computed(
   () => intervalHours.value * 3600 + intervalMinutes.value * 60 + intervalSeconds.value
@@ -480,6 +536,7 @@ function navigateTo(targetPage: number, targetLineOnPage: number, preventScroll 
 
   currentPage.value = targetPage;
   currentLineOnPage.value = targetLineOnPage;
+  awaitedPosition = null;
   emit('page-change', targetPage);
   emit('current-line-change', targetLineOnPage);
 
@@ -501,7 +558,7 @@ function navigateTo(targetPage: number, targetLineOnPage: number, preventScroll 
     const contextElement = findContextElement(targetPage, targetLineOnPage, 3);
     scrollToElement(contextElement ?? targetElement);
 
-    if (fullLoad.value) {
+    if (fullLoad.value && props.isScriptLeader) {
       sendObj({
         OP: 'SCRIPT_SCROLL',
         DATA: { previous_line: previousLine.value, current_line: currentLine.value },
@@ -542,6 +599,11 @@ function navigateRelative(deltaLine: number): boolean {
   let newPage = currentPage.value;
   let newLineOnPage = currentLineOnPage.value;
   let visibleLinesMoved = 0;
+  if (missingPages.value.includes(newPage)) {
+    if (deltaLine > 0) return false;
+    // Back to the page before, as there are no lines here to step through
+    newLineOnPage = 0;
+  }
 
   while (visibleLinesMoved < Math.abs(deltaLine)) {
     newLineOnPage += direction;
@@ -615,6 +677,7 @@ function handlePageNavigation(event: KeyboardEvent): void {
     return;
   event.preventDefault();
   const isPageDown = event.key === 'PageDown';
+  if (isPageDown && missingPages.value.includes(currentPage.value)) return;
   let targetPage = currentPage.value + (isPageDown ? 1 : -1);
   if (targetPage < 1) targetPage = 1;
   else if (targetPage > currentLoadedPage.value) return;
@@ -647,6 +710,8 @@ function handleWheelNavigation(event: WheelEvent): void {
 function handleFollowDataChange(): void {
   const followData = props.sessionFollowData;
   if (props.isScriptFollowing && followData.current_line) {
+    // The leader is elsewhere now, even if that page isn't held
+    awaitedPosition = null;
     const lineRef = followData.current_line as string;
     const currentLineElement = document.getElementById(lineRef);
     if (currentLineElement != null) {
@@ -667,6 +732,9 @@ function handleFollowDataChange(): void {
       emit('page-change', page);
       emit('current-line-change', line);
       computeScriptBoundaries();
+    } else {
+      const parts = lineRef.split('_');
+      awaitPosition(Number.parseInt(parts[1], 10), Number.parseInt(parts[3], 10));
     }
   }
 }
@@ -751,6 +819,7 @@ async function loadCompiledScript(): Promise<boolean> {
     if (pageNumber > maxLoadedPage) maxLoadedPage = pageNumber;
     if (pageNumber < minLoadedPage) minLoadedPage = pageNumber;
     scriptStore.script[String(pageNumber)] = pageContents as ScriptLine[];
+    scriptStore.markPageComplete(pageNumber);
   });
   currentLoadedPage.value = maxLoadedPage;
   currentMinLoadedPage.value = minLoadedPage;
@@ -760,9 +829,64 @@ async function loadCompiledScript(): Promise<boolean> {
 async function loadNextPage(): Promise<void> {
   if (currentLoadedPage.value < currentMaxPage.value) {
     currentLoadedPage.value++;
-    await scriptStore.loadScriptPage(currentLoadedPage.value);
+    await scriptStore.loadScriptPage(currentLoadedPage.value, { partial: true });
   }
 }
+
+// --- Failed pages ---
+
+function scheduleRetry(): void {
+  if (retryTimer || retrying || unmounted) return;
+  if (missingPages.value.length === 0) {
+    retryCount = 0;
+    return;
+  }
+  const delay = retryDelaysMs[Math.min(retryCount, retryDelaysMs.length - 1)];
+  retryTimer = setTimeout(retryMissingPages, delay);
+}
+
+async function retryMissingPages(): Promise<void> {
+  retryTimer = null;
+  retrying = true;
+  retryCount++;
+  await Promise.all(
+    missingPages.value.map((page) => scriptStore.loadScriptPage(page, { partial: true }))
+  );
+  retrying = false;
+  scheduleRetry();
+}
+
+function isInView(element: Element, container: Element): boolean {
+  const offset = element.getBoundingClientRect().top - container.getBoundingClientRect().top;
+  return offset >= 0 && offset < container.clientHeight;
+}
+
+/** Keep the view where it is as a page arrives, then go to anything which was waiting for it. */
+async function showArrivedPages(): Promise<void> {
+  const container = document.getElementById('script-container');
+  // Measured before the page is drawn, so this must be called ahead of the render
+  // The current line, unless the viewer has scrolled away from it
+  const current = container?.querySelector('.current-line');
+  const anchor =
+    container && current && isInView(current, container)
+      ? current
+      : container?.querySelector('.first-script-element');
+  const top = anchor?.getBoundingClientRect().top ?? 0;
+  await nextTick();
+  if (unmounted || !fullLoad.value) return;
+  if (container && anchor) container.scrollTop += anchor.getBoundingClientRect().top - top;
+  if (props.isScriptFollowing && props.sessionFollowData.current_line) {
+    handleFollowDataChange();
+  } else if (awaitedPosition) {
+    navigateTo(awaitedPosition.page, awaitedPosition.line);
+  }
+  computeScriptBoundaries();
+}
+
+watch(missingPages, (pages, before) => {
+  if (before.some((page) => !pages.includes(page))) void showArrivedPages();
+  scheduleRetry();
+});
 
 // --- Lazy-load handlers from line components ---
 
@@ -772,10 +896,11 @@ async function handleLastLineChange(lastPage: number, _lineIndex: number): Promi
   if (lastPage >= cutoffPage && currentLoadedPage.value < currentMaxPage.value) {
     for (let i = 0; i < pageBatchSize; i++) await loadNextPage();
     computeScriptBoundaries();
-    while (!assignedLastLine.value && currentLoadedPage.value <= currentMaxPage.value) {
+    while (!assignedLastLine.value && currentLoadedPage.value < currentMaxPage.value) {
       await loadNextPage();
-      computeScriptBoundaries();
+      // Once drawn, so that the new lines are measured
       await nextTick();
+      computeScriptBoundaries();
     }
   }
   await nextTick();
@@ -795,7 +920,7 @@ async function handleFirstLineChange(
     for (let i = 0; i < pageBatchSize; i++) {
       if ((currentMinLoadedPage.value ?? 0) > 1) {
         currentMinLoadedPage.value = (currentMinLoadedPage.value ?? 1) - 1;
-        await scriptStore.loadScriptPage(currentMinLoadedPage.value);
+        await scriptStore.loadScriptPage(currentMinLoadedPage.value, { partial: true });
       }
     }
   }
@@ -835,12 +960,16 @@ function openNewCueModal(lineId: number): void {
   (newCueModal.value as any)?.show();
 }
 
+function onNewCueHidden(): void {
+  newCueModalOpen.value = false;
+  resetNewCueForm();
+}
+
 function resetNewCueForm(): void {
   newCueFormState.value = { cueType: null, ident: null, lineId: null };
   activeTab.value = 0;
   newGroupFormValid.value = false;
-  submittingNewCue.value = false;
-  submittingNewCueGroup.value = false;
+  dismissNewCue();
   nextTick(() => {
     v$.value.$reset();
     newGroupForm.value?.reset();
@@ -854,62 +983,72 @@ function validateFieldState(field: 'cueType' | 'ident'): boolean | null {
 
 async function onSubmitNewCue(): Promise<void> {
   v$.value.newCueFormState.$touch();
-  if (v$.value.newCueFormState.$invalid || submittingNewCue.value) return;
-  submittingNewCue.value = true;
-  try {
-    await scriptStore.addNewCue({
-      cueType: newCueFormState.value.cueType!,
-      ident: newCueFormState.value.ident!,
-      lineId: newCueFormState.value.lineId!,
-    });
-    (newCueModal.value as any)?.hide();
-  } catch (error) {
-    log.error('Error submitting new cue:', error);
-  } finally {
-    submittingNewCue.value = false;
-  }
+  if (v$.value.newCueFormState.$invalid) return;
+  await saveNewCue(
+    () =>
+      scriptStore.addNewCue({
+        cueType: newCueFormState.value.cueType!,
+        ident: newCueFormState.value.ident!,
+        lineId: newCueFormState.value.lineId!,
+      }),
+    () => (newCueModal.value as any)?.hide()
+  );
 }
 
 async function onSubmitNewCueGroup(): Promise<void> {
-  if (!newGroupFormValid.value || submittingNewCueGroup.value || !newGroupForm.value) return;
-  submittingNewCueGroup.value = true;
-  try {
-    const data = newGroupForm.value.getFormData();
-    await scriptStore.addCueGroup({
-      cueTypeId: data.cueTypeId!,
-      labelOverride: data.labelOverride || undefined,
-      lineId: newCueFormState.value.lineId!,
-      cues: data.cues.map((c, i) => ({ ident: c.ident, sortOrder: i })),
-    });
-    (newCueModal.value as any)?.hide();
-  } catch (error) {
-    log.error('Error submitting new cue group:', error);
-  } finally {
-    submittingNewCueGroup.value = false;
-  }
+  if (!newGroupFormValid.value || !newGroupForm.value) return;
+  const data = newGroupForm.value.getFormData();
+  await saveNewCue(
+    () =>
+      scriptStore.addCueGroup({
+        cueTypeId: data.cueTypeId!,
+        labelOverride: data.labelOverride || undefined,
+        lineId: newCueFormState.value.lineId!,
+        cues: data.cues.map((c, i) => ({ ident: c.ident, sortOrder: i })),
+      }),
+    () => (newCueModal.value as any)?.hide()
+  );
 }
 
 // --- Stop show ---
 
 async function stopShow(): Promise<void> {
   stoppingSession.value = true;
-  const response = await fetch(makeURL('/api/v1/show/sessions/stop'), { method: 'POST' });
-  if (response.ok) {
-    toast.success('Stopped show session');
-  } else {
-    log.error('Unable to stop show session');
+  try {
+    const response = await fetch(makeURL('/api/v1/show/sessions/stop'), { method: 'POST' });
+    if (response.ok) {
+      toast.success('Stopped show session');
+    } else {
+      log.error('Unable to stop show session');
+      toast.error('Unable to stop show session');
+    }
+  } catch (error) {
+    log.error('Unable to stop show session', error);
     toast.error('Unable to stop show session');
+  } finally {
+    stoppingSession.value = false;
   }
-  stoppingSession.value = false;
 }
 
 // --- Lifecycle ---
 
+/** Take up a position on a page which hasn't arrived, to be shown when it does. */
+function awaitPosition(page: number, line: number): void {
+  if (!missingPages.value.includes(page)) return;
+  currentPage.value = page;
+  currentLineOnPage.value = line;
+  awaitedPosition = { page, line };
+}
+
+function goToInitialPosition(page: number, line: number): void {
+  if (!navigateTo(page, line)) awaitPosition(page, line);
+}
+
 onMounted(async () => {
   await Promise.all([
-    userStore.getCurrentUser().then(() => {
+    userStore.getCurrentUser().then(async () => {
       if (userStore.currentUser != null) {
-        return Promise.all([
+        await Promise.all([
           userStore.getStageDirectionStyleOverrides(),
           userStore.getCueColourOverrides(),
         ]);
@@ -945,12 +1084,12 @@ onMounted(async () => {
     scrollToElement(document.getElementById(props.initialLineRef));
     const parts = props.initialLineRef.split('_');
     if (parts.length >= 4) {
-      navigateTo(Number.parseInt(parts[1], 10), Number.parseInt(parts[3], 10));
+      goToInitialPosition(Number.parseInt(parts[1], 10), Number.parseInt(parts[3], 10));
     }
     await nextTick();
     computeScriptBoundaries();
   } else {
-    navigateTo(1, 0);
+    goToInitialPosition(1, 0);
   }
 
   fullLoad.value = true;
@@ -975,6 +1114,8 @@ watch(
 );
 
 onUnmounted(() => {
+  unmounted = true;
+  if (retryTimer) clearTimeout(retryTimer);
   footerResizeObserver?.disconnect();
   window.removeEventListener('keydown', handleKeyPress);
   const scriptContainer = document.getElementById('script-container');

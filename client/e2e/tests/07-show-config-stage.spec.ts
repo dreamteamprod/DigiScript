@@ -11,14 +11,15 @@ import {
   confirmModal,
   waitForModalClosed,
   confirmDialog,
+  expectRejectedToast,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 import { ShowApi, seedStagePlan, removeStagePlan, type StagePlan } from '../seed.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('cast');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -117,6 +118,19 @@ test('switches to Crew tab', async () => {
   await docShot(page, 'config_show/stage_crew_empty');
 });
 
+test('a rejected crew member keeps the modal open with its values', async () => {
+  await page.click('button:has-text("New Crew Member")');
+  await waitForModal(page, 'Add Crew Member');
+  await page.fill('#new-first-name', 'Rejected');
+  await page.fill('#new-last-name', 'Person');
+
+  await expectRejectedToast(page, '/api/v1/show/stage/crew', 'POST', () => confirmModal(page));
+
+  await expect(page.locator('#new-first-name')).toHaveValue('Rejected');
+  await page.locator('.modal.show .modal-header .btn-close').click();
+  await waitForModalClosed(page);
+});
+
 test('creates a crew member', async () => {
   await page.click('button:has-text("New Crew Member")');
   await waitForModal(page, 'Add Crew Member');
@@ -190,7 +204,7 @@ test('deletes the prop type', async () => {
 //
 // Seeded over the API (building this through the UI would repeat everything above; see
 // seedStagePlan for the layout), then exercised and photographed through the UI, and removed
-// again so later specs are unaffected.
+// again so that the spec leaves the stage as it found it.
 
 let stagePlan: StagePlan;
 

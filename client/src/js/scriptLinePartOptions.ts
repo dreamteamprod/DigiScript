@@ -22,7 +22,10 @@ export function characterSelectOptions(
     const sorted = buildMruCharacterOptions(characters, tmpScript);
     if (sorted) return sorted;
   }
-  return [{ value: null, text: 'N/A' }, ...characters.map((c) => ({ value: c.id, text: c.name }))];
+  return [
+    { value: null, text: 'N/A' },
+    ...characters.map((c) => ({ value: c.id, text: c.name ?? '' })),
+  ];
 }
 
 export function characterGroupSelectOptions(
@@ -36,7 +39,7 @@ export function characterGroupSelectOptions(
   }
   return [
     { value: null, text: 'N/A' },
-    ...characterGroups.map((g) => ({ value: g.id, text: g.name })),
+    ...characterGroups.map((g) => ({ value: g.id, text: g.name ?? '' })),
   ];
 }
 

@@ -175,7 +175,7 @@ import { toast } from '@/js/toast';
 import RemoteEditorsBadge from './RemoteEditorsBadge.vue';
 import type { ScriptLine, StageDirectionStyle } from '@/types/api/script';
 import type { Act, Scene, Character, CharacterGroup } from '@/types/api/show';
-import type { UserSettings } from '@/types/api/user';
+import type { UserSettings, StageDirectionStyleOverride } from '@/types/api/user';
 
 const props = defineProps<{
   line: ScriptLine;
@@ -189,7 +189,7 @@ const props = defineProps<{
   canEdit: boolean;
   linePartCuts: (number | null)[];
   stageDirectionStyles: StageDirectionStyle[];
-  stageDirectionStyleOverrides: StageDirectionStyle[];
+  stageDirectionStyleOverrides: StageDirectionStyleOverride[];
   /** Whether this line currently falls within the active selection range. */
   selected?: boolean;
   /** Whether hovering/focusing a checkbox elsewhere means this line's own

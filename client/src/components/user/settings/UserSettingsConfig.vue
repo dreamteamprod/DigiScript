@@ -3,7 +3,7 @@
     <BRow>
       <BCol>
         <template v-if="loaded">
-          <BForm @submit.prevent="handleSubmit" @reset.prevent="resetForm">
+          <BForm @submit.prevent="handleSubmit" @reset.prevent="discardChanges">
             <BFormGroup
               label-cols="4"
               label="Enable Script Autosave"
@@ -125,17 +125,21 @@
               />
             </BFormGroup>
 
-            <BButtonGroup size="md" style="float: right">
-              <BButton type="reset" variant="danger" :disabled="!formDirty">Reset</BButton>
-              <BButton type="submit" variant="primary" :disabled="!formDirty || v$.$anyError">
+            <BButtonGroup style="float: right">
+              <BButton type="reset" variant="danger" :disabled="!formDirty || saving"
+                >Reset</BButton
+              >
+              <BButton
+                type="submit"
+                variant="primary"
+                :disabled="!formDirty || saving || v$.$anyError"
+              >
                 Submit
               </BButton>
             </BButtonGroup>
           </BForm>
         </template>
-        <div v-else class="text-center">
-          <BSpinner style="width: 10rem; height: 10rem" variant="info" />
-        </div>
+        <SettingsNotLoaded v-else />
       </BCol>
     </BRow>
   </BContainer>
@@ -147,33 +151,42 @@ import { ref, computed, watch, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, integer, minValue } from '@vuelidate/validators';
 import log from 'loglevel';
+import { isEmpty, pickBy } from 'lodash';
 import { makeURL } from '@/js/utils';
 import { useUserStore } from '@/stores/user';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { notNull, notNullAndGreaterThanZero } from '@/js/customValidators';
 import { TEXT_ALIGNMENT } from '@/constants/textAlignment';
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
+import SettingsNotLoaded from '@/components/user/settings/SettingsNotLoaded.vue';
 import type { UserSettings } from '@/types/api/user';
 import { toast } from '@/js/toast';
 
 const userStore = useUserStore();
 const { validationState } = useFormValidation();
 
-const loaded = ref(false);
+// The form is only offered once the settings have arrived, as otherwise it would show, and
+// could save, its own defaults
+const loaded = computed(() => userStore.userSettingsLoaded);
 
-const defaultState = (): UserSettings => ({
-  enable_script_auto_save: false,
-  script_auto_save_interval: 10,
-  cue_position_right: false,
-  script_text_alignment: TEXT_ALIGNMENT.CENTER,
-  console_log_level: 'WARN',
-  character_mru_sort: false,
-  character_combined_dropdown: false,
-  show_current_cue_footer: true,
-});
+// The settings this form edits; the rest of UserSettings is managed elsewhere
+type FormSettings = Omit<
+  UserSettings,
+  'table_page_sizes' | 'default_sd_text_colour' | 'default_sd_background_colour'
+>;
 
-const state = ref<UserSettings>(defaultState());
+const defaultState = (): FormSettings => ({ ...DEFAULT_USER_SETTINGS });
 
-const textAlignmentOptions = [
+/** The fields this form edits, taken from the stored settings. */
+function formSettings(): FormSettings {
+  const settings = { ...defaultState(), ...(userStore.userSettings as Partial<FormSettings>) };
+  const keys = Object.keys(defaultState()) as Array<keyof FormSettings>;
+  return Object.fromEntries(keys.map((key) => [key, settings[key]])) as FormSettings;
+}
+
+const state = ref<FormSettings>(defaultState());
+
+const textAlignmentOptions: Array<{ value: number; text: string }> = [
   { value: TEXT_ALIGNMENT.LEFT, text: 'Left' },
   { value: TEXT_ALIGNMENT.CENTER, text: 'Center' },
   { value: TEXT_ALIGNMENT.RIGHT, text: 'Right' },
@@ -206,43 +219,94 @@ const rules = computed(() => ({
 }));
 
 const v$ = useVuelidate(rules, state);
-const savedSettings = ref<UserSettings>(defaultState());
+const savedSettings = ref<FormSettings>(defaultState());
 const formDirty = computed(
   () => JSON.stringify(state.value) !== JSON.stringify(savedSettings.value)
 );
 
 function resetForm(): void {
-  loaded.value = false;
-  const settings = userStore.userSettings as UserSettings;
-  savedSettings.value = { ...defaultState(), ...settings };
-  state.value = { ...defaultState(), ...settings };
+  savedSettings.value = formSettings();
+  state.value = formSettings();
   v$.value.$reset();
-  loaded.value = true;
 }
 
-watch(() => userStore.userSettings, resetForm, { deep: true });
+// Not from the store, which is behind a save whose reload failed
+function discardChanges(): void {
+  state.value = { ...savedSettings.value };
+  v$.value.$reset();
+}
 
-onMounted(() => {
-  const settings = userStore.userSettings as UserSettings;
-  savedSettings.value = { ...defaultState(), ...settings };
-  state.value = { ...defaultState(), ...settings };
-  loaded.value = true;
-});
+/**
+ * Settings are refetched after any save, including one made elsewhere, so fields with
+ * unsubmitted edits keep them while the others update.
+ */
+function mergeSettings(): void {
+  // Cleared at logout, when edits must not carry over to whoever signs in next
+  const edits = loaded.value ? { ...pendingChanges, ...changedSettings() } : {};
+  if (isEmpty(edits)) {
+    resetForm();
+    return;
+  }
+  savedSettings.value = formSettings();
+  state.value = { ...formSettings(), ...edits };
+}
+
+watch(() => userStore.userSettings, mergeSettings, { deep: true });
+
+onMounted(resetForm);
+
+const saving = ref(false);
+/** Sent to the server, which has yet to answer. */
+let pendingChanges: Partial<FormSettings> = {};
+
+/**
+ * The fields edited since the last save, including one still in flight. Sending only these
+ * means that out of date values in the form cannot overwrite newer ones.
+ */
+function changedSettings(): Partial<FormSettings> {
+  const baseline = { ...savedSettings.value, ...pendingChanges };
+  return pickBy(state.value, (value, key) => value !== baseline[key as keyof FormSettings]);
+}
 
 async function handleSubmit(): Promise<void> {
+  // A second submit can arrive before the button is rendered as disabled
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    await saveChanges();
+  } finally {
+    pendingChanges = {};
+    saving.value = false;
+  }
+}
+
+async function saveChanges(): Promise<void> {
   const valid = await v$.value.$validate();
   if (!valid) return;
 
-  const response = await fetch(makeURL('/api/v1/user/settings'), {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(state.value),
-  });
+  const changes = changedSettings();
+  pendingChanges = changes;
+  let response: Response;
+  try {
+    response = await fetch(makeURL('/api/v1/user/settings'), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(changes),
+    });
+  } catch (error) {
+    log.error('Unable to save settings', error);
+    toast.error('Unable to save settings');
+    return;
+  }
 
   if (response.ok) {
     toast.success('Saved settings');
+    // Should the reload below fail, a later change back to the old value must still be sent
+    savedSettings.value = { ...savedSettings.value, ...changes };
+    pendingChanges = {};
     await userStore.getUserSettings();
-    v$.value.$reset();
+    // An edit made while saving keeps its validation error
+    if (!formDirty.value) v$.value.$reset();
   } else {
     log.error('Unable to save settings');
     toast.error('Unable to save settings');

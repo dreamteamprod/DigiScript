@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import {
   EventChannel,
   GAP_WAIT_MS,
@@ -10,7 +10,7 @@ import {
   resetEventChannels,
   setEventChannelSender,
 } from './eventChannel';
-import type { ChannelEvent, EventsReplayReply } from '@/types/api/events';
+import type { ChannelEvent, EventSender, EventsReplayReply } from '@/types/api/events';
 
 // A made-up channel name throughout: nothing in the framework is specific to any resource.
 const CH = 'widgets';
@@ -21,13 +21,13 @@ function ev(version: number, over: Partial<ChannelEvent> = {}): ChannelEvent {
 }
 
 describe('EventChannel', () => {
-  let send: ReturnType<typeof vi.fn>;
+  let send: Mock<EventSender>;
   let channel: EventChannel;
   let seen: number[];
 
   beforeEach(() => {
     vi.useFakeTimers();
-    send = vi.fn(() => true);
+    send = vi.fn<EventSender>(() => true);
     channel = new EventChannel(CH, { send });
     seen = [];
     channel.onEvent((e) => seen.push(e.version));
@@ -571,7 +571,7 @@ describe('getEventChannel', () => {
   it('sends through the wired sender', () => {
     vi.useFakeTimers();
     try {
-      const send = vi.fn(() => true);
+      const send = vi.fn<EventSender>(() => true);
       setEventChannelSender(send);
       markEventChannelsConnected();
       const channel = getEventChannel('gadgets');

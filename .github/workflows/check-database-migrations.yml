@@ -1,6 +1,13 @@
 name: Database Migration Check
 on: [pull_request]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check-migrations:
     runs-on: ubuntu-latest

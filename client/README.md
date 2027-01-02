@@ -19,6 +19,14 @@ The dev server starts at `http://localhost:5173` and proxies API requests to `ht
 pnpm run build
 ```
 
+### Compiles a development build, for Vue devtools on the backend's own port
+```
+pnpm run build:dev
+```
+
+Unminified, with Vue devtools support (`NODE_ENV` is set in `.env.development`). It overwrites
+`server/static/`, so run `pnpm run build` again before E2E tests or documentation screenshots.
+
 ### Lints and formats files
 ```
 pnpm run lint

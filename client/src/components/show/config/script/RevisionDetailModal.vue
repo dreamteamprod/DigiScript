@@ -54,7 +54,7 @@
             v-if="!isCurrentRevision && canEdit"
             variant="warning"
             :disabled="!!submitting"
-            @click="$emit('load-revision', revision)"
+            @click="revision && $emit('load-revision', revision)"
           >
             <BSpinner v-if="submitting === 'load'" small />
             Load This Revision
@@ -65,7 +65,7 @@
             v-if="canEdit"
             variant="success"
             :disabled="!!submitting"
-            @click="$emit('create-from', revision)"
+            @click="revision && $emit('create-from', revision)"
           >
             <BSpinner v-if="submitting === 'create'" small />
             Create Branch From Here

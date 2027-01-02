@@ -1,7 +1,9 @@
+import { forceLeave } from '@/js/forcedLeave';
 import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { sendWrite } from '@/js/sendWrite';
 import type { Show } from '@/types/api/show';
 import type { SystemSettings } from '@/types/api/settings';
 import { useUserStore } from '@/stores/user';
@@ -149,14 +151,21 @@ export const useSystemStore = defineStore('system', {
     },
   },
   actions: {
-    async getAvailableShows() {
+    // WS-triggered. Handled here as this store always exists, and whoever made the edits
+    // may have left the script editor
+    draftEditsLost(data: { error: string }): void {
+      toast.error(data.error, { duration: 0, dismissible: true });
+    },
+
+    async getAvailableShows(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/shows'));
       if (response.ok) {
         const data = await response.json();
         this.availableShows = data.shows;
-      } else {
-        log.error('Unable to get available shows');
+        return true;
       }
+      log.error('Unable to get available shows');
+      return false;
     },
     async getRawSettings() {
       const response = await fetch(makeURL('/api/v1/settings/raw'));
@@ -166,13 +175,15 @@ export const useSystemStore = defineStore('system', {
         log.error('Unable to get raw settings');
       }
     },
-    async getSettings() {
+    async getSettings(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/settings'));
       if (response.ok) {
         const data = await response.json();
         await this.updateSettings(data);
+        return true;
       } else {
         log.error('Unable to fetch settings');
+        return response.status < 500;
       }
     },
     async updateSettings(payload: SystemSettings) {
@@ -196,7 +207,7 @@ export const useSystemStore = defineStore('system', {
         this.currentShow = null;
         const currentPath = router.currentRoute.value.path;
         if (currentPath.startsWith('/show-config') || currentPath.startsWith('/live')) {
-          router.push('/');
+          void forceLeave(() => router.push('/'));
         }
       }
     },
@@ -210,27 +221,27 @@ export const useSystemStore = defineStore('system', {
       this.currentShow = await response.json();
       return true;
     },
-    async updateShow(showDetails: Partial<Show>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(showDetails),
-      });
-      if (response.ok) {
-        await this.getShowDetails();
-        toast.success('Updated show!');
-      } else {
-        log.error('Unable to edit show');
-        toast.error('Unable to edit show');
-      }
+    async updateShow(showDetails: Partial<Show>): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show'),
+          method: 'PATCH',
+          body: showDetails,
+          success: 'Updated show!',
+          failure: 'Unable to edit show',
+        },
+        () => this.getShowDetails()
+      );
     },
-    async getRbacRoles() {
+    async getRbacRoles(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/rbac/roles'));
       if (response.ok) {
         const data = await response.json();
         this.rbacRoles = data.roles;
+        return true;
       } else {
         log.error('Unable to fetch RBAC roles');
+        return response.status < 500;
       }
     },
     async getSettingsCategories() {
@@ -276,6 +287,8 @@ export const useSystemStore = defineStore('system', {
         this.versionStatus = await response.json();
       } else {
         log.error('Unable to check for updates');
+        // The caller reports this, and must not go on to read an older result
+        throw new Error(`Unable to check for updates (${response.status})`);
       }
     },
   },

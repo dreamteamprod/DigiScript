@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [
+    "vite.config.ts",
+    "vitest.config.ts",
+    "prettier.config.ts",
+    "eslint.config.ts",
+    "scripts/**/*.ts"
+  ]
+}

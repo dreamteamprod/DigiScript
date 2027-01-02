@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import stateFixture from './__fixtures__/pycrdt_state.json';
 import { addLine, addPart, deleteLine, setLineActScene, setPartText } from './draftWriter';
 import { bytesToBase64, base64ToBytes } from './base64';
+import { asLineUid, asPartUid } from '@/js/yjs/testUids';
 
 /**
  * Cross-language pin for the draft writer: a realistic sequence of editor operations is
@@ -44,10 +45,10 @@ function buildEditedDoc(): { doc: Y.Doc; before: Uint8Array } {
   setPartText(doc, 1, dialogue.lineUid, dialogue.partUid!, 'Brand new');
 
   // 2. edit an existing line's text (minimal diff)
-  setPartText(doc, 1, '1', '10', 'Hello brave world');
+  setPartText(doc, 1, asLineUid('1'), asPartUid('10'), 'Hello brave world');
 
   // 3. delete an existing line (recorded in deleted_line_ids)
-  deleteLine(doc, 1, '2');
+  deleteLine(doc, 1, asLineUid('2'));
 
   // 4. insert a stage direction at the top of page 1 with a style
   const direction = addLine(
@@ -59,9 +60,9 @@ function buildEditedDoc(): { doc: Y.Doc; before: Uint8Array } {
   setPartText(doc, 1, direction.lineUid, direction.partUid!, 'Enter stage left');
 
   // 5. move an existing line to another act/scene and give it a second part
-  setLineActScene(doc, 2, '3', 9, 8);
-  const chorus = addPart(doc, 2, '3', { characterGroupId: 4 }, { newId });
-  setPartText(doc, 2, '3', chorus!, 'Chorus');
+  setLineActScene(doc, 2, asLineUid('3'), 9, 8);
+  const chorus = addPart(doc, 2, asLineUid('3'), { characterGroupId: 4 }, { newId });
+  setPartText(doc, 2, asLineUid('3'), chorus!, 'Chorus');
 
   // 6. start a line on the server-created trailing page (page 3)
   addLine(doc, 3, { lineType: 4 }, { newId }); // a spacing line: no parts

@@ -1,4 +1,4 @@
-export type NamedItem = { id: number; name: string };
+export type NamedItem = { id: number; name: string | null };
 export type LinePart = { character_id?: number | null; character_group_id?: number | null };
 export type ScriptLine = { line_parts?: LinePart[] };
 export type TmpScript = Record<string, ScriptLine[]>;
@@ -31,7 +31,10 @@ export function buildMruCharacterOptions(
   const counts = countOccurrences(tmpScript, 'character_id');
   if (Object.keys(counts).length === 0) return null;
   const sorted = [...characters].sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0));
-  return [{ value: null, text: 'N/A' }, ...sorted.map((c) => ({ value: c.id, text: c.name }))];
+  return [
+    { value: null, text: 'N/A' },
+    ...sorted.map((c) => ({ value: c.id, text: c.name ?? '' })),
+  ];
 }
 
 export function buildMruCharacterGroupOptions(
@@ -41,7 +44,10 @@ export function buildMruCharacterGroupOptions(
   const counts = countOccurrences(tmpScript, 'character_group_id');
   if (Object.keys(counts).length === 0) return null;
   const sorted = [...characterGroups].sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0));
-  return [{ value: null, text: 'N/A' }, ...sorted.map((g) => ({ value: g.id, text: g.name }))];
+  return [
+    { value: null, text: 'N/A' },
+    ...sorted.map((g) => ({ value: g.id, text: g.name ?? '' })),
+  ];
 }
 
 export function buildCombinedCharacterOptions(
@@ -72,13 +78,13 @@ export function buildCombinedCharacterOptions(
   if (sortedChars.length > 0) {
     result.push({
       label: 'Characters',
-      options: sortedChars.map((c) => ({ value: `c:${c.id}`, text: c.name })),
+      options: sortedChars.map((c) => ({ value: `c:${c.id}`, text: c.name ?? '' })),
     });
   }
   if (sortedGroups.length > 0) {
     result.push({
       label: 'Character Groups',
-      options: sortedGroups.map((g) => ({ value: `g:${g.id}`, text: g.name })),
+      options: sortedGroups.map((g) => ({ value: `g:${g.id}`, text: g.name ?? '' })),
     });
   }
   return result;

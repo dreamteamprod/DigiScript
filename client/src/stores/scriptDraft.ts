@@ -20,6 +20,7 @@ import type {
   RoomMembersMessage,
   CollabErrorMessage,
   CollabWarningMessage,
+  CheckpointStatusMessage,
   ScriptSavedMessage,
   SaveProgressMessage,
   AwarenessState,
@@ -94,6 +95,8 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
     // is rejoined — those edits exist only in this browser and will not survive that.
     hasUnsentChanges: false,
     draftLastSavedAt: null as string | null,
+    // The server cannot currently write the draft to disk (#1765).
+    checkpointFailing: false,
     lastCollabError: null as string | null,
     members: [] as RoomMember[],
     // Phase 4 Step C (extended for presence): the last-known awareness snapshot each
@@ -323,6 +326,7 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
       this.isDraftDirty = false;
       this.hasUnsentChanges = false;
       this.draftLastSavedAt = null;
+      this.checkpointFailing = false;
       this.pageSnapshots = {};
       this.deletedLineIds = [];
       this.members = [];
@@ -615,6 +619,22 @@ export const useScriptDraftStore = defineStore('scriptDraft', {
       this.pageSaveProgress = data;
       // Progress is a sign of life, so restart the stall timer.
       if (this.isDraftSaving) this._armSaveWatchdog();
+    },
+
+    /**
+     * Sent when checkpoints start or stop failing, when a save clears the warning, and
+     * on joining while they are failing.
+     */
+    checkpointStatus(data: CheckpointStatusMessage): void {
+      const recovered = this.checkpointFailing && !data.failing;
+      this.checkpointFailing = data.failing;
+      const { internalUUID } = useWebSocketStore();
+      if (!recovered || !this.editors.some((e) => e.internal_id === internalUUID)) return;
+      if (data.saved) {
+        toast.info('Draft saved. The warning will return if the server still cannot back it up.');
+      } else {
+        toast.success('The draft is being backed up again');
+      }
     },
 
     collabError(data: CollabErrorMessage): void {

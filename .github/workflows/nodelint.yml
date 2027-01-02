@@ -4,6 +4,10 @@ permissions:
 
 on: [push]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/main' }}
+
 jobs:
   run-node-lint:
     runs-on: ubuntu-latest
@@ -41,4 +45,7 @@ jobs:
           cache: 'pnpm'
           cache-dependency-path: 'client/pnpm-lock.yaml'
       - run: pnpm install --frozen-lockfile
+      # The build generates components.d.ts (gitignored). Without it vue-tsc cannot see the
+      # project's own auto-imported components and icons, so it cannot check them.
+      - run: pnpm run build
       - run: pnpm run typecheck

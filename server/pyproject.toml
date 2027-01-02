@@ -56,6 +56,15 @@ markers = [
 ]
 
 # ============================================================================
+# COVERAGE CONFIGURATION
+# ============================================================================
+# Only used when pytest is run with --cov (as the SonarCloud workflow does)
+[tool.coverage.run]
+source = ["."]
+branch = true
+omit = ["test/*", "alembic_config/*"]
+
+# ============================================================================
 # RUFF CONFIGURATION
 # ============================================================================
 # Ruff replaces black, isort, and pylint with a single, fast tool

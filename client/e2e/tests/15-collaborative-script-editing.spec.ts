@@ -1,20 +1,16 @@
 /**
  * Collaborative script editing (setting on): join the shared draft, edit it, save/
  * stop/discard it, the selection bar's bulk actions, and cut mode (Phase 3, Steps 1-5).
- * Runs last on purpose —
- * it flips the server-wide `collaborative_script_editing` setting, which every earlier
- * spec needs OFF, and puts it back in afterAll. A retry's own `beforeAll` restores the
- * DB and config from the spec-start snapshot (see `registerRetryHooks`), but that does
- * not help a *final* failed attempt — `afterAll` below is what must actually put the
- * setting back.
+ * It flips the server-wide `collaborative_script_editing` setting, which no other spec sees,
+ * as each restores its own baseline.
  *
  * The setting is turned on through the real Settings page UI in `beforeAll` (proving
  * the admin toggle control itself, now that Step 5 has un-hidden it) rather than the
- * API directly; it is turned back off through the API in `afterAll` since that is
- * cleanup, not a thing under test. The two direct-API tests below (rejecting a
- * non-boolean value, refusing a change mid-edit) exercise the REST contract itself,
- * which does not need the UI.
+ * API directly. The two direct-API tests below (rejecting a non-boolean value, refusing a
+ * change mid-edit) exercise the REST contract itself, which does not need the UI.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect, type BrowserContext, type Page, type Locator } from '@playwright/test';
 import {
   UI_BASE,
@@ -22,18 +18,20 @@ import {
   waitForAppReady,
   waitForModal,
   waitForModalClosed,
+  waitForToastsToClear,
   confirmModal,
   confirmDialog,
   fillOpenLineEditor,
   addDialogueLine,
   expectCardLineKeyboardNavigation,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
+import { STATE_FILE, type RunState } from '../env.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 const MODE = 'collaborative_script_editing';
 const SCRIPT_URL = `${UI_BASE}/show-config/script`;
@@ -127,6 +125,32 @@ async function closeMarkerLine(
   );
 }
 
+/**
+ * Makes the server's draft checkpoints fail, returning the function which undoes it. The
+ * draft folder is swapped for a plain file, as removing write permission would not stop
+ * a server running as root.
+ */
+function breakDraftFolder(): () => void {
+  const { folder, aside } = draftFolderPaths();
+  fs.renameSync(folder, aside);
+  fs.writeFileSync(folder, '');
+  return restoreDraftFolder;
+}
+
+/** Undoes `breakDraftFolder`, and does nothing if the folder is not broken. */
+function restoreDraftFolder(): void {
+  const { folder, aside } = draftFolderPaths();
+  if (!fs.existsSync(aside)) return;
+  fs.rmSync(folder, { force: true });
+  fs.renameSync(aside, folder);
+}
+
+function draftFolderPaths(): { folder: string; aside: string } {
+  const { tempDir } = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as RunState;
+  const folder = path.join(tempDir, 'draft_scripts');
+  return { folder, aside: `${folder}.aside` };
+}
+
 /** Turn the setting on via the real Settings page UI (System Config > Settings). */
 async function enableCollabEditingViaUI(p: Page): Promise<void> {
   await p.goto(UI_BASE);
@@ -142,7 +166,7 @@ async function enableCollabEditingViaUI(p: Page): Promise<void> {
     .first();
   await expect(toggle).toBeVisible({ timeout: 5_000 });
   // Don't assume it's currently off — only click if it needs to change, so a retry
-  // (or any other state the DB snapshot left it in) can't double-toggle it back off.
+  // (or any other starting state) can't double-toggle it back off.
   if (!(await toggle.isChecked())) await toggle.click();
   await p.click('button:has-text("Submit")');
   await expect(p.locator('.v-toast__item:has-text("Saved settings")')).toBeVisible({
@@ -158,56 +182,12 @@ test.beforeAll(async ({ browser }) => {
   await openScriptEditor(page);
 });
 
+// A test which times out may not reach its own restore before the retry starts
+test.afterEach(restoreDraftFolder);
+
 test.afterAll(async () => {
-  // Everyone must actually stop editing before the mode can switch back — the server
-  // refuses while any session is still an editor (409), regardless of which test in
-  // this file failed. Closing a context does not itself send STOP_SCRIPT_EDIT, so do
-  // that first; then poll, since the room closes asynchronously after the last editor
-  // leaves (checkpoint, then ROOM_CLOSED).
-  if (ctx2) {
-    const page2 = ctx2.pages()[0];
-    if (
-      page2 &&
-      (await stopEditing(page2)
-        .isVisible()
-        .catch(() => false))
-    ) {
-      await stopEditing(page2).click();
-    }
-    await ctx2.close();
-  }
-  if (ctx4) {
-    await ctx4.close();
-  }
-  if (
-    await stopEditing(page)
-      .isVisible()
-      .catch(() => false)
-  ) {
-    await stopEditing(page).click();
-  }
-
-  // Stopping only releases the editor lock — Step 2 deliberately keeps the draft
-  // across Stop Editing (D9), and Step 3's tests are the first in this file to
-  // actually write to it, so a draft now persists to disk once the room closes with
-  // no editors left. `has_unsaved_changes()` sees that persisted draft and blocks the
-  // mode flip regardless of who is or isn't an editor. The Step 4 tests below already
-  // exercise Discard through the UI; this REST call is a belt-and-braces cleanup for
-  // whatever state a *failed* attempt at any test in this file leaves behind, same as
-  // the admin's own Discard would do.
-  const discardResponse = await page.request.delete(`${UI_BASE}/api/v1/show/script/draft`, {
-    headers: { Authorization: `Bearer ${await token(page)}` },
-  });
-  expect(
-    discardResponse.ok(),
-    `discarding the script draft failed: ${discardResponse.status()} ${await discardResponse.text()}`
-  ).toBe(true);
-
-  await expect
-    .poll(async () => (await patchSettings(page, { [MODE]: false })).status(), {
-      timeout: 15_000,
-    })
-    .toBe(200);
+  await ctx2?.close();
+  await ctx4?.close();
   await ctx.close();
 });
 
@@ -255,25 +235,91 @@ test('cut mode: toggling a line part requires Save Cuts, exclusive with editing'
   await expect(page.locator('.v-toast__item:has-text("Saved script cuts")').first()).toBeVisible({
     timeout: 10_000,
   });
-  // The authoritative "this save has actually landed" signal, not just "a toast with
-  // this text is somewhere in the DOM" — Save Cuts only disables once linePartCuts
-  // matches the server's cuts. Needed before un-cutting below: a second toast
-  // assertion could otherwise match the first (still-visible) toast's own element
-  // rather than proving the second save round-tripped.
+  // Save Cuts is disabled both while saving and once saved; the toast above is what shows
+  // this first save landed.
   await expect(saveCutsButton).toBeDisabled({ timeout: 10_000 });
 
   // Un-cut it again before leaving — this test's job is to prove the save round trip
-  // works, not to leave a cut line part behind for later tests/specs to work around.
-  // Stop Cutting below would otherwise confirm() first (cutsChanged still true if this
-  // save hadn't actually settled yet), hanging forever with nothing to answer it.
+  // works, not to leave a cut line part behind for later tests to work around.
   await cutLinePart.click();
   await expect(saveCutsButton).toBeEnabled();
   await saveCutsButton.click();
   await expect(saveCutsButton).toBeDisabled({ timeout: 10_000 });
 
+  // Stop Cutting stays disabled until the second save lands, so this click waits for it.
   await page.click('button:has-text("Stop Cutting")');
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
   await expect(page.locator('button:has-text("Cuts")')).toBeVisible();
+});
+
+test('cut mode recovers when a status refresh fails', async () => {
+  // Enabled once the refresh after the last Stop Cutting is in, so the route cannot catch it
+  await expect(page.locator('button:has-text("Cuts")')).toBeEnabled();
+  let failed = false;
+  await page.route('**/api/v1/show/script/config', async (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    await route.fulfill({ status: 500 });
+  });
+
+  await page.click('button:has-text("Cuts")');
+
+  await expect(firstRow(page).locator('.viewable-line-cut').first()).toBeVisible({
+    timeout: 10_000,
+  });
+  expect(failed).toBe(true);
+  await page.unroute('**/api/v1/show/script/config');
+  await page.click('button:has-text("Stop Cutting")');
+  await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
+test('reloading while cutting returns to cut mode', async () => {
+  await page.click('button:has-text("Cuts")');
+  // Stop Cutting shows at once. Reloading before the cuts have loaded cuts that load off,
+  // and a failed load releases the lock
+  await expect(firstRow(page).locator('.viewable-line-cut').first()).toBeVisible({
+    timeout: 10_000,
+  });
+
+  await page.reload();
+  await waitForAppReady(page);
+
+  await expect(firstRow(page).locator('.viewable-line-cut').first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.click('button:has-text("Stop Cutting")');
+  await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
+test('closing the editor while it loads does not join the draft room', async ({ browser }) => {
+  const ctx3 = await newContext(browser);
+  const page3 = await ctx3.newPage();
+  const sent: string[] = [];
+  page3.on('websocket', (ws) => ws.on('framesent', (frame) => sent.push(String(frame.payload))));
+  await loginAsAdmin(page3);
+  // Hold one of the editor's loads, so it can be closed before it has finished
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page3.route('**/api/v1/show/script/cuts', async (route) => {
+    await held;
+    await route.continue();
+  });
+  const loading = page3.waitForRequest('**/api/v1/show/script/cuts');
+  await page3.goto(`${UI_BASE}/show-config/script`);
+  await waitForAppReady(page3);
+  await loading;
+
+  await page3.locator('.sticky-nav').getByText('Acts & Scenes').click();
+  await expect(page3).not.toHaveURL(/show-config\/script$/);
+  const resumed = page3.waitForResponse(/\/api\/v1\/show\/script\?page=/);
+  release();
+  await resumed;
+  // There is nothing to wait for when no join is sent, so allow time for one
+  await page3.waitForTimeout(1_000);
+
+  expect(sent.some((frame) => frame.includes('AUTHENTICATE'))).toBe(true);
+  expect(sent.filter((frame) => frame.includes('JOIN_SCRIPT_ROOM'))).toEqual([]);
+  await ctx3.close();
 });
 
 test('Edit opens the shared draft and its lines appear', async () => {
@@ -638,6 +684,60 @@ test('the Revisions page blocks New Revision and offers Discard while the draft 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
 });
 
+test('refuses to move a scene with script lines to another act', async () => {
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  // Somewhere to move the scene to, removed by the last test of this spec
+  await page.click('button:has-text("New Act")');
+  await waitForModal(page, 'New Act');
+  await page.fill('.modal.show input[type="text"]', 'Temp Act');
+  await confirmModal(page);
+  await waitForModalClosed(page);
+
+  await waitForToastsToClear(page);
+
+  await page.getByRole('tab', { name: 'Scenes' }).click();
+  const sceneRow = page.locator('#scene-table tbody tr', { hasText: 'Scene 1' });
+  await sceneRow.getByRole('button', { name: 'Edit' }).click({ timeout: 10_000 });
+  await waitForModal(page, 'Edit Scene');
+  await page.locator('.modal.show select').first().selectOption({ label: 'Temp Act' });
+  await confirmModal(page);
+
+  await expect(
+    page.getByText("This scene can't be moved to another act, as it has lines in")
+  ).toBeVisible();
+  await page.locator('.modal.show .modal-footer button.btn-secondary').click();
+  await waitForModalClosed(page);
+  await expect(sceneRow).toContainText('Act 1');
+
+  // The next test carries on from the script editor
+  await openScriptEditor(page);
+});
+
+test('refuses to create and load a show while the draft is unsaved, creating nothing', async () => {
+  await page.goto(`${UI_BASE}/config`);
+  await waitForAppReady(page);
+  await page.click('button:has-text("Setup New Show")');
+  await waitForModal(page, 'Setup New Show');
+  await page.fill('#show-name-input', 'Refused Show');
+  await page.fill('#show-start-input', '2025-01-01');
+  await page.fill('#show-end-input', '2025-03-31');
+  await waitForToastsToClear(page);
+  await page.click('.modal.show button:has-text("Save and Load")');
+  await expect(
+    page.locator('.v-toast__item', {
+      hasText: 'Cannot change show while a script draft is active',
+    })
+  ).toBeVisible();
+
+  await page.reload();
+  await waitForAppReady(page);
+  await expect(page.locator('td:has-text("E2E Test Show")')).toBeVisible();
+  await expect(page.locator('td:has-text("Refused Show")')).toHaveCount(0);
+
+  await openScriptEditor(page);
+});
+
 test('re-entering resumes the kept draft, with Save already enabled (D8)', async () => {
   await editButton(page).click();
   await expect(stopEditing(page)).toBeVisible({ timeout: 10_000 });
@@ -869,8 +969,180 @@ test('a stalled save surfaces an error, not a stuck spinner (#1522)', async ({ b
   }
 });
 
+test('warns editors while the draft cannot be backed up, until it is saved (#1765)', async () => {
+  // The E2E server checkpoints every 5s (see server-process.ts), so the first failure can take
+  // up to 10s
+  test.setTimeout(60_000);
+  const warning = page.locator('.checkpoint-warning');
+  const restore = breakDraftFolder();
+  try {
+    await addDialogueLine(page, {
+      act: 'Act 1',
+      scene: 'Scene 1',
+      character: 'Alice',
+      text: 'A line which cannot be backed up',
+    });
+    // Visibility first: the closed alert is already in the page, text and all
+    await expect(warning).toBeVisible({ timeout: 20_000 });
+    await expect(warning).toContainText('The server cannot back up this draft');
+    await docShot(page, 'config_show/script_collab_checkpoint_warning');
+
+    // Someone arriving during the failure is warned too
+    await page.reload();
+    await waitForAppReady(page);
+    await expect(warning).toBeVisible({ timeout: 15_000 });
+
+    // Keeping the draft would take the warning away, so the dialog repeats it
+    await page.click('button:has-text("Stop Editing")');
+    await waitForModal(page, 'Stop Editing');
+    await expect(page.locator('.modal.show')).toContainText(
+      'will be lost when the last person leaves the script'
+    );
+    await page.getByRole('button', { name: 'Keep Editing' }).click();
+    await waitForModalClosed(page);
+
+    // Saved with the folder still broken, so that only the save can clear the warning
+    await waitForToastsToClear(page);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await waitForModal(page, 'Saving Script');
+    await expect(page.locator('.modal.show').getByText('Finished saving script.')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(warning).not.toBeVisible();
+    await expect(
+      page.locator('.v-toast__item', { hasText: 'The warning will return if the server still' })
+    ).toBeVisible();
+    await confirmModal(page);
+    await waitForModalClosed(page);
+  } finally {
+    restore();
+  }
+});
+
+test('loading another show keeps the unsaved draft, and reports nothing lost (#1753)', async () => {
+  const other = 'Draft Keeping Show';
+  await addDialogueLine(page, {
+    act: 'Act 1',
+    scene: 'Scene 1',
+    character: 'Alice',
+    text: 'A line kept across shows',
+  });
+  const position = await page.getByText(/Current Page: \d+/).textContent();
+  const linePage = /Current Page: (\d+)/.exec(position ?? '')![1]!;
+
+  const loader = await ctx.newPage();
+  // Read off the socket, as the reload which follows a show change wipes any toast
+  const actions: string[] = [];
+  loader.on('websocket', (ws) => {
+    ws.on('framereceived', ({ payload }) => {
+      const { ACTION } = JSON.parse(String(payload)) as { ACTION?: string };
+      if (ACTION) actions.push(ACTION);
+    });
+  });
+  const row = (name: string) =>
+    loader.locator('tr', { has: loader.locator(`td:text-is("${name}")`) });
+  const load = async (name: string) => {
+    actions.length = 0;
+    // Waited for, or the reload could take the next dialog with it
+    const reloaded = loader.waitForEvent('load');
+    await row(name).getByRole('button', { name: 'Load Show' }).click();
+    await reloaded;
+    await expect.poll(() => actions, { timeout: 15_000 }).toContain('SHOW_CHANGED');
+    expect(actions).not.toContain('COLLAB_ERROR');
+    expect(actions).not.toContain('DRAFT_EDITS_LOST');
+    await expect(row(name).getByRole('button', { name: 'Loaded' })).toBeVisible({
+      timeout: 15_000,
+    });
+  };
+
+  await loader.goto(`${UI_BASE}/config`);
+  await waitForAppReady(loader);
+  await loader.click('button:has-text("Setup New Show")');
+  await waitForModal(loader, 'Setup New Show');
+  await loader.fill('#show-name-input', other);
+  await loader.fill('#show-start-input', '2025-01-01');
+  await loader.fill('#show-end-input', '2025-03-31');
+  await loader.locator('.modal.show').getByRole('button', { name: 'Save', exact: true }).click();
+  await waitForModalClosed(loader);
+
+  await load(other);
+  await load('E2E Test Show');
+
+  await row(other).getByRole('button', { name: 'Delete' }).click();
+  await confirmDialog(loader);
+  await expect(row(other)).toHaveCount(0);
+  await loader.close();
+
+  // The draft is where it was left, and is discarded to leave the script as it was
+  await openScriptEditor(page);
+  await editButton(page).click();
+  // The editor may have gone back to page 1 while the other show, with one page, was loaded
+  await page.click('button:has-text("Go to Page")');
+  await waitForModal(page, 'Go to Page');
+  await page.fill('.modal.show input[type="number"]', linePage);
+  await confirmModal(page);
+  await waitForModalClosed(page);
+  const kept = page.locator('.script-line-row').filter({ hasText: 'A line kept across shows' });
+  await expect(kept).toBeVisible({ timeout: 15_000 });
+  await stopEditing(page).click();
+  await waitForModal(page, 'Stop Editing');
+  await page.click('.modal.show button:has-text("Discard")');
+  await waitForModalClosed(page);
+  await editButton(page).click();
+  await expect(stopEditing(page)).toBeVisible({ timeout: 10_000 });
+});
+
 test('Stop Editing returns to Edit', async () => {
   await stopEditing(page).click();
 
   await expect(editButton(page)).toBeVisible({ timeout: 10_000 });
+});
+
+test('viewers follow when the current revision is created or deleted (#1752)', async () => {
+  const revisions = `${UI_BASE}/api/v1/show/script/revisions`;
+  const headers = { Authorization: `Bearer ${await token(page)}` };
+  const closed = page.locator('.v-toast__item', { hasText: 'Collaborative draft closed' });
+  // Shown once this page is in a draft room, here as its only viewer
+  const inRoom = page.locator('.presence-toggle');
+  await expect(inRoom).toBeVisible({ timeout: 15_000 });
+  await waitForToastsToClear(page);
+
+  const created = await page.request.post(revisions, {
+    headers,
+    data: { description: 'Followed by viewers' },
+  });
+  expect(created.ok()).toBe(true);
+  await expect(closed).toBeVisible();
+  await waitForToastsToClear(page);
+  await expect(inRoom).toBeVisible({ timeout: 15_000 });
+
+  const { id } = (await created.json()) as { id: number };
+  const deleted = await page.request.delete(`${revisions}?rev_id=${id}`, { headers });
+  expect(deleted.ok()).toBe(true);
+  await expect(closed).toBeVisible();
+  await expect(inRoom).toBeVisible({ timeout: 15_000 });
+});
+
+async function deleteTempAct() {
+  await page.getByRole('tab', { name: 'Acts', exact: true }).click();
+  const actRow = page.locator('#acts-table tbody tr', { hasText: 'Temp Act' });
+  await actRow.getByRole('button', { name: 'Delete' }).click({ timeout: 10_000 });
+  await confirmDialog(page);
+  return actRow;
+}
+
+test("an act with script lines can't be deleted, and an empty one can", async () => {
+  await page.goto(`${UI_BASE}/show-config/acts`);
+  await waitForAppReady(page);
+  const scriptedRow = page.locator('#acts-table tbody tr', {
+    has: page.locator('td:first-child:text-is("Act 1")'),
+  });
+  await scriptedRow.getByRole('button', { name: 'Delete' }).click({ timeout: 10_000 });
+  await confirmDialog(page);
+  await expect(page.getByText("This act can't be deleted, as it has lines in")).toBeVisible();
+  await expect(scriptedRow).toBeVisible();
+  await waitForToastsToClear(page);
+
+  const tempRow = await deleteTempAct();
+  await expect(tempRow).toHaveCount(0);
 });

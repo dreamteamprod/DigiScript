@@ -1,3 +1,4 @@
+import log from 'loglevel';
 import { createRouter, createWebHistory } from 'vue-router';
 import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
@@ -259,15 +260,61 @@ async function checkLiveGuard(toast: ToastFn): Promise<string | undefined> {
   return undefined;
 }
 
+/**
+ * Used when the user could not be loaded. The other guards would turn a signed in user away, so
+ * the page is mostly left to load, and the server to enforce permissions.
+ */
+function checkUnloadedGuard(
+  to: RouteLocationNormalized,
+  userStore: UserStore,
+  toast: ToastFn
+): string | undefined {
+  // A forced password change still applies if the user themselves did load
+  if (userStore.currentUser) {
+    const redirect = checkPasswordChangeGuard(to, userStore, toast);
+    if (redirect !== undefined) return redirect;
+  }
+  // With nobody signed in there is no session to protect
+  if (!userStore.authToken && to.matched.some((r) => r.meta.requiresAuth)) {
+    toast.error("Couldn't reach the server");
+    return '/login';
+  }
+  // The live view needs its own checks
+  if (to.path === '/live') {
+    toast.error("Couldn't reach the server");
+    return '/';
+  }
+  return undefined;
+}
+
+/** Set when the user could not be loaded, so that the next navigation tries again. */
+let userLoadFailed = false;
+
+/** Resolves to false if the server could not be reached or failed to answer. */
+async function loadUser(systemStore: SystemStore, userStore: UserStore): Promise<boolean> {
+  try {
+    const answered = [
+      await systemStore.getRbacRoles(),
+      await systemStore.getSettings(),
+      await userStore.getCurrentUser(),
+    ];
+    if (userStore.currentUser) answered.push(await userStore.getCurrentRbac());
+    return !answered.includes(false);
+  } catch (error) {
+    log.error('Unable to load the current user:', error);
+    return false;
+  }
+}
+
 router.beforeEach(async (to, from) => {
   const systemStore = useSystemStore();
   const userStore = useUserStore();
 
-  if (systemStore.rbacRoles.length === 0) {
-    await systemStore.getRbacRoles();
-    await systemStore.getSettings();
-    await userStore.getCurrentUser();
-    if (userStore.currentUser) await userStore.getCurrentRbac();
+  if (systemStore.rbacRoles.length === 0 || userLoadFailed) {
+    userLoadFailed = !(await loadUser(systemStore, userStore));
+    if (userLoadFailed) {
+      return checkUnloadedGuard(to, userStore, toast);
+    }
   }
 
   const permResult = checkPermissionGuards(to, from, systemStore, userStore, toast);

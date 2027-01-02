@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { ScriptLine } from '@/types/api/script';
 import { computePageStatus, useScriptConfigStore } from './scriptConfig';
+import { useWebSocketStore } from './websocket';
 import { toast } from '@/js/toast';
 
 vi.mock('@/js/toast', () => ({
@@ -163,6 +164,100 @@ describe('insertBlankLine after deleteLine shifts later indices', () => {
   });
 });
 
+describe('getScriptConfigStatus', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [200, true],
+    [500, false],
+  ])('reports whether the status was loaded from a %i response', async (status, loaded) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status })));
+
+    expect(await useScriptConfigStore().getScriptConfigStatus()).toBe(loaded);
+  });
+});
+
+describe('getScriptConfigStatus results', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const answer = (currentEditor: string) =>
+    new Response(JSON.stringify({ canRequestEdit: false, currentEditor }), { status: 200 });
+
+  it('records a request which never reaches the server as failed', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    const store = useScriptConfigStore();
+
+    expect(await store.getScriptConfigStatus()).toBe(false);
+    expect(store.statusResult).toEqual({ ok: false });
+  });
+
+  it('ignores an answer older than one already received', async () => {
+    let answerFirst: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (answerFirst = resolve)))
+        .mockResolvedValueOnce(answer('newer'))
+    );
+    const store = useScriptConfigStore();
+
+    const first = store.getScriptConfigStatus();
+    await store.getScriptConfigStatus();
+    answerFirst(answer('older'));
+    await first;
+
+    expect(store.editStatus.currentEditor).toBe('newer');
+  });
+
+  /** Two overlapping requests, the second answered first. */
+  async function overlapping(first: Response, second: Response) {
+    let answerFirst: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (answerFirst = resolve)))
+        .mockResolvedValueOnce(second)
+    );
+    const store = useScriptConfigStore();
+    const older = store.getScriptConfigStatus();
+    const newer = await store.getScriptConfigStatus();
+    answerFirst(first);
+    return { store, older: await older, newer };
+  }
+
+  const failure = () => new Response(null, { status: 500 });
+
+  it('applies an older answer when the newer request failed, without reporting success', async () => {
+    const { store, older } = await overlapping(answer('older'), failure());
+
+    expect(older).toBe(true);
+    expect(store.editStatus.currentEditor).toBe('older');
+    // Whatever is retrying the newer failure must carry on
+    expect(store.statusResult).toEqual({ ok: false });
+  });
+
+  it('ignores an older failure once a newer request has succeeded', async () => {
+    const { store, older } = await overlapping(failure(), answer('newer'));
+
+    expect(older).toBe(true);
+    expect(store.statusResult).toEqual({ ok: true });
+  });
+});
+
 describe('requestEditFailure', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -170,7 +265,7 @@ describe('requestEditFailure', () => {
 
   it('shows the server reason when there is one', async () => {
     const store = useScriptConfigStore();
-    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue(true);
 
     await store.requestEditFailure({ reason: 'Collaborative editing is enabled' });
 
@@ -181,7 +276,7 @@ describe('requestEditFailure', () => {
 
   it('falls back to a generic message with no reason', async () => {
     const store = useScriptConfigStore();
-    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue();
+    vi.spyOn(store, 'getScriptConfigStatus').mockResolvedValue(true);
 
     await store.requestEditFailure();
 
@@ -299,5 +394,80 @@ describe('lineKeys stay aligned with tmpScript', () => {
     expect(store.lineKeys['2']).toBeUndefined();
     store.emptyScript();
     expect(store.lineKeys).toEqual({});
+  });
+});
+
+describe('scriptConfig store: a cut lock kept across a reload (#1749)', () => {
+  const mine = { internal_id: 'me', username: 'admin' };
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    useWebSocketStore().internalUUID = 'me';
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const listing = (...cutters: object[]) =>
+    new Response(JSON.stringify({ editors: [], cutters }), { status: 200 });
+
+  /** Answer each status refresh in turn. */
+  function answer(...responses: Response[]): void {
+    const fetchMock = vi.fn();
+    for (const response of responses) fetchMock.mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch', fetchMock);
+  }
+
+  it('returns to cut mode if the first status lists this tab as cutting', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(mine));
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(true);
+  });
+
+  it('does so after an earlier refresh failed', async () => {
+    const store = useScriptConfigStore();
+    answer(new Response(null, { status: 500 }), listing(mine));
+    await store.getScriptConfigStatus();
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(true);
+  });
+
+  it('stays out of cut mode for a lock another tab holds', async () => {
+    const store = useScriptConfigStore();
+    answer(listing({ internal_id: 'other', username: 'admin' }));
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
+  });
+
+  it('only does so for the first status', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(), listing(mine));
+    await store.getScriptConfigStatus();
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
+  });
+
+  it('does not undo stopping, when a status from before it arrives after', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(mine));
+    store.setCutMode(true);
+    store.setCutMode(false);
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
+  });
+
+  it('is not undone by a refused Edit whose refresh is the first status', async () => {
+    const store = useScriptConfigStore();
+    answer(listing(mine));
+    await store.requestEditFailure({ reason: 'Someone is cutting' });
+    expect(store.cutMode).toBe(true);
+  });
+
+  it('leaves alone a lock which is being released', async () => {
+    const store = useScriptConfigStore();
+    store.releaseUnconfirmed = true;
+    answer(listing(mine));
+    await store.getScriptConfigStatus();
+    expect(store.cutMode).toBe(false);
   });
 });

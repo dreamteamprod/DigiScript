@@ -2,6 +2,8 @@
 
 DigiScript provides personal settings that each user can configure for their own account. These settings are accessed by clicking on your username in the top-right navigation bar and are organized into six tabs: About, Settings, Stage Direction Styles, Cue Colour Preferences, Change Password, and API Tokens.
 
+DigiScript also remembers the number of **Rows per page** you choose for each paginated table, and a change made in another tab or on another device also applies to the tables you already have open. If the choice cannot be saved, the table still changes, and a warning tells you that it was not remembered.
+
 ### About
 
 The About tab displays information about your user account, including your username and assigned roles.
@@ -13,6 +15,14 @@ The About tab displays information about your user account, including your usern
 The Settings tab allows you to configure personal preferences for your DigiScript experience:
 
 ![](../images/user_settings/settings_tab.png)
+
+Press **Submit** to save. Only the settings you have changed are saved.
+
+If your settings are saved somewhere else while you are editing, for example in another tab or on another device, the form updates to match. Fields you have changed but not yet submitted keep your value, even if that field was also changed elsewhere: **Submit** saves your value, and **Reset** shows the newer saved one.
+
+Settings are also loaded again when DigiScript reconnects to the server, so changes saved while it was disconnected are picked up in the same way.
+
+If your settings could not be loaded, the tab shows an error in place of the form, so that the stored values cannot be overwritten. DigiScript keeps trying to load them in the background, or you can press **Retry**. Until they load, DigiScript uses the default settings, so script autosave is on and the current cue footer is shown, even if you have turned them off.
 
 #### Script Autosave
 
@@ -50,9 +60,11 @@ To customize the default style:
 2. Use the **Background Colour** picker to choose your preferred background colour
 3. Optionally enable **Override text colour** and pick a custom text colour
 4. A live preview updates as you make changes
-5. Click **OK** to save
+5. Click **OK** to save. Only the colours you have changed are saved.
 
 To revert to the original dark blue default, click **Reset to Default**.
+
+As on the **Settings** tab, if your settings could not be loaded, this section shows an error and a **Retry** button in place of the style preview and the **Customise** and **Reset to Default** buttons.
 
 #### Per-Style Overrides
 
@@ -78,6 +90,8 @@ This feature is particularly useful for:
 3. Use the colour picker to choose your preferred colour
 4. Preview how the cue button will look with your selected colour
 5. Click **OK** to save the override
+
+Each cue type can have one override. To change its colour, edit the existing override.
 
 The preview shows the cue button with automatic text colour adjustment to ensure readability - the text colour is automatically calculated to provide optimal contrast against your chosen background colour.
 
@@ -112,6 +126,8 @@ API tokens allow external applications to authenticate with DigiScript and perfo
 
 - **Regenerate**: Creates a new token, invalidating the previous one
 - **Revoke**: Permanently removes the token and prevents it from being used
+
+If DigiScript cannot tell whether you have a token, for example because the server cannot be reached, it shows a **Retry** button instead of offering to generate one.
 
 Tokens are sent unchanged in the `X-API-Key` header. DigiScript stores only a one-way hash of the token. Tokens created by earlier versions of DigiScript keep working and are upgraded to the new storage format automatically the first time they are used.
 

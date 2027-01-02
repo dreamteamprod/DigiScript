@@ -5,45 +5,107 @@ Uses mock WebSocket handlers since we don't need a real server.
 """
 
 import asyncio
+import base64
+import contextlib
 import datetime
+import json
 import os
+import signal
+import subprocess
+import sys
 import tempfile
+import textwrap
 import time
+import urllib.request
 import uuid
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pycrdt
 import pytest
 from prometheus_client import REGISTRY
 from sqlalchemy import select
-from tornado.testing import gen_test
-from tornado.websocket import WebSocketClosedError
+from tornado.testing import bind_unused_port, gen_test
+from tornado.websocket import WebSocketClosedError, websocket_connect
 
+from controllers.api.v1.show.script.revisions import _revision_is_locked
 from digi_server.logger import get_logger
+from digi_server.settings import COLLAB_EDITING_SETTING
 from models.cue import CueAssociation
 from models.script import (
     ScriptLine,
     ScriptLinePart,
     ScriptLineRevisionAssociation,
     ScriptLineType,
+    ScriptRevision,
 )
 from models.script_draft import ScriptDraft
 from models.session import Session
+from models.show import Act, Scene
 from test.utils.script.test_ydoc_to_lines import (
     _add_line_to_doc,
     _build_empty_doc,
     _ScriptTestSetup,
 )
-from utils.script.line_to_ydoc import build_ydoc, fetch_script_line_data
+from utils.script.line_order import BrokenScriptError, check_revision
+from utils.script.line_to_ydoc import (
+    _fill_line_map,
+    build_ydoc,
+    fetch_script_line_data,
+)
 from utils.script_room_manager import (
     CHECKPOINT_INTERVAL,
+    CHECKPOINT_INTERVAL_ENV,
+    CLOSE_CHECKPOINT_ATTEMPTS,
+    DEFAULT_CHECKPOINT_INTERVAL,
     RoomManager,
     ScriptRoom,
     _broadcast_to_room,
+    _checkpoint_interval,
     _write_checkpoint_sync,
 )
 from utils.web import app_metrics
 from utils.web.ws_session_lifecycle import _downgrade_room_editor
+
+
+def _marker_update(doc, marker):
+    """A client's update to *doc* which sets ``meta[marker]``."""
+    client = pycrdt.Doc()
+    client.apply_update(doc.get_update())
+    before = client.get_state()
+    client.get("meta", type=pycrdt.Map)[marker] = True
+    return client.get_update(before)
+
+
+def _remove_from_draft(doc, line_id):
+    """Delete a line from a draft the way a client does."""
+    pages = doc.get("pages", type=pycrdt.Map)
+    for key in pages.keys():
+        for index, line in enumerate(pages[key]):
+            if line["_id"] == str(line_id):
+                del pages[key][index]
+                break
+    doc.get("deleted_line_ids", type=pycrdt.Array).append(str(line_id))
+
+
+def _insert_new_line(doc, page_key, index, text):
+    """Insert an unsaved line into a page of a draft the way a client does."""
+    page = doc.get("pages", type=pycrdt.Map)[page_key]
+    page.insert(index, pycrdt.Map())
+    line = page[index]
+    line["_id"] = str(uuid.uuid4())
+    line["act_id"] = page[index + 1]["act_id"]
+    line["scene_id"] = page[index + 1]["scene_id"]
+    line["line_type"] = ScriptLineType.STAGE_DIRECTION.value
+    line["stage_direction_style_id"] = 0
+    line["parts"] = pycrdt.Array()
+    line["parts"].append(pycrdt.Map())
+    part = line["parts"][0]
+    part["_id"] = str(uuid.uuid4())
+    part["part_index"] = 0
+    part["character_id"] = 0
+    part["character_group_id"] = 0
+    part["line_text"] = pycrdt.Text(text)
 
 
 def _make_mock_ws():
@@ -705,6 +767,219 @@ class TestScriptRoomSaveDraft(_ScriptTestSetup):
             lines = session.scalars(select(ScriptLine)).all()
         self.assertEqual(2, len(lines))
 
+    def _seed_chain(self, pages):
+        """Seed one line per entry of *pages*, linked in order; return their ids."""
+        ids = []
+        with self._app.get_db().sessionmaker() as session:
+            previous = None
+            for index, page in enumerate(pages):
+                previous = self._seed_line(
+                    session, previous, text=f"Line {index}", page=page
+                )
+                ids.append(previous.line_id)
+            session.commit()
+        return ids
+
+    def _stored_script(self, revision_id=None):
+        """``(page, text)`` for each line of a revision, in linked-list order."""
+        with self._app.get_db().sessionmaker() as session:
+            assocs = session.scalars(
+                select(ScriptLineRevisionAssociation).where(
+                    ScriptLineRevisionAssociation.revision_id
+                    == (revision_id or self.revision_id)
+                )
+            ).all()
+            by_id = {a.line_id: a for a in assocs}
+            heads = [a for a in assocs if a.previous_line_id is None]
+            self.assertEqual(1, len(heads))
+            current, previous_id = heads[0], None
+            script = []
+            while current:
+                self.assertEqual(previous_id, current.previous_line_id)
+                script.append((current.line.page, current.line.line_parts[0].line_text))
+                previous_id = current.line_id
+                current = by_id.get(current.next_line_id)
+            self.assertEqual(len(assocs), len(script))
+            return script
+
+    @gen_test
+    async def test_save_draft_which_fails_leaves_the_stored_script_alone(self):
+        """The room manager handles the error inside its session block, which
+        commits, so nothing written before the failure may be left behind."""
+        self._seed_chain([1])
+        room = self._build_room()
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        # A dialogue line with no parts, which fails validation
+        _add_line_to_doc(room.doc, "2", str(uuid.uuid4()), line_type=1, parts=[])
+
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertRaises(ValueError):
+                await room.save_draft(session)
+
+        self.assertEqual([(1, "Line 0")], self._stored_script())
+
+    def _build_room(self):
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        return ScriptRoom(self.revision_id, build_ydoc(data, self.revision_id))
+
+    @gen_test
+    async def test_save_draft_gives_lines_without_a_usable_page_their_neighbours_page(
+        self,
+    ):
+        self._seed_chain([-1, 1, None, 1, 2, 0, 2])
+        room = self._build_room()
+
+        with self._app.get_db().sessionmaker() as session:
+            _, saved = await room.save_draft(session)
+
+        self.assertEqual([1, 2], saved)
+        self.assertEqual(
+            [(page, f"Line {i}") for i, page in enumerate([1, 1, 1, 1, 2, 2, 2])],
+            self._stored_script(),
+        )
+
+    @gen_test
+    async def test_save_draft_deletes_a_line_which_had_no_page(self):
+        ids = self._seed_chain([1, None, 1])
+        room = self._build_room()
+        del room.doc.get("pages", type=pycrdt.Map)["1"][1]
+        room.doc.get("deleted_line_ids", type=pycrdt.Array).append(str(ids[1]))
+
+        with self._app.get_db().sessionmaker() as session:
+            await room.save_draft(session)
+
+        self.assertEqual([(1, "Line 0"), (1, "Line 2")], self._stored_script())
+
+    @gen_test
+    async def test_deleting_a_line_with_no_page_reports_the_page_it_was_shown_on(self):
+        ids = self._seed_chain([1, 2, None, 2])
+        room = self._build_room()
+        del room.doc.get("pages", type=pycrdt.Map)["2"][1]
+        room.doc.get("deleted_line_ids", type=pycrdt.Array).append(str(ids[2]))
+
+        with self._app.get_db().sessionmaker() as session:
+            _, saved = await room.save_draft(session)
+
+        self.assertEqual([2], saved)
+        self.assertEqual(
+            [(1, "Line 0"), (2, "Line 1"), (2, "Line 3")], self._stored_script()
+        )
+
+    async def _assert_delete_saves(self, stored, delete, expected, edit=None):
+        """Delete line number *delete* (and edit line number *edit*) in a draft."""
+        ids = self._seed_chain(stored)
+        room = self._build_room()
+        _remove_from_draft(room.doc, ids[delete])
+        if edit is not None:
+            pages = room.doc.get("pages", type=pycrdt.Map)
+            for key in pages.keys():
+                for line in pages[key]:
+                    if line["_id"] == str(ids[edit]):
+                        text = line["parts"][0]["line_text"]
+                        text += " edited"
+
+        with self._app.get_db().sessionmaker() as session:
+            await room.save_draft(session)
+
+        self.assertEqual(expected, [text for _, text in self._stored_script()])
+
+    @gen_test
+    async def test_delete_line_before_a_page_less_line(self):
+        await self._assert_delete_saves([1, 1, None], 1, ["Line 0", "Line 2"])
+
+    @gen_test
+    async def test_delete_first_of_two_page_less_lines(self):
+        await self._assert_delete_saves([1, None, None], 1, ["Line 0", "Line 2"])
+
+    @gen_test
+    async def test_delete_head_before_a_page_less_line(self):
+        await self._assert_delete_saves([1, None, 1], 0, ["Line 1", "Line 2"])
+
+    @gen_test
+    async def test_delete_head_before_two_page_less_lines(self):
+        await self._assert_delete_saves([None, None, 1], 0, ["Line 1", "Line 2"])
+
+    @gen_test
+    async def test_delete_a_line_and_edit_the_one_after_it(self):
+        await self._assert_delete_saves(
+            [1, 1, 1], 1, ["Line 0", "Line 2 edited"], edit=2
+        )
+
+    async def _assert_replacing_the_first_line_saves(self, edit_next):
+        ids = self._seed_chain([1, 1, 1])
+        room = self._build_room()
+        page = room.doc.get("pages", type=pycrdt.Map)["1"]
+        _remove_from_draft(room.doc, ids[0])
+        _insert_new_line(room.doc, "1", 0, "New")
+        if edit_next:
+            text = page[1]["parts"][0]["line_text"]
+            text += " edited"
+
+        with self._app.get_db().sessionmaker() as session:
+            await room.save_draft(session)
+
+        second = "Line 1 edited" if edit_next else "Line 1"
+        self.assertEqual(
+            ["New", second, "Line 2"], [text for _, text in self._stored_script()]
+        )
+
+    @gen_test
+    async def test_replace_the_first_line(self):
+        await self._assert_replacing_the_first_line_saves(edit_next=False)
+
+    @gen_test
+    async def test_replace_the_first_line_and_edit_the_next(self):
+        await self._assert_replacing_the_first_line_saves(edit_next=True)
+
+    @gen_test
+    async def test_editing_a_line_leaves_other_revisions_alone(self):
+        self._seed_chain([1, 1, 1])
+        with self._app.get_db().sessionmaker() as session:
+            original = session.get(ScriptRevision, self.revision_id)
+            other = ScriptRevision(script_id=original.script_id, revision=2)
+            session.add(other)
+            session.flush()
+            assocs = session.scalars(
+                select(ScriptLineRevisionAssociation).where(
+                    ScriptLineRevisionAssociation.revision_id == self.revision_id
+                )
+            ).all()
+            copies = [
+                ScriptLineRevisionAssociation(revision_id=other.id, line_id=a.line_id)
+                for a in assocs
+            ]
+            session.add_all(copies)
+            session.flush()
+            for copy, assoc in zip(copies, assocs):
+                copy.next_line_id = assoc.next_line_id
+                copy.previous_line_id = assoc.previous_line_id
+            session.commit()
+            other_id = other.id
+        before = self._stored_script(other_id)
+        room = self._build_room()
+        text = room.doc.get("pages", type=pycrdt.Map)["1"][1]["parts"][0]["line_text"]
+        text += " edited"
+
+        with self._app.get_db().sessionmaker() as session:
+            await room.save_draft(session)
+
+        self.assertEqual(before, self._stored_script(other_id))
+        self.assertEqual((1, "Line 1 edited"), self._stored_script()[1])
+
+    @gen_test
+    async def test_save_draft_refuses_lines_written_to_page_zero(self):
+        doc = _build_empty_doc()
+        _add_line_to_doc(doc, "0", str(uuid.uuid4()))
+        room = ScriptRoom(self.revision_id, doc)
+
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertRaisesRegex(ValueError, "non-page key '0'"):
+                await room.save_draft(session)
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual([], session.scalars(select(ScriptLine)).all())
+
     @gen_test
     async def test_save_draft_leaves_the_doc_clean_and_names_the_pages_it_changed(self):
         """The id patch dirties the doc, so the reset must come after it — inside the
@@ -1302,7 +1577,7 @@ class TestRoomManagerCheckpointIfDirty:
         room = _make_room(revision_id=1)
         room._dirty = True
         manager._room = room
-        manager._checkpoint_room = AsyncMock()
+        manager._checkpoint_room = AsyncMock(return_value=True)
 
         checkpointed = await manager.checkpoint_if_dirty(room)
 
@@ -1348,6 +1623,280 @@ class TestRoomManagerCheckpointIfDirty:
 
         assert checkpointed is False
         manager._checkpoint_room.assert_not_awaited()
+
+
+class TestRoomManagerEditsDuringCheckpoint(_ScriptTestSetup):
+    """An edit which arrives while the draft is being written must not be lost (#1735)."""
+
+    @contextlib.contextmanager
+    def _during_writes(self, room, *markers):
+        """Edit *room* during each of its next checkpoint writes, one marker per write."""
+        pending = list(markers)
+        loop = asyncio.get_running_loop()
+
+        async def _edit(marker):
+            update = _marker_update(room.doc, marker)
+            await room.apply_update(update)
+
+        def _write(state, draft_path, draft_dir):
+            if pending:
+                asyncio.run_coroutine_threadsafe(_edit(pending.pop(0)), loop).result(5)
+            _write_checkpoint_sync(state, draft_path, draft_dir)
+
+        with patch("utils.script_room_manager._write_checkpoint_sync", _write):
+            yield
+
+    async def _open_dirty_room(self):
+        manager = RoomManager(self._app)
+        room = await manager.get_or_create_room(self.revision_id)
+        await room.apply_update(_marker_update(room.doc, "before"))
+        return manager, room
+
+    async def _reopened_markers(self):
+        room = await RoomManager(self._app).get_or_create_room(self.revision_id)
+        return set(room.doc.get("meta", type=pycrdt.Map).keys())
+
+    @gen_test
+    async def test_edit_during_a_checkpoint_leaves_the_room_dirty(self):
+        manager, room = await self._open_dirty_room()
+
+        with self._during_writes(room, "during"):
+            await manager.checkpoint_if_dirty(room)
+
+        self.assertTrue(room._dirty)
+        await manager.close_active_room()
+        self.assertIn("during", await self._reopened_markers())
+
+    @gen_test
+    async def test_edit_during_the_closing_checkpoint_is_written(self):
+        manager, room = await self._open_dirty_room()
+
+        with self._during_writes(room, "during", "later"):
+            await manager.close_active_room()
+
+        self.assertIsNone(manager.get_active_room())
+        self.assertLessEqual(
+            {"before", "during", "later"}, await self._reopened_markers()
+        )
+
+    @gen_test
+    async def test_close_stops_writing_when_edits_never_stop(self):
+        manager, room = await self._open_dirty_room()
+        markers = [f"edit {i}" for i in range(CLOSE_CHECKPOINT_ATTEMPTS + 2)]
+
+        with self._during_writes(room, *markers):
+            await manager.close_active_room()
+
+        self.assertIsNone(manager.get_active_room())
+        written = await self._reopened_markers()
+        # Each write holds the edits made during the ones before it
+        self.assertIn(markers[CLOSE_CHECKPOINT_ATTEMPTS - 2], written)
+        self.assertNotIn(markers[CLOSE_CHECKPOINT_ATTEMPTS - 1], written)
+
+    @gen_test
+    async def test_a_failed_checkpoint_is_not_reported_as_written(self):
+        manager, room = await self._open_dirty_room()
+
+        with patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        ):
+            self.assertFalse(await manager.checkpoint_if_dirty(room))
+
+    @gen_test
+    async def test_close_finishes_when_the_write_keeps_failing(self):
+        manager, room = await self._open_dirty_room()
+
+        with patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        ) as write:
+            await manager.close_active_room()
+
+        self.assertIsNone(manager.get_active_room())
+        self.assertTrue(room._dirty)
+        write.assert_called_once()
+
+    @gen_test
+    async def test_room_is_detached_before_clients_are_told_it_closed(self):
+        """An update applied after the last checkpoint would be silently dropped."""
+        manager, room = await self._open_dirty_room()
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        room.add_client(ws, "editor")
+        seen = []
+
+        async def _write_message(message):
+            seen.append(manager.get_room_for_client(ws))
+
+        ws.write_message = _write_message
+        await manager.close_active_room()
+
+        self.assertEqual([None], seen)
+
+
+class TestRoomManagerCheckpointStatus(_ScriptTestSetup):
+    """Clients are told while their draft cannot be checkpointed (#1765)."""
+
+    async def _open_dirty_room(self):
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        ws.current_user_id = None
+        room.add_client(ws, "editor")
+        await room.apply_update(_marker_update(room.doc, "edit"))
+        return manager, room, ws
+
+    async def _run_due_maintenance(self, manager, room):
+        room._last_checkpoint -= CHECKPOINT_INTERVAL + 1
+        # Stops the run scheduling a follow-up which would outlive the test
+        manager._stopped = True
+        await manager._run_maintenance()
+
+    @staticmethod
+    def _disk_full():
+        return patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        )
+
+    @staticmethod
+    def _statuses(ws):
+        return [
+            call.args[0]["DATA"]
+            for call in ws.write_message.await_args_list
+            if call.args[0]["ACTION"] == "CHECKPOINT_STATUS"
+        ]
+
+    @gen_test
+    async def test_told_once_while_checkpoints_keep_failing(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+            await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([{"failing": True}], self._statuses(ws))
+
+    @gen_test
+    async def test_told_when_checkpoints_recover(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+        await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([{"failing": True}, {"failing": False}], self._statuses(ws))
+
+    @gen_test
+    async def test_a_save_clears_the_warning_without_claiming_a_recovery(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+            await manager.save_room(ws)
+
+        self.assertEqual(
+            [{"failing": True}, {"failing": False, "saved": True}], self._statuses(ws)
+        )
+
+    @gen_test
+    async def test_a_failed_save_keeps_the_warning(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+        with patch.object(room, "save_draft", AsyncMock(side_effect=OSError("full"))):
+            await manager.save_room(ws)
+
+        self.assertEqual([{"failing": True}], self._statuses(ws))
+
+    @gen_test
+    async def test_not_told_when_checkpoints_work(self):
+        manager, room, ws = await self._open_dirty_room()
+
+        await self._run_due_maintenance(manager, room)
+
+        self.assertEqual([], self._statuses(ws))
+
+    async def _join(self):
+        """Join the room over a real socket, returning what that client was sent."""
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id, False)
+        self._app.digi_settings.settings[COLLAB_EDITING_SETTING].set_value(True, False)
+        socket = await websocket_connect(
+            f"ws://localhost:{self.get_http_port()}/api/v1/ws"
+        )
+
+        socket.write_message(json.dumps({"OP": "JOIN_SCRIPT_ROOM", "DATA": {}}))
+        received = {}
+        while "ROOM_MEMBERS" not in received:
+            message = json.loads(await socket.read_message())
+            received[message.get("ACTION")] = message["DATA"]
+        socket.close()
+        return received
+
+    @gen_test
+    async def test_a_client_joining_during_a_failure_is_told(self):
+        manager, room, _ = await self._open_dirty_room()
+        with self._disk_full():
+            await self._run_due_maintenance(manager, room)
+
+        received = await self._join()
+
+        self.assertEqual({"failing": True}, received.get("CHECKPOINT_STATUS"))
+
+    @gen_test
+    async def test_a_client_joining_a_healthy_room_is_sent_no_status(self):
+        await self._open_dirty_room()
+
+        received = await self._join()
+
+        self.assertNotIn("CHECKPOINT_STATUS", received)
+
+
+class TestShowChangedWithDraft(_ScriptTestSetup):
+    """Changing show closes the room, keeping its draft (#1753)."""
+
+    async def _change_show(self):
+        """Change show with a dirty room open.
+
+        :returns: The actions sent to everyone, and those sent to the room's editor.
+        """
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        ws.internal_id = str(uuid.uuid4())
+        room.add_client(ws, "editor")
+        await room.apply_update(_marker_update(room.doc, "edit"))
+
+        with patch.object(self._app, "ws_send_to_all", AsyncMock()) as send_to_all:
+            await self._app._show_changed()
+
+        return (
+            [call.args[1] for call in send_to_all.await_args_list],
+            [call.args[0]["ACTION"] for call in ws.write_message.await_args_list],
+        )
+
+    @gen_test
+    async def test_nothing_is_reported_lost_when_the_draft_is_kept(self):
+        to_everyone, to_editor = await self._change_show()
+
+        with self._app.get_db().sessionmaker() as session:
+            draft = session.scalar(select(ScriptDraft))
+            self.assertTrue(os.path.exists(draft.data_path))
+        self.assertEqual(["SHOW_CHANGED"], to_everyone)
+        self.assertEqual(["ROOM_CLOSED"], to_editor)
+
+    @gen_test
+    async def test_a_failed_final_write_is_still_reported(self):
+        with patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("disk full"),
+        ):
+            _, to_editor = await self._change_show()
+
+        self.assertIn("DRAFT_EDITS_LOST", to_editor)
 
 
 class TestRoomManagerCloseRoomIfEmpty:
@@ -1413,14 +1962,8 @@ class TestRoomManagerCloseRoomIfEmpty:
 
 
 class TestRoomManagerCloseRoomIfStaleRevision:
-    """Direct tests of ``close_room_if_stale_revision``'s own guard (Phase 4
-    Step A round-2 review): a caller that reads ``room.revision_id`` and then
-    calls ``close_active_room()`` as two separate, unlocked steps can race a
-    concurrent ``JOIN_SCRIPT_ROOM`` building the *new* revision's own room —
-    closing unconditionally would tear down that fresh, correct room instead
-    of the stale one the caller actually meant. Re-checks both ``is`` identity
-    and the revision mismatch after acquiring the lock, same reasoning as
-    ``checkpoint_if_dirty``/``close_room_if_empty``."""
+    """Direct tests of ``close_room_if_stale_revision``, which looks for the room
+    under the lock, so that one still being built is not missed."""
 
     @pytest.mark.asyncio
     async def test_closes_the_active_room_when_it_is_for_a_different_revision(self):
@@ -1431,7 +1974,7 @@ class TestRoomManagerCloseRoomIfStaleRevision:
         manager._room = room
         manager._close_active_room_locked = AsyncMock()
 
-        closed = await manager.close_room_if_stale_revision(room, 2)
+        closed = await manager.close_room_if_stale_revision(2)
 
         assert closed is True
         manager._close_active_room_locked.assert_awaited_once()
@@ -1448,29 +1991,36 @@ class TestRoomManagerCloseRoomIfStaleRevision:
         manager._room = room
         manager._close_active_room_locked = AsyncMock()
 
-        closed = await manager.close_room_if_stale_revision(room, 2)
+        closed = await manager.close_room_if_stale_revision(2)
 
         assert closed is False
         manager._close_active_room_locked.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_ignores_a_stale_room_that_is_no_longer_the_active_one(self):
-        """The exact race this exists for: a JOIN_SCRIPT_ROOM concurrently
-        built a fresh room for the new revision (inside get_or_create_room,
-        holding the lock) before this call reached it — closing whichever
-        room is active now, without also checking `self._room is room`,
-        would tear down that fresh, correct room instead of the stale one."""
+    async def test_closes_a_room_which_is_still_being_built(self):
         manager = RoomManager.__new__(RoomManager)
         manager._application = MagicMock()
         manager._room_lock = asyncio.Lock()
-        stale_room = _make_room(revision_id=1)
-        manager._room = _make_room(revision_id=2)  # the fresh room that replaced it
+        manager._room = None
         manager._close_active_room_locked = AsyncMock()
+        building = asyncio.Event()
+        finish = asyncio.Event()
 
-        closed = await manager.close_room_if_stale_revision(stale_room, 2)
+        async def _slow_build(revision_id):
+            building.set()
+            await finish.wait()
+            return _make_room(revision_id).doc
 
-        assert closed is False
-        manager._close_active_room_locked.assert_not_awaited()
+        manager._load_or_build_doc = _slow_build
+        join = asyncio.create_task(manager.get_or_create_room(1))
+        await building.wait()
+        close = asyncio.create_task(manager.close_room_if_stale_revision(2))
+        await asyncio.sleep(0)
+        finish.set()
+        await join
+
+        assert await close is True
+        manager._close_active_room_locked.assert_awaited_once()
 
 
 class TestRoomManagerCleanupStaleDrafts(_ScriptTestSetup):
@@ -1551,8 +2101,158 @@ class TestRoomManagerCleanupStaleDrafts(_ScriptTestSetup):
                 os.remove(valid_path)
 
 
+class TestRoomManagerLoadOldDraftWithUnusablePages(_ScriptTestSetup):
+    """Drafts built before pages below 1 were handled, holding saved lines."""
+
+    _seed_line = TestScriptRoomSaveDraft._seed_line
+    _seed_chain = TestScriptRoomSaveDraft._seed_chain
+    _stored_script = TestScriptRoomSaveDraft._stored_script
+
+    def _store_old_draft(self, deleted=()):
+        """Write a draft of the revision as the old builder did: a fresh array each
+        time the page changed, with no page filed under ``"0"``.
+        """
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        by_id = {d["line_id"]: d for d in data}
+        current = next(d for d in data if d["previous_line_id"] is None)
+        doc = _build_empty_doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        current_key = None
+        while current:
+            page = current["line"]["page"]
+            key = "0" if page is None else str(page)
+            if key != current_key:
+                current_key = key
+                pages[key] = pycrdt.Array()
+            line_map = pycrdt.Map()
+            pages[key].append(line_map)
+            _fill_line_map(line_map, current["line"])
+            current = by_id.get(current["next_line_id"])
+        for line_id in deleted:
+            _remove_from_draft(doc, line_id)
+
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(doc.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+
+    async def _load_and_save(self):
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+        with self._app.get_db().sessionmaker() as session:
+            await ScriptRoom(self.revision_id, doc).save_draft(session)
+
+    async def _assert_rescued(self, stored, expected):
+        self._seed_chain(stored)
+        self._store_old_draft()
+
+        await self._load_and_save()
+
+        self.assertEqual(
+            [(page, f"Line {i}") for i, page in enumerate(expected)],
+            self._stored_script(),
+        )
+
+    @gen_test
+    async def test_page_less_line_between_pages(self):
+        await self._assert_rescued([1, None, 2], [1, 1, 2])
+
+    @gen_test
+    async def test_page_less_line_at_the_end(self):
+        await self._assert_rescued([1, 2, None], [1, 2, 2])
+
+    @gen_test
+    async def test_page_less_line_which_hid_the_start_of_its_page(self):
+        await self._assert_rescued([1, 2, None, 2], [1, 2, 2, 2])
+
+    @gen_test
+    async def test_page_less_line_at_the_head(self):
+        await self._assert_rescued([None, 1, 2], [1, 1, 2])
+
+    @gen_test
+    async def test_several_page_less_lines(self):
+        await self._assert_rescued([1, None, 2, None], [1, 1, 2, 2])
+
+    @gen_test
+    async def test_negative_page(self):
+        await self._assert_rescued([1, -1, 2], [1, 1, 2])
+
+    @gen_test
+    async def test_lines_hidden_behind_a_deleted_page_less_line_are_kept(self):
+        ids = self._seed_chain([1, 2, None, 2])
+        self._store_old_draft(deleted=[ids[2]])
+
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+        pages = doc.get("pages", type=pycrdt.Map)
+        self.assertNotIn(
+            str(ids[2]), [line["_id"] for key in pages.keys() for line in pages[key]]
+        )
+        with self._app.get_db().sessionmaker() as session:
+            await ScriptRoom(self.revision_id, doc).save_draft(session)
+
+        self.assertEqual(
+            [(1, "Line 0"), (2, "Line 1"), (2, "Line 3")], self._stored_script()
+        )
+
+
 class TestRoomManagerLoadOrBuildDocRecovery(_ScriptTestSetup):
     """Tests for the corrupt-draft-file recovery path in ``_load_or_build_doc`` (Group F: F8)."""
+
+    @gen_test
+    async def test_a_failed_query_does_not_discard_the_draft(self):
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(_build_empty_doc().get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+
+        with patch(
+            "utils.script_room_manager.fetch_script_line_data",
+            side_effect=RuntimeError("database unavailable"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "database unavailable"):
+                await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(1, len(session.scalars(select(ScriptDraft)).all()))
+
+    @gen_test
+    async def test_a_stored_draft_with_pages_below_one_loads_and_saves(self):
+        """Older versions wrote these keys, and such a draft holds unsaved work."""
+        stored = _build_empty_doc()
+        _add_line_to_doc(stored, "0", str(uuid.uuid4()))
+        _add_line_to_doc(stored, "-1", str(uuid.uuid4()))
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(stored.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+        with self._app.get_db().sessionmaker() as session:
+            _, saved = await ScriptRoom(self.revision_id, doc).save_draft(session)
+
+        self.assertEqual([1], saved)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                [1, 1], [line.page for line in session.scalars(select(ScriptLine))]
+            )
 
     @gen_test
     async def test_corrupt_draft_file_falls_back_to_db_rebuild(self):
@@ -1833,3 +2533,580 @@ class TestRoomManagerRegistration:
 
         assert manager in app_metrics._room_managers
         assert app not in app_metrics._applications
+
+
+class TestRoomManagerBrokenLineOrder(_ScriptTestSetup):
+    """A draft built from a broken line order drops lines, so it is refused
+    (issues #1704 and #1707)."""
+
+    _seed_line = TestScriptRoomSaveDraft._seed_line
+    _seed_chain = TestScriptRoomSaveDraft._seed_chain
+
+    def _links(self):
+        with self._app.get_db().sessionmaker() as session:
+            return {
+                a.line_id: (a.previous_line_id, a.next_line_id, a.line.page)
+                for a in session.scalars(select(ScriptLineRevisionAssociation))
+            }
+
+    async def _assert_refused(self, message):
+        before = self._links()
+
+        with self.assertRaises(BrokenScriptError) as raised:
+            await RoomManager(self._app).get_or_create_room(self.revision_id)
+
+        self.assertEqual(
+            f"The line order of this script is broken: {message}. Nothing has been "
+            "changed, but it can't be edited collaboratively until this is fixed.",
+            str(raised.exception),
+        )
+        self.assertEqual(before, self._links())
+
+    def _store_empty_draft(self):
+        path = os.path.join(
+            self._app.digi_settings.settings.get("draft_script_path").get_value(),
+            f"draft_{self.revision_id}.yjs",
+        )
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(_build_empty_doc().get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+        return path
+
+    def _assert_draft_kept(self, path):
+        self.assertTrue(os.path.exists(path))
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNotNone(session.scalar(select(ScriptDraft)))
+
+    @gen_test
+    async def test_pages_going_backwards_are_refused(self):
+        self._seed_chain([1, 2, 1])
+
+        await self._assert_refused("a line on page 1 comes after a line on page 2")
+
+    @gen_test
+    async def test_two_first_lines_are_refused(self):
+        ids = self._seed_chain([1, 1, 1])
+        with self._app.get_db().sessionmaker() as session:
+            # As saved before #1703: the replaced first line's successor was unlinked
+            second = session.get(
+                ScriptLineRevisionAssociation, (self.revision_id, ids[1])
+            )
+            second.previous_line_id = None
+            session.commit()
+
+        await self._assert_refused(
+            "2 lines are marked as the first line of the script (on pages: 1)"
+        )
+
+    @gen_test
+    async def test_save_which_would_break_the_order_is_refused(self):
+        self._seed_chain([1, 2, 1])
+        before = self._links()
+        draft_path = self._store_empty_draft()
+        # A room built without the check on opening, which has already dropped a line
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+        room = ScriptRoom(self.revision_id, build_ydoc(data, self.revision_id))
+
+        with self._app.get_db().sessionmaker() as session:
+            with self.assertRaises(BrokenScriptError) as raised:
+                await room.save_draft(session)
+
+        self.assertTrue(
+            str(raised.exception).startswith(
+                "Not saved: saving this draft would break the line order ("
+            )
+        )
+        self.assertEqual(before, self._links())
+        self._assert_draft_kept(draft_path)
+
+    @gen_test
+    async def test_refusing_to_open_keeps_the_stored_draft(self):
+        self._seed_chain([1, 2, 1])
+        path = self._store_empty_draft()
+
+        with self.assertRaises(BrokenScriptError):
+            await RoomManager(self._app).get_or_create_room(self.revision_id)
+
+        self._assert_draft_kept(path)
+
+
+class TestRoomManagerDraftMissingStoredLines(_ScriptTestSetup):
+    """A draft built while the line order was broken lacks lines. Saving it after
+    the repair must not cut them out again (issue #1707)."""
+
+    _seed_line = TestScriptRoomSaveDraft._seed_line
+    _seed_chain = TestScriptRoomSaveDraft._seed_chain
+    _stored_script = TestScriptRoomSaveDraft._stored_script
+    _store_old_draft = TestRoomManagerLoadOldDraftWithUnusablePages._store_old_draft
+    _load_and_save = TestRoomManagerLoadOldDraftWithUnusablePages._load_and_save
+
+    @gen_test
+    async def test_missing_line_is_restored(self):
+        ids = self._seed_chain([1, 1, 1])
+        self._store_old_draft(deleted=[ids[0]])
+        draft_path = os.path.join(
+            self._app.digi_settings.settings.get("draft_script_path").get_value(),
+            f"draft_{self.revision_id}.yjs",
+        )
+        doc = pycrdt.Doc()
+        pages = doc.get("pages", type=pycrdt.Map)
+        deleted = doc.get("deleted_line_ids", type=pycrdt.Array)
+        with open(draft_path, "rb") as f:
+            doc.apply_update(f.read())
+        # Lines 1 and 2 are in the draft and line 0 was never in it, rather than
+        # having been deleted by the user
+        del deleted[0 : len(deleted)]
+        self.assertEqual(2, len(pages["1"]))
+        with open(draft_path, "wb") as f:
+            f.write(doc.get_update())
+
+        await self._load_and_save()
+
+        self.assertEqual(
+            [(1, "Line 0"), (1, "Line 1"), (1, "Line 2")], self._stored_script()
+        )
+
+    @gen_test
+    async def test_missing_line_in_the_middle_of_a_page_is_restored(self):
+        ids = self._seed_chain([1, 1, 1])
+        self._store_old_draft(deleted=[ids[1]])
+        self._forget_deletions()
+
+        await self._load_and_save()
+
+        self.assertEqual(
+            [(1, "Line 0"), (1, "Line 1"), (1, "Line 2")], self._stored_script()
+        )
+
+    @gen_test
+    async def test_nothing_is_added_to_a_complete_draft(self):
+        self._seed_chain([1, 1, 2])
+        self._store_old_draft()
+
+        doc = await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+
+        pages = doc.get("pages", type=pycrdt.Map)
+        self.assertEqual(2, len(pages["1"]))
+        self.assertEqual(1, len(pages["2"]))
+
+    def _forget_deletions(self):
+        """Make the stored draft lack its deleted lines without recording them."""
+        path = os.path.join(
+            self._app.digi_settings.settings.get("draft_script_path").get_value(),
+            f"draft_{self.revision_id}.yjs",
+        )
+        doc = pycrdt.Doc()
+        deleted = doc.get("deleted_line_ids", type=pycrdt.Array)
+        with open(path, "rb") as f:
+            doc.apply_update(f.read())
+        del deleted[0 : len(deleted)]
+        with open(path, "wb") as f:
+            f.write(doc.get_update())
+
+
+class TestRoomManagerDraftWhichOutlivedItsSave(_ScriptTestSetup):
+    """A draft left behind by a save must not be loaded again, as it names lines
+    by ids which the save replaced."""
+
+    _seed_line = TestScriptRoomSaveDraft._seed_line
+    _seed_chain = TestScriptRoomSaveDraft._seed_chain
+    _stored_script = TestScriptRoomSaveDraft._stored_script
+
+    @gen_test
+    async def test_reopening_does_not_duplicate_lines(self):
+        self._seed_chain([1, 1])
+        manager = RoomManager(self._app)
+        room = await manager.get_or_create_room(self.revision_id)
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        await manager._checkpoint_room(room)
+
+        # Saved, but the server stopped before the draft file was removed
+        with self._app.get_db().sessionmaker() as session:
+            await room.save_draft(session)
+        saved = self._stored_script()
+        reopened = await RoomManager(self._app).get_or_create_room(self.revision_id)
+
+        pages = reopened.doc.get("pages", type=pycrdt.Map)
+        self.assertEqual(len(saved), len(pages["1"]))
+        with self._app.get_db().sessionmaker() as session:
+            await reopened.save_draft(session)
+        self.assertEqual(saved, self._stored_script())
+
+    @gen_test
+    async def test_save_stands_when_the_draft_file_cannot_be_removed(self):
+        self._seed_chain([1])
+        manager = RoomManager(self._app)
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        room.add_client(ws, "editor")
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        await manager._checkpoint_room(room)
+
+        with patch("utils.script_room_manager.os.remove", side_effect=OSError("busy")):
+            await manager.save_room(ws)
+
+        self.assertEqual(2, len(self._stored_script()))
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.scalar(select(ScriptDraft)))
+        self.assertIn(
+            "Save succeeded, but the old draft file could not be removed",
+            str(ws.write_message.call_args_list),
+        )
+
+    @gen_test
+    async def test_edits_after_a_save_lock_the_revision_until_checkpointed(self):
+        """The save removed the draft record, so only the room shows them."""
+        self._seed_chain([1])
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        ws = _make_mock_ws()
+        room.add_client(ws, "editor")
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+        await manager._checkpoint_room(room)
+        await manager.save_room(ws)
+        self.assertFalse(self._is_locked_without_editors(room, ws))
+
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+
+        self.assertTrue(self._is_locked_without_editors(room, ws))
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.scalar(select(ScriptDraft)))
+
+        # Once checkpointed, the draft record is what locks it
+        await manager._checkpoint_room(room)
+        self.assertFalse(room.is_in_use)
+        self.assertTrue(self._is_locked_without_editors(room, ws))
+
+    def _is_locked_without_editors(self, room, ws):
+        room.remove_client(ws)
+        with self._app.get_db().sessionmaker() as session:
+            return _revision_is_locked(session, self._app, self.revision_id)
+
+    @gen_test
+    async def test_edits_without_a_draft_record_are_unsaved_changes(self):
+        self._seed_chain([1])
+        manager = self._app.room_manager
+        room = await manager.get_or_create_room(self.revision_id)
+        self.assertFalse(await manager.has_unsaved_changes())
+
+        _add_line_to_doc(room.doc, "1", str(uuid.uuid4()))
+
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.scalar(select(ScriptDraft)))
+        self.assertTrue(await manager.has_unsaved_changes())
+
+
+class TestRoomManagerDraftOfMovedScene(_ScriptTestSetup):
+    """A draft stored before a scene moved act holds the old act (#1657)."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            self.line_id = self._seed_line(session).line_id
+            session.commit()
+
+    def _stale_doc(self):
+        """Build a draft, then move the scene and its lines to another act."""
+        with self._app.get_db().sessionmaker() as session:
+            data = fetch_script_line_data(session, self.revision_id)
+            doc = build_ydoc(data, self.revision_id)
+            act = Act(show_id=self.show_id, name="Act 2")
+            session.add(act)
+            session.flush()
+            self.new_act_id = act.id
+            session.get(Scene, self.scene_id).act_id = act.id
+            session.get(ScriptLine, self.line_id).act_id = act.id
+            session.commit()
+        return doc
+
+    async def _store_and_load(self, doc):
+        """Store a document as the revision's draft, and load it."""
+        draft_dir = self._app.digi_settings.settings.get(
+            "draft_script_path"
+        ).get_value()
+        os.makedirs(draft_dir, exist_ok=True)
+        path = os.path.join(draft_dir, f"draft_{self.revision_id}.yjs")
+        with open(path, "wb") as f:
+            f.write(doc.get_update())
+        with self._app.get_db().sessionmaker() as session:
+            session.add(ScriptDraft(revision_id=self.revision_id, data_path=path))
+            session.commit()
+        return await RoomManager(self._app)._load_or_build_doc(self.revision_id)
+
+    def _assert_line_kept_on_new_act(self):
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(
+                [(self.line_id, self.new_act_id)],
+                [(x.id, x.act_id) for x in session.scalars(select(ScriptLine))],
+            )
+            check_revision(session, self.revision_id)
+
+    @gen_test
+    async def test_saving_the_draft_does_not_bring_the_old_act_back(self):
+        room = ScriptRoom(self.revision_id, self._stale_doc())
+
+        for _ in range(2):
+            with self._app.get_db().sessionmaker() as session:
+                _, changed_pages = await room.save_draft(session)
+            self.assertEqual([], changed_pages)
+            self._assert_line_kept_on_new_act()
+
+    @gen_test
+    async def test_loading_the_draft_gives_its_lines_the_new_act(self):
+        stored = self._stale_doc()
+        doc = await self._store_and_load(stored)
+
+        line = doc.get("pages", type=pycrdt.Map)["1"][0]
+        self.assertEqual(self.new_act_id, line["act_id"])
+
+    @gen_test
+    async def test_loading_the_draft_aligns_later_pages_past_a_malformed_scene(self):
+        stored = self._stale_doc()
+        pages = stored.get("pages", type=pycrdt.Map)
+        _add_line_to_doc(stored, "2", str(uuid.uuid4()), scene_id=self.scene_id)
+        pages["1"][0]["scene_id"] = {"not": "a scene"}
+        # A stale line after the malformed one on the same page
+        _add_line_to_doc(stored, "1", str(uuid.uuid4()), scene_id=self.scene_id)
+        doc = await self._store_and_load(stored)
+
+        # Not discarded as corrupt, so the unsaved line is still there
+        loaded = doc.get("pages", type=pycrdt.Map)
+        self.assertEqual(self.new_act_id, loaded["1"][1]["act_id"])
+        self.assertEqual(self.new_act_id, loaded["2"][0]["act_id"])
+
+
+SERVER_DIR = Path(__file__).resolve().parents[3]
+
+
+def _api(port, path, body=None, token=None):
+    """Call a running server's REST API (POST if there is a body)."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    request = urllib.request.Request(
+        f"http://localhost:{port}/api/v1/{path}",
+        data=None if body is None else json.dumps(body).encode(),
+        headers=headers,
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+async def _send_op(ws, op, data=None):
+    await ws.write_message(json.dumps({"OP": op, "DATA": data or {}}))
+
+
+async def _read_action(ws, action):
+    """Read from a client websocket until a message with *action* arrives."""
+    while True:
+        raw = await asyncio.wait_for(ws.read_message(), 10)
+        assert raw is not None, f"websocket closed while waiting for {action}"
+        message = json.loads(raw)
+        if message.get("ACTION") == action:
+            return message["DATA"]
+
+
+class TestServerShutdown:
+    """A real server process which is told to stop (#1745)."""
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+    @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+    @pytest.mark.asyncio
+    async def test_unsaved_draft_edits_are_written_on_shutdown(
+        self, stop_signal, tmp_path
+    ):
+        settings_path = tmp_path / "digiscript.json"
+        draft_dir = tmp_path / "drafts"
+        settings_path.write_text(
+            json.dumps(
+                {
+                    "db_path": f"sqlite:///{tmp_path / 'digiscript.sqlite'}",
+                    "log_path": str(tmp_path / "digiscript.log"),
+                    "db_log_path": str(tmp_path / "db.log"),
+                    "client_log_path": str(tmp_path / "client.log"),
+                    "compiled_script_path": str(tmp_path / "compiled"),
+                    "draft_script_path": str(draft_dir),
+                    "collaborative_script_editing": True,
+                }
+            )
+        )
+        sock, port = bind_unused_port()
+        sock.close()
+        output_path = tmp_path / "server.out"
+        with output_path.open("wb") as output:
+            server = subprocess.Popen(
+                [
+                    sys.executable,
+                    "main.py",
+                    f"--port={port}",
+                    f"--settings_path={settings_path}",
+                ],
+                cwd=SERVER_DIR,
+                env={**os.environ, "DIGISCRIPT_TELEMETRY": "0"},
+                stdout=output,
+                stderr=output,
+            )
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                assert server.poll() is None, output_path.read_text()
+                try:
+                    _api(port, "health")
+                    break
+                except OSError:
+                    assert time.monotonic() < deadline, output_path.read_text()
+                    await asyncio.sleep(0.1)
+
+            credentials = {"username": "admin", "password": "adminpass"}
+            _api(port, "auth/create", {**credentials, "is_admin": True})
+            token = _api(port, "auth/login", credentials)["access_token"]
+            _api(
+                port,
+                "show?load=true",
+                {
+                    "name": "Show",
+                    "start": "2020-01-01",
+                    "end": "2020-01-02",
+                    "script_mode": 1,
+                },
+                token,
+            )
+
+            ws = await websocket_connect(f"ws://localhost:{port}/api/v1/ws")
+            await ws.read_message()  # SET_UUID
+            await _send_op(ws, "AUTHENTICATE", {"token": token})
+            await _send_op(ws, "REQUEST_SCRIPT_EDIT", {"collab": True})
+            await _read_action(ws, "GET_SCRIPT_CONFIG_STATUS")
+            await _send_op(ws, "JOIN_SCRIPT_ROOM")
+            sync = await _read_action(ws, "YJS_SYNC")
+
+            doc = pycrdt.Doc()
+            doc.apply_update(base64.b64decode(sync["payload"]))
+            before = doc.get_state()
+            doc.get("meta", type=pycrdt.Map)["unsaved"] = "kept"
+            update = base64.b64encode(doc.get_update(before)).decode()
+            await _send_op(ws, "YJS_UPDATE", {"payload": update})
+            # Messages are handled in order, so a reply to this one means the edit
+            # has been applied
+            state = base64.b64encode(doc.get_state()).decode()
+            await _send_op(ws, "YJS_SYNC", {"step": 1, "payload": state})
+            await _read_action(ws, "YJS_SYNC")
+
+            server.send_signal(stop_signal)
+            assert server.wait(timeout=30) == 0, output_path.read_text()
+        finally:
+            if server.poll() is None:
+                server.kill()
+                server.wait()
+
+        drafts = list(draft_dir.glob("draft_*.yjs"))
+        assert len(drafts) == 1, output_path.read_text()
+        stored = pycrdt.Doc()
+        stored.apply_update(drafts[0].read_bytes())
+        assert stored.get("meta", type=pycrdt.Map)["unsaved"] == "kept"
+
+    @staticmethod
+    def _signal_twice(
+        stop_signal, pause, write_seconds, repeat_seconds=1, broken_stderr=False
+    ):
+        """Signal a process waiting for shutdown, and again while it is writing.
+
+        :param stop_signal: The signal to send both times.
+        :param pause: Seconds between the write starting and the second signal.
+        :param write_seconds: How long the write takes.
+        :param repeat_seconds: How long a repeated signal is ignored for.
+        :param broken_stderr: Make stderr a pipe which nothing is reading.
+        :returns: ``(exit code, stdout and stderr after the second signal)``.
+        """
+        script = textwrap.dedent(
+            f"""
+            import asyncio, os, time
+            import main
+
+            main.REPEAT_SIGNAL_SECONDS = {repeat_seconds}
+            if {broken_stderr}:
+                read_end, write_end = os.pipe()
+                os.close(read_end)
+                os.dup2(write_end, 2)
+
+            async def run():
+                loop = asyncio.get_running_loop()
+                loop.call_soon(print, "waiting")
+                await main.wait_for_shutdown_signal()
+                write = loop.run_in_executor(None, time.sleep, {write_seconds})
+                print("writing")
+                await write
+                print("written")
+
+            asyncio.run(run())
+            """
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-u", "-c", script],
+            cwd=SERVER_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            # Importing main may warn on stderr first
+            assert "waiting\n" in iter(process.stdout.readline, "")
+            process.send_signal(stop_signal)
+            assert process.stdout.readline().strip() == "writing"
+            time.sleep(pause)
+            process.send_signal(stop_signal)
+            code = process.wait(timeout=10)
+            return code, process.stdout.read().strip()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+    @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+    def test_a_signal_delivered_twice_does_not_stop_the_write(self, stop_signal):
+        """A onefile build's bootloader passes on a signal which its child, in the
+        same process group, has already had.
+        """
+        # A wide window, so that a stalled runner still sends the repeat within it
+        code, output = self._signal_twice(
+            stop_signal, pause=0, write_seconds=1, repeat_seconds=60
+        )
+        assert (code, output) == (0, "written")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+    @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+    def test_a_later_signal_ends_a_shutdown_which_hangs(self, stop_signal):
+        code, output = self._signal_twice(stop_signal, pause=1.2, write_seconds=30)
+        # Exited by the handler, which unlike SIG_DFL also works for PID 1
+        assert code == 128 + stop_signal
+        assert output.startswith("Forced exit during shutdown")
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+    @pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT])
+    def test_a_hung_shutdown_ends_when_nothing_is_reading_stderr(self, stop_signal):
+        """As after Ctrl+C has also ended whatever the output was piped to."""
+        code, _ = self._signal_twice(
+            stop_signal, pause=1.2, write_seconds=30, broken_stderr=True
+        )
+        assert code == 128 + stop_signal
+
+
+class TestCheckpointInterval:
+    def test_default_without_override(self, monkeypatch):
+        monkeypatch.delenv(CHECKPOINT_INTERVAL_ENV, raising=False)
+
+        assert _checkpoint_interval() == DEFAULT_CHECKPOINT_INTERVAL
+
+    def test_positive_override_is_used(self, monkeypatch):
+        monkeypatch.setenv(CHECKPOINT_INTERVAL_ENV, "2.5")
+
+        assert _checkpoint_interval() == 2.5
+
+    @pytest.mark.parametrize("value", ["", "soon", "0", "-1", "nan", "inf"])
+    def test_unusable_override_is_ignored(self, monkeypatch, value):
+        monkeypatch.setenv(CHECKPOINT_INTERVAL_ENV, value)
+
+        assert _checkpoint_interval() == DEFAULT_CHECKPOINT_INTERVAL

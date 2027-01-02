@@ -288,7 +288,7 @@ const grandTotal = computed(() =>
 
 function sceneName(scene: Scene): string {
   const act = sortedActs.value.find((a) => a.id === scene.act);
-  return act ? `${act.name} ${scene.name}` : scene.name;
+  return act ? `${act.name} ${scene.name}` : (scene.name ?? '');
 }
 
 function cuesText(n: number): string {

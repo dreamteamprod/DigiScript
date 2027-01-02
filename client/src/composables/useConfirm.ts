@@ -1,11 +1,12 @@
 import { ref } from 'vue';
+import type { ButtonVariant } from 'bootstrap-vue-next';
 
 export interface ConfirmOptions {
   title?: string;
-  okVariant?: string;
+  okVariant?: ButtonVariant;
   okTitle?: string;
   cancelTitle?: string;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'sm' | 'lg' | 'xl';
 }
 
 // Module-level singleton state shared across all callers
@@ -38,5 +39,11 @@ export function useConfirm() {
     });
   }
 
-  return { confirm, visible, message, currentOptions, _handleOk, _handleHidden };
+  /** Close the dialog, resolving it as cancelled. */
+  function dismiss(): void {
+    visible.value = false;
+    _handleHidden();
+  }
+
+  return { confirm, dismiss, visible, message, currentOptions, _handleOk, _handleHidden };
 }

@@ -46,8 +46,36 @@ executable for pull requests into `main` and for release tags.
 
 Before the suite runs, `e2e/global-setup.ts` launches the Python backend with a temporary SQLite
 database (and its own temp dir for logs, compiled scripts and draft scripts). After the suite
-finishes, `e2e/global-teardown.ts` stops the server and removes the temp dir. All tests share
-this single server instance and database.
+finishes, `e2e/global-teardown.ts` stops the server and removes the temp dir. Specs run one at a
+time against the same server, which is restarted with fresh data for each of them.
+
+### Starting states
+
+No spec depends on what an earlier one did. Global setup builds a set of named states over REST
+(`e2e/baselines.ts`), each one on top of the one before, and every spec names the one it starts
+from with `useBaseline()`. The state is restored, and the server restarted, before the spec's
+first test and before a retry.
+
+| State    | Adds                                   |
+| -------- | -------------------------------------- |
+| `empty`  | a migrated database with no users      |
+| `admin`  | the admin user                         |
+| `show`   | "E2E Test Show", loaded                |
+| `acts`   | Act 1 and Scene 1                      |
+| `cast`   | characters Hamlet, Alice and nine more |
+| `cues`   | the LX cue type                        |
+| `mics`   | Mic 1, allocated to Hamlet in Scene 1  |
+| `script` | a three-line script page               |
+
+A spec which needs something else should create it itself. Tests **within** a spec still run in
+order and build on each other.
+
+The server is started with `DIGISCRIPT_CHECKPOINT_INTERVAL=5`, which shortens the 30 s interval
+between collaborative draft checkpoints so that the test of failing backups does not have to wait
+it out.
+
+Toasts are dismissed rather than left to time out: call `waitForToastsToClear(page)` before an
+action whose toast you want to assert.
 
 ### Running multiple suites in parallel
 
@@ -63,8 +91,7 @@ doesn't own.
 
 ## Spec files
 
-Tests are numbered to enforce a specific run order. Each spec depends on the database state
-left by earlier specs.
+The numbers set the order files run in; they do not imply any dependency between them.
 
 | File                                      | Area                                                                             |
 | ----------------------------------------- | -------------------------------------------------------------------------------- |
@@ -83,10 +110,11 @@ left by earlier specs.
 | `13-live-show.spec.ts`                    | Live show display and cue triggering                                             |
 | `14-user-settings.spec.ts`                | User settings and profile                                                        |
 | `15-collaborative-script-editing.spec.ts` | Collaborative script editing (setting on): draft lifecycle, read-only browsing   |
+| `16-script-page-order.spec.ts`            | Script pages stay usable when page 1 is emptied, or a page fails to load         |
 
-> **Important**: specs must always be run as a full suite. Running individual spec files in
-> isolation will fail because each spec relies on database state created by earlier specs.
-> Never use `--grep` or file-specific invocations in CI or local development.
+A single spec can be run on its own, for example
+`pnpm run test:e2e tests/08-show-config-cues`. Don't use `--grep` to pick out single tests, as
+those within a spec depend on each other.
 
 ## Documentation screenshots
 
@@ -108,8 +136,7 @@ pnpm run docs:shots:check
   rendering in `e2e/docs-shots.ts`; without it those do nothing, so screenshots are strictly
   opt-in. The extra E2E coverage added to reach each documented screen (seeding, the stage,
   mic, revision, session and COMPACT-mode scenarios) is ordinary test code and runs every time,
-  in Chromium and Firefox. Docs mode only runs Chromium, and still runs the _whole_ suite (specs
-  depend on each other).
+  in Chromium and Firefox. Docs mode only runs Chromium, and runs the whole suite.
 - **Fixed size.** In docs mode every spec's context is created by `newContext(browser)` with a
   1728x992 viewport at device scale factor 2, so images are always 3456x1984 whatever the host
   display. Always create contexts with `newContext(browser)`, never `browser.newContext()`.
@@ -118,6 +145,13 @@ pnpm run docs:shots:check
   `git status` clean.
   To force every image to be rewritten (e.g. after changing how screenshots are taken), set
   `DOCS_UPDATE=all`.
+- **Staleness check.** `DOCS_CHECK=1 pnpm run test:e2e:docs:docker` regenerates, then fails if
+  an image differs from what is committed (or staged) by more than `MAX_DIFF_PIXEL_RATIO`, or if
+  `docs:shots:check` fails. It cannot be combined with `DOCS_UPDATE=all`. If an image you did not
+  expect shows up, open it before reverting it: the screen has usually really changed. Commit it
+  if so. If it is different again on the next run, usually the spec is capturing before the UI has
+  settled (for a modal form, see `waitForModalFocus`) or some per-run text is not neutralised (see
+  below).
 - **Why Docker.** Chromium renders text a little differently on macOS, Windows and Linux. The
   container (`e2e/docker/Dockerfile`) pins one environment so everyone produces the same pixels.
 - **Adding a screenshot.** Reference the image from the markdown under `docs/` (as
@@ -134,9 +168,8 @@ pnpm run docs:shots:check
   `docShot()` already waits for toasts to clear.
 - **Seeding.** States that are slow to build through the UI are created over REST using
   `ShowApi` from `e2e/seed.ts` (the stage plan via `seedStagePlan`; the mic-allocation conflicts
-  inline in spec 09), photographed through the UI, then removed so later specs see the database
-  they expect. The COMPACT-mode show built in spec 13 is the exception: it is left behind because
-  deleting it currently fails (#1561).
+  inline in spec 09), photographed through the UI. A spec only needs to remove it again if its own later
+  tests need it gone.
 
 ## Debugging
 

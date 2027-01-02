@@ -60,12 +60,12 @@
             :interval-active="showStore.currentInterval != null"
             :script-mode="systemStore.currentShow?.script_mode ?? 1"
             :stage-manager-mode="showStore.stageManagerMode"
-            :show-current-cue-footer="userStore.userSettings?.show_current_cue_footer ?? false"
+            :show-current-cue-footer="showCueFooter"
             @page-change="currentPage = $event"
             @current-line-change="currentLineOnPage = $event"
           />
           <CurrentCueFooter
-            v-if="userStore.userSettings?.show_current_cue_footer"
+            v-if="showCueFooter"
             :current-page="currentPage"
             :current-line-on-page="currentLineOnPage"
           />
@@ -89,6 +89,7 @@ import { useSystemStore } from '@/stores/system';
 import { useUserStore } from '@/stores/user';
 import { useWebSocketStore } from '@/stores/websocket';
 import { useWebSocket } from '@/composables/useWebSocket';
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
 import { toast } from '@/js/toast';
 import ScriptViewPane from '@/components/show/live/ScriptViewPane.vue';
 import StageManagerPane from '@/components/show/live/StageManagerPane.vue';
@@ -98,6 +99,12 @@ const showStore = useShowStore();
 const systemStore = useSystemStore();
 const userStore = useUserStore();
 const wsStore = useWebSocketStore();
+
+// Guests have no settings, so they get the default
+const showCueFooter = computed(
+  () =>
+    userStore.userSettings.show_current_cue_footer ?? DEFAULT_USER_SETTINGS.show_current_cue_footer
+);
 const { sendObj } = useWebSocket();
 
 // Session header state
@@ -208,8 +215,18 @@ function setupIntervalTimer(): void {
 
 watch(() => showStore.currentInterval, setupIntervalTimer);
 
+let unmounted = false;
+
+// Left by an earlier visit, perhaps to an earlier session. Before the panes are set up
+showStore.sessionFollowData = {};
+
 onMounted(async () => {
-  await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);
+  try {
+    await Promise.all([showStore.getShowSessionData(), showStore.getActList()]);
+  } finally {
+    // Even after a failure, so that a reconnect can tell that this view's session was replaced
+    if (!unmounted) showStore.liveViewSessionId = showStore.currentSession?.id ?? null;
+  }
   loadedSessionData.value = true;
 
   if (showStore.currentInterval != null) setupIntervalTimer();
@@ -224,6 +241,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  unmounted = true;
+  showStore.liveViewSessionId = null;
   if (elapsedTimer !== null) clearInterval(elapsedTimer);
   if (intervalTimerHandle !== null) clearInterval(intervalTimerHandle);
 });

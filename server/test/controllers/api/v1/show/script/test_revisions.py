@@ -1,3 +1,5 @@
+from unittest.mock import AsyncMock, MagicMock
+
 import tornado.escape
 from sqlalchemy import select
 
@@ -9,6 +11,7 @@ from models.script import (
     ScriptRevision,
 )
 from models.script_draft import ScriptDraft
+from models.session import Session
 from models.show import Act, Character, Scene, Show, ShowScriptType
 from models.user import User
 from test.conftest import DigiScriptTestCase
@@ -996,7 +999,7 @@ class TestScriptRevisionBranchingWithLines(DigiScriptTestCase):
                 "id": None,
                 "act_id": self.act_id,
                 "scene_id": self.scene_id,
-                "page": 1,
+                "page": 2,
                 "line_type": 1,
                 "line_parts": [
                     {
@@ -1013,7 +1016,7 @@ class TestScriptRevisionBranchingWithLines(DigiScriptTestCase):
         ]
 
         response = self.fetch(
-            "/api/v1/show/script?page=1",
+            "/api/v1/show/script?page=2",
             method="POST",
             body=tornado.escape.json_encode(lines_rev2_additional),
             headers={"Authorization": f"Bearer {self.token}"},
@@ -1432,7 +1435,7 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             # every viewer in it keeps watching a Y.Doc for a revision that's no
             # longer current.
             self._app.room_manager.close_room_if_stale_revision.assert_awaited_once_with(
-                self._app.room_manager.get_active_room.return_value, self.revision2_id
+                self.revision2_id
             )
 
     def test_load_current_revision_delegates_the_close_decision_with_the_correct_revision_id(
@@ -1443,9 +1446,8 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
         test_script_room.py, cover whether it actually closes — e.g. leaving a
         room alone that's already for the new revision, such as a viewer who
         already followed the switch via a role-refresh join). This test only
-        confirms the controller passes the right room and target revision id
-        through, using a room that's already for the new revision as a second,
-        distinct starting state from the sibling test above.
+        confirms the controller passes the target revision id through, even when no
+        room can be seen yet, as while a viewer's join is still building one.
         """
         # See the sibling test above for why this flushes setUp's deferred
         # show_changed callback before mock_active_room installs the mock.
@@ -1457,6 +1459,7 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             has_editors=False,
             is_empty=False,
         ):
+            self._app.room_manager.get_active_room.return_value = None
             response = self.fetch(
                 "/api/v1/show/script/revisions/current",
                 method="POST",
@@ -1465,7 +1468,7 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             )
             self.assertEqual(200, response.code)
             self._app.room_manager.close_room_if_stale_revision.assert_awaited_once_with(
-                self._app.room_manager.get_active_room.return_value, self.revision2_id
+                self.revision2_id
             )
 
     def test_create_revision_with_db_draft_on_parent_returns_409(self):
@@ -1529,3 +1532,147 @@ class TestRevisionLifecycleGuards(DigiScriptTestCase):
             self.assertEqual(409, response.code)
             body = tornado.escape.json_decode(response.body)
             self.assertIn("active room or unsaved draft", body["message"])
+
+    def _hold_lock(self, *, is_editor=False, is_cutting=False):
+        """Give a client the edit or cut lock."""
+        with self._app.get_db().sessionmaker() as session:
+            session.add(
+                Session(
+                    internal_id="lock-holder",
+                    user_id=self.user_id,
+                    is_editor=is_editor,
+                    is_cutting=is_cutting,
+                )
+            )
+            session.commit()
+
+    def _current_revision(self):
+        with self._app.get_db().sessionmaker() as session:
+            return session.get(Script, self.script_id).current_revision
+
+    def _load_revision(self, revision_id):
+        return self.fetch(
+            "/api/v1/show/script/revisions/current",
+            method="POST",
+            body=tornado.escape.json_encode({"new_rev_id": revision_id}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _create_revision(self, **data):
+        return self.fetch(
+            "/api/v1/show/script/revisions",
+            method="POST",
+            body=tornado.escape.json_encode({"description": "New", **data}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _delete_revision(self, revision_id):
+        return self.fetch(
+            f"/api/v1/show/script/revisions?rev_id={revision_id}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _make_current(self, revision_id):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Script, self.script_id).current_revision = revision_id
+            session.commit()
+
+    def _assert_refused_for_lock(self, response):
+        self.assertEqual(409, response.code)
+        body = tornado.escape.json_decode(response.body)
+        self.assertIn("editing or cutting", body["message"])
+        self.assertEqual(self.revision1_id, self._current_revision())
+
+    def _open_viewer_room(self, revision_id):
+        """Open a real draft room on a revision, with just a viewer in it."""
+        # Flush setUp's deferred show_changed callback, which closes any room
+        self.fetch("/api/v1/show/script/revisions")
+        room = self.io_loop.run_sync(
+            lambda: self._app.room_manager.get_or_create_room(revision_id)
+        )
+        viewer = MagicMock()
+        viewer.write_message = AsyncMock()
+        viewer.internal_id = "viewer"
+        room.add_client(viewer, "viewer")
+        return viewer
+
+    def _assert_room_closed(self, viewer):
+        self.assertIsNone(self._app.room_manager.get_active_room())
+        viewer.write_message.assert_any_await(
+            {"OP": "NOOP", "ACTION": "ROOM_CLOSED", "DATA": {}}
+        )
+
+    def _assert_room_open(self, revision_id):
+        room = self._app.room_manager.get_active_room()
+        self.assertIsNotNone(room)
+        self.assertEqual(revision_id, room.revision_id)
+
+    def test_create_current_revision_closes_viewer_room(self):
+        """Viewers must not stay on the revision which was replaced (#1752)."""
+        viewer = self._open_viewer_room(self.revision1_id)
+        self.assertEqual(200, self._create_revision().code)
+        self._assert_room_closed(viewer)
+
+    def test_create_revision_not_set_as_current_keeps_viewer_room(self):
+        self._open_viewer_room(self.revision1_id)
+        self.assertEqual(200, self._create_revision(set_as_current=False).code)
+        self._assert_room_open(self.revision1_id)
+
+    def test_delete_current_revision_closes_viewer_room(self):
+        """Viewers must not stay on a revision which no longer exists (#1752)."""
+        self._make_current(self.revision2_id)
+        viewer = self._open_viewer_room(self.revision2_id)
+        self.assertEqual(200, self._delete_revision(self.revision2_id).code)
+        self._assert_room_closed(viewer)
+
+    def test_delete_other_revision_keeps_viewer_room(self):
+        self._open_viewer_room(self.revision1_id)
+        self.assertEqual(200, self._delete_revision(self.revision2_id).code)
+        self._assert_room_open(self.revision1_id)
+
+    def test_load_revision_while_cutting_returns_409(self):
+        """A cutter's save must not be able to land on another revision (#1689)."""
+        self._hold_lock(is_cutting=True)
+        self._assert_refused_for_lock(self._load_revision(self.revision2_id))
+
+    def test_load_revision_while_editing_returns_409(self):
+        """The classic editor holds the edit lock without joining a room (#1689)."""
+        self._hold_lock(is_editor=True)
+        self._assert_refused_for_lock(self._load_revision(self.revision2_id))
+
+    def test_create_current_revision_while_cutting_returns_409(self):
+        self._hold_lock(is_cutting=True)
+        self._assert_refused_for_lock(self._create_revision())
+
+    def test_branch_as_current_while_editing_returns_409(self):
+        self._hold_lock(is_editor=True)
+        self._assert_refused_for_lock(
+            self._create_revision(parent_revision_id=self.revision2_id)
+        )
+
+    def test_branch_as_current_while_current_revision_room_is_in_use_returns_409(self):
+        """The revision being replaced matters, not only the one branched from."""
+        with mock_active_room(
+            self._app, has_editors=True, revision_id=self.revision1_id
+        ):
+            response = self._create_revision(parent_revision_id=self.revision2_id)
+        self.assertEqual(409, response.code)
+        self.assertEqual(self.revision1_id, self._current_revision())
+
+    def test_create_revision_not_set_as_current_while_cutting_succeeds(self):
+        self._hold_lock(is_cutting=True)
+        response = self._create_revision(set_as_current=False)
+        self.assertEqual(200, response.code)
+        self.assertEqual(self.revision1_id, self._current_revision())
+
+    def test_delete_current_revision_while_cutting_returns_409(self):
+        self._make_current(self.revision2_id)
+        self._hold_lock(is_cutting=True)
+        response = self._delete_revision(self.revision2_id)
+        self.assertEqual(409, response.code)
+        self.assertEqual(self.revision2_id, self._current_revision())
+
+    def test_delete_other_revision_while_cutting_succeeds(self):
+        self._hold_lock(is_cutting=True)
+        self.assertEqual(200, self._delete_revision(self.revision2_id).code)

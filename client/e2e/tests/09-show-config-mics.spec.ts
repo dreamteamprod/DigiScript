@@ -10,14 +10,15 @@ import {
   confirmModal,
   waitForModalClosed,
   confirmDialog,
+  expectRejectedToast,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 import { ShowApi } from '../seed.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('cues');
 
 let ctx: BrowserContext;
 let page: Page;
@@ -127,7 +128,13 @@ test('saves a mic allocation', async () => {
     .locator('button')
     .click();
   await docShot(page, 'config_show/mics_allocations_editing');
-  await page.locator('.tab-pane.active button:has-text("Save")').click();
+  const save = page.locator('.tab-pane.active button:has-text("Save")');
+  // A rejected save keeps the edits, so there is still something to save.
+  await expectRejectedToast(page, '/api/v1/show/microphones/allocations', 'PATCH', () =>
+    save.click()
+  );
+  await expect(save).toBeEnabled();
+  await save.click();
 
   await page
     .locator('.tab-pane.active')

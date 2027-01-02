@@ -44,7 +44,7 @@ describe('CueTypePicker', () => {
 
   it('draws each type in the colour this person sees, honouring their own override', () => {
     const w = mountPicker(null, [1, 2]);
-    useUserStore().cueColourOverrides = [{ cue_type_id: 2, colour: '#123456' }] as never;
+    useUserStore().cueColourOverrides = [{ id: 7, settings: { id: 2, colour: '#123456' } }];
 
     return w.vm.$nextTick().then(() => {
       const swatch = (i: number) => radios(w)[i].find('.swatch').attributes('style');

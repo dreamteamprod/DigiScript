@@ -1,14 +1,24 @@
+import json
+import os
+
 import tornado.escape
 from sqlalchemy import select, text
 
 from models.cue import CueType
 from models.mics import Microphone
-from models.script import Script, ScriptRevision
+from models.script import (
+    Script,
+    ScriptCuts,
+    ScriptLine,
+    ScriptLinePart,
+    ScriptRevision,
+)
 from models.session import ShowSession
 from models.show import Act, Character, CharacterGroup, Scene, Show, ShowScriptType
 from models.user import User
 from rbac.role import Role
 from test.conftest import DigiScriptTestCase
+from test.helpers.script_fixtures import ScriptedShow, mock_active_room
 
 
 class TestShowsController(DigiScriptTestCase):
@@ -193,6 +203,160 @@ class TestShowsController(DigiScriptTestCase):
             headers={"Authorization": f"Bearer {self.token}"},
         )
         self.assertEqual(200, response.code)
+
+
+class TestShowCreateAndLoad(DigiScriptTestCase):
+    """POST /api/v1/show?load=true must not abandon unsaved script edits."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="admin", is_admin=True, password="test")
+            session.add(admin)
+            session.flush()
+            user_id = admin.id
+        self.token = self._app.jwt_service.create_access_token({"user_id": user_id})
+
+    def _start_live_session(self):
+        """Load a show which has a live session, and return its ID."""
+        with self._app.get_db().sessionmaker() as session:
+            show = Show(name="Live", script_mode=ShowScriptType.FULL)
+            session.add(show)
+            session.flush()
+            script = Script(show_id=show.id)
+            session.add(script)
+            session.flush()
+            revision = ScriptRevision(
+                script_id=script.id, revision=1, description="Initial"
+            )
+            session.add(revision)
+            session.flush()
+            live = ShowSession(show_id=show.id, script_revision_id=revision.id)
+            session.add(live)
+            session.flush()
+            show.current_session_id = live.id
+            show_id = show.id
+        self.io_loop.run_sync(
+            lambda: self._app.digi_settings.set("current_show", show_id)
+        )
+        return show_id
+
+    def _create_show(self, load):
+        return self.fetch(
+            f"/api/v1/show?load={load}",
+            method="POST",
+            body=tornado.escape.json_encode(
+                {
+                    "name": "New",
+                    "start": "2026-01-01",
+                    "end": "2026-01-02",
+                    "script_mode": 1,
+                }
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def test_a_live_session_refuses_the_load(self):
+        live_show = self._start_live_session()
+
+        response = self._create_show("true")
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            "Current session in progress. Stop the show session, then try again",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+        self.assertEqual(
+            live_show, self._app.digi_settings.settings["current_show"].get_value()
+        )
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(1, len(session.scalars(select(Show)).all()))
+
+    def test_a_live_session_refuses_loading_through_the_settings(self):
+        live_show = self._start_live_session()
+
+        response = self.fetch(
+            "/api/v1/settings",
+            method="PATCH",
+            body=tornado.escape.json_encode({"current_show": None}),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            live_show, self._app.digi_settings.settings["current_show"].get_value()
+        )
+
+    def test_a_live_session_allows_a_plain_save(self):
+        live_show = self._start_live_session()
+
+        self.assertEqual(200, self._create_show("false").code)
+        self.assertEqual(
+            live_show, self._app.digi_settings.settings["current_show"].get_value()
+        )
+
+    def test_a_live_session_says_why_a_delete_is_refused(self):
+        live_show = self._start_live_session()
+
+        response = self.fetch(
+            f"/api/v1/show?id={live_show}",
+            method="DELETE",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+        self.assertEqual(409, response.code)
+        self.assertEqual(
+            "Current session in progress. Stop the show session, then try again",
+            tornado.escape.json_decode(response.body)["message"],
+        )
+
+    def test_edits_not_yet_checkpointed_refuse_the_load(self):
+        current = self._app.digi_settings.settings["current_show"].get_value()
+        with mock_active_room(self._app, has_editors=False) as room:
+            self._app.room_manager.has_unsaved_changes.return_value = True
+
+            response = self.fetch(
+                "/api/v1/show?load=true",
+                method="POST",
+                body=tornado.escape.json_encode(
+                    {
+                        "name": "New",
+                        "start": "2026-01-01",
+                        "end": "2026-01-02",
+                        "script_mode": 1,
+                    }
+                ),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+
+        self.assertFalse(room.has_editors)
+        self.assertEqual(409, response.code)
+        # Retrying must not leave a duplicate behind (#1736)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual([], session.scalars(select(Show)).all())
+        self.assertEqual(
+            current, self._app.digi_settings.settings["current_show"].get_value()
+        )
+
+    def test_unsaved_edits_do_not_refuse_a_plain_save(self):
+        with mock_active_room(self._app, has_editors=False):
+            self._app.room_manager.has_unsaved_changes.return_value = True
+
+            response = self.fetch(
+                "/api/v1/show",
+                method="POST",
+                body=tornado.escape.json_encode(
+                    {
+                        "name": "New",
+                        "start": "2026-01-01",
+                        "end": "2026-01-02",
+                        "script_mode": 1,
+                    }
+                ),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+
+        self.assertEqual(200, response.code, response.body)
 
 
 class TestShowDeletionController(DigiScriptTestCase):
@@ -543,6 +707,10 @@ class TestShowDeletionController(DigiScriptTestCase):
         show_b_id = self._create_show()
         response = self._delete(show_b_id)
         self.assertEqual(400, response.code)
+        self.assertEqual(
+            "No show loaded. Load a show in System Config, then try again",
+            tornado.escape.json_decode(response.body)["message"],
+        )
 
     def test_delete_show_with_live_session(self):
         """Deleting while a live session is active on the loaded show returns 409."""
@@ -563,3 +731,202 @@ class TestShowDeletionController(DigiScriptTestCase):
 
         response = self._delete(show_b_id)
         self.assertEqual(409, response.code)
+
+
+class TestShowPatchFirstAct(DigiScriptTestCase):
+    """Which first act PATCH /api/v1/show accepts."""
+
+    def setUp(self):
+        super().setUp()
+        with self._app.get_db().sessionmaker() as session:
+            admin = User(username="admin", is_admin=True, password="test")
+            show = Show(name="Show", script_mode=ShowScriptType.FULL)
+            other = Show(name="Other", script_mode=ShowScriptType.FULL)
+            session.add_all([admin, show, other])
+            session.flush()
+
+            first = Act(show_id=show.id, name="A", interval_after=False)
+            loose = Act(show_id=show.id, name="C", interval_after=False)
+            foreign = Act(show_id=other.id, name="Other", interval_after=False)
+            session.add_all([first, loose, foreign])
+            session.flush()
+            second = Act(
+                show_id=show.id,
+                name="B",
+                interval_after=False,
+                previous_act_id=first.id,
+            )
+            session.add(second)
+            session.flush()
+            show.first_act_id = first.id
+
+            self.show_id = show.id
+            self.first_id, self.second_id = first.id, second.id
+            self.loose_id, self.foreign_id = loose.id, foreign.id
+            admin_id = admin.id
+            session.commit()
+
+        self.token = self._app.jwt_service.create_access_token({"user_id": admin_id})
+        self._app.digi_settings.settings["current_show"].set_value(self.show_id)
+
+    def _patch(self, first_act_id, name="Renamed"):
+        return self.fetch(
+            "/api/v1/show",
+            method="PATCH",
+            body=tornado.escape.json_encode(
+                {
+                    "name": name,
+                    "start_date": "2026-01-01",
+                    "end_date": "2026-01-02",
+                    "first_act_id": first_act_id,
+                }
+            ),
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+
+    def _stored(self):
+        with self._app.get_db().sessionmaker() as session:
+            show = session.get(Show, self.show_id)
+            return show.name, show.first_act_id
+
+    def _assert_rejected(self, first_act_id, message):
+        response = self._patch(first_act_id)
+        self.assertEqual(400, response.code)
+        self.assertEqual(message, tornado.escape.json_decode(response.body)["message"])
+        self.assertEqual(("Show", self.first_id), self._stored())
+
+    def test_rejected_edit_saves_nothing(self):
+        valid = {
+            "name": "Renamed",
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-02",
+            "first_act_id": None,
+        }
+        for field, value in (
+            ("name", ""),
+            ("start_date", None),
+            ("start_date", "nonsense"),
+            ("end_date", None),
+            ("end_date", "nonsense"),
+            ("end_date", "2025-01-01"),
+        ):
+            with self.subTest(field=field, value=value):
+                response = self.fetch(
+                    "/api/v1/show",
+                    method="PATCH",
+                    body=tornado.escape.json_encode({**valid, field: value}),
+                    headers={"Authorization": f"Bearer {self.token}"},
+                )
+
+                self.assertEqual(400, response.code)
+                self.assertEqual(("Show", self.first_id), self._stored())
+                with self._app.get_db().sessionmaker() as session:
+                    show = session.get(Show, self.show_id)
+                    self.assertIsNone(show.start_date)
+                    self.assertIsNone(show.end_date)
+
+    def test_act_of_another_show_rejected(self):
+        self._assert_rejected(self.foreign_id, "First act not found")
+
+    def test_nonexistent_act_rejected(self):
+        self._assert_rejected(9999, "First act not found")
+
+    def test_malformed_id_rejected(self):
+        self._assert_rejected("abc", "Invalid ID")
+
+    def test_act_with_previous_act_rejected(self):
+        self._assert_rejected(
+            self.second_id, "First act cannot already have a previous act"
+        )
+
+    def test_act_without_previous_act_accepted(self):
+        self.assertEqual(200, self._patch(self.loose_id).code)
+        self.assertEqual(("Renamed", self.loose_id), self._stored())
+
+    def test_first_act_can_be_cleared(self):
+        self.assertEqual(200, self._patch(None).code)
+        self.assertEqual(("Renamed", None), self._stored())
+
+    def test_show_with_a_bad_stored_first_act_can_still_be_edited(self):
+        with self._app.get_db().sessionmaker() as session:
+            session.get(Show, self.show_id).first_act_id = self.second_id
+            session.commit()
+
+        self.assertEqual(200, self._patch(self.second_id).code)
+        self.assertEqual(("Renamed", self.second_id), self._stored())
+
+    def test_rejected_during_live_session(self):
+        with self._app.get_db().sessionmaker() as session:
+            script = Script(show_id=self.show_id)
+            session.add(script)
+            session.flush()
+            revision = ScriptRevision(script_id=script.id, revision=1)
+            session.add(revision)
+            session.flush()
+            show_session = ShowSession(
+                show_id=self.show_id, script_revision_id=revision.id
+            )
+            session.add(show_session)
+            session.flush()
+            session.get(Show, self.show_id).current_session_id = show_session.id
+            session.commit()
+
+        response = self._patch(self.first_id)
+        self.assertEqual(409, response.code)
+        self.assertEqual(("Show", self.first_id), self._stored())
+
+
+class TestShowDeletionOnDisk(ScriptedShow, DigiScriptTestCase):
+    """Deleting a used show, against a database file as a real server has.
+
+    An in-memory database shares one connection between sessions, so it can't show
+    one session being locked out by another's write (#1561).
+    """
+
+    def get_app(self):
+        with open(self.settings_path, encoding="UTF-8") as file_pointer:
+            settings = json.load(file_pointer)
+        settings["db_path"] = "sqlite:///" + os.path.join(self._test_dir, "show.db")
+        with open(self.settings_path, "w", encoding="UTF-8") as file_pointer:
+            json.dump(settings, file_pointer)
+        return super().get_app()
+
+    def test_delete_show_with_script_cues_and_session(self):
+        self.create_scripted_show()
+        # Creating a cue type through the API grants its creator a role on it
+        response = self.request(
+            "POST",
+            "/api/v1/show/cues/types",
+            {"prefix": "SQ", "description": "Sound", "colour": "#000000"},
+        )
+        self.assertEqual(200, response.code, response.body)
+        self.write_page(("1", "X"), ("1", "Y"), ("2", "Z"))
+        self.add_cue(self.current_line_ids()[0])
+        self.new_revision()
+
+        deleted_show_id = self.show_id
+        with self._app.get_db().sessionmaker() as session:
+            line_part_id = session.scalars(select(ScriptLinePart.id)).first()
+            session.add(
+                ScriptCuts(revision_id=self.revision_id, line_part_id=line_part_id)
+            )
+            session.add(
+                ShowSession(
+                    show_id=deleted_show_id, script_revision_id=self.revision_id
+                )
+            )
+            loaded = Show(name="Loaded Show", script_mode=ShowScriptType.FULL)
+            session.add(loaded)
+            session.flush()
+            loaded_id = loaded.id
+        self._app.digi_settings.settings["current_show"].set_value(loaded_id)
+
+        response = self.request("DELETE", f"/api/v1/show?id={deleted_show_id}")
+
+        self.assertEqual(200, response.code, response.body)
+        with self._app.get_db().sessionmaker() as session:
+            self.assertIsNone(session.get(Show, deleted_show_id))
+            self.assertEqual([], session.scalars(select(ScriptLine)).all())
+            for table in ("rbac_user_cuetypes", "script_cue_association", "cue"):
+                count = session.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar()
+                self.assertEqual(0, count, table)

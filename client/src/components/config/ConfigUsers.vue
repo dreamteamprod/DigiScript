@@ -27,7 +27,7 @@
             <BButtonGroup>
               <BButton
                 variant="warning"
-                :disabled="data.item.is_admin"
+                :disabled="!!data.item.is_admin"
                 @click.stop="openRbac(data.item.id)"
               >
                 RBAC
@@ -62,12 +62,17 @@
       </BCol>
     </BRow>
 
-    <BModal ref="newUserModal" title="Add New User" size="md" no-footer>
-      <CreateUser :is-first-admin="false" @created_user="handleUserCreated(newUserModal)" />
+    <BModal ref="newUserModal" title="Add New User" no-footer @hidden="newUserOpening++">
+      <CreateUser
+        :key="newUserOpening"
+        :is-first-admin="false"
+        @created_user="handleUserCreated(newUserModal)"
+      />
     </BModal>
 
-    <BModal ref="newAdminModal" title="Add New Admin" size="md" no-footer>
+    <BModal ref="newAdminModal" title="Add New Admin" no-footer @hidden="newAdminOpening++">
       <CreateUser
+        :key="newAdminOpening"
         :is-first-admin="false"
         :is-admin="true"
         @created_user="handleUserCreated(newAdminModal)"
@@ -82,25 +87,28 @@
       ref="editUserModal"
       title="Edit User"
       size="sm"
-      @ok="submitEditUser"
-      @hidden="clearEditUser"
+      :ok-disabled="submittingEditUser"
+      @ok.prevent="submitEditUser"
+      @hide="clearEditUser"
     >
       <BForm v-if="editFormState">
-        <BFormGroup label="User Type">
-          <BFormCheckbox v-model="editFormState.is_admin" :unchecked-value="false" switch>
-            {{ editFormState.is_admin ? 'Admin' : 'Standard User' }}
-          </BFormCheckbox>
-        </BFormGroup>
+        <fieldset :disabled="lockedEditUser">
+          <BFormGroup label="User Type">
+            <BFormCheckbox v-model="editFormState.is_admin" :unchecked-value="false" switch>
+              {{ editFormState.is_admin ? 'Admin' : 'Standard User' }}
+            </BFormCheckbox>
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
-    <BModal ref="resetPasswordModal" title="Reset User Password" size="md" no-footer>
+    <BModal ref="resetPasswordModal" title="Reset User Password" no-footer>
       <ResetPassword
         v-if="selectedUser"
         :user-id="selectedUser.id"
-        :username="selectedUser.username"
+        :username="selectedUser.username ?? ''"
         @cancel="resetPasswordModal?.hide()"
-        @password-reset="userStore.getUsers()"
+        @password-reset="loadUsers"
         @done="resetPasswordModal?.hide()"
       />
     </BModal>
@@ -108,10 +116,14 @@
 </template>
 
 <script setup lang="ts">
+import type { User } from '@/types/api/user';
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { storeToRefs } from 'pinia';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useUserStore } from '@/stores/user';
+import { toast } from '@/js/toast';
+import log from 'loglevel';
 import { useConfirm } from '@/composables/useConfirm';
 import CreateUser from '@/components/user/CreateUser.vue';
 import ConfigRbac from '@/components/user/ConfigRbac.vue';
@@ -120,6 +132,12 @@ import ResetPassword from '@/components/user/ResetPassword.vue';
 const userStore = useUserStore();
 const { confirm } = useConfirm();
 const { users, currentUser } = storeToRefs(userStore);
+const {
+  saving: submittingEditUser,
+  locked: lockedEditUser,
+  save: saveEditUser,
+  dismiss: dismissEditUser,
+} = useModalSave('user changes');
 
 const newUserModal = ref<InstanceType<typeof BModal>>();
 const newAdminModal = ref<InstanceType<typeof BModal>>();
@@ -127,9 +145,13 @@ const rbacModal = ref<InstanceType<typeof BModal>>();
 const editUserModal = ref<InstanceType<typeof BModal>>();
 const resetPasswordModal = ref<InstanceType<typeof BModal>>();
 
+// A new CreateUser per opening, so that a late reply to an earlier one can't close this one
+const newUserOpening = ref(0);
+const newAdminOpening = ref(0);
+
 const selectedUserId = ref<number | null>(null);
-const selectedUser = ref<{ id: number; username: string } | null>(null);
-const editFormState = ref<Record<string, unknown> | null>(null);
+const selectedUser = ref<User | null>(null);
+const editFormState = ref<User | null>(null);
 
 const userFields = [
   'username',
@@ -144,7 +166,6 @@ const adminUsers = computed(() => users.value.filter((u) => u.is_admin));
 
 function handleUserCreated(modal: InstanceType<typeof BModal> | undefined): void {
   modal?.hide();
-  userStore.getUsers();
 }
 
 function openRbac(userId: number): void {
@@ -152,51 +173,77 @@ function openRbac(userId: number): void {
   rbacModal.value?.show();
 }
 
-function openResetPassword(user: { id: number; username: string }): void {
+function openResetPassword(user: User): void {
   selectedUser.value = user;
   resetPasswordModal.value?.show();
 }
 
-function openEditUser(user: Record<string, unknown>): void {
+function openEditUser(user: User): void {
   editFormState.value = { ...user };
   editUserModal.value?.show();
 }
 
-function clearEditUser(): void {
+function clearEditUser(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = null;
+  dismissEditUser();
 }
 
 async function submitEditUser(): Promise<void> {
-  if (editFormState.value) {
-    await userStore.editUser(editFormState.value as { id: number });
-  }
+  const user = editFormState.value;
+  if (!user) return;
+  await saveEditUser(
+    () => userStore.editUser({ ...user }),
+    () => editUserModal.value?.hide()
+  );
 }
 
-async function deleteUser(item: { id: number; username: string }): Promise<void> {
+async function deleteUser(item: User): Promise<void> {
   const confirmed = await confirm(`Are you sure you want to delete ${item.username}?`, {
     title: 'Delete User',
     okVariant: 'danger',
     okTitle: 'Delete',
   });
   if (!confirmed) return;
-  await userStore.deleteUser(item.id);
+  try {
+    await userStore.deleteUser(item.id);
+  } catch (error) {
+    log.error('Error deleting user:', error);
+    toast.error('Unable to delete user');
+  }
 }
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
+// Requests can still be in flight when the tab is left
+let unmounted = false;
+let fetchFailing = false;
+
+async function loadUsers(): Promise<void> {
+  const loaded = await userStore.getUsers().catch((error) => {
+    log.error('Unable to get users', error);
+    return false;
+  });
+  // Once per outage, as the poll would otherwise repeat it every 5 seconds
+  if (!loaded && !fetchFailing && !unmounted) toast.error('Unable to fetch users!');
+  fetchFailing = !loaded;
+}
+
 function schedulePolling(): void {
+  if (unmounted) return;
   pollTimer = setTimeout(async () => {
-    await userStore.getUsers();
+    await loadUsers();
     schedulePolling();
   }, 5000);
 }
 
 onMounted(async () => {
-  await userStore.getUsers();
+  await loadUsers();
   schedulePolling();
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   if (pollTimer) clearTimeout(pollTimer);
 });
 </script>

@@ -28,8 +28,12 @@ from tornado.websocket import WebSocketClosedError, websocket_connect
 from controllers.ws_controller import WebSocketController
 from digi_server.logger import get_logger
 from digi_server.settings import get_version
-from models import models
-from models.script import Script
+from models.script import (
+    Script,
+    ScriptLine,
+    ScriptLineRevisionAssociation,
+    ScriptLineType,
+)
 from models.script_draft import ScriptDraft
 from models.session import Interval, Session, ShowSession
 from models.show import Act, Show
@@ -47,7 +51,10 @@ from utils.web.pending_disconnects import (
     room_close_key,
 )
 from utils.web.request_size_metrics import ws_message_bytes
-from utils.web.ws_session_lifecycle import FINALISE_ATTEMPTS
+from utils.web.ws_session_lifecycle import (
+    FINALISE_ATTEMPTS,
+    schedule_disconnect_deadline,
+)
 
 
 class _WSTestHelpers:
@@ -645,6 +652,35 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         ws.close()
 
     @gen_test
+    async def test_join_script_room_broken_line_order_rejected(self):
+        """The client is told why a script with a broken line order won't open."""
+        with self._app.get_db().sessionmaker() as session:
+            for _ in range(2):
+                line = ScriptLine(page=1, line_type=ScriptLineType.DIALOGUE)
+                session.add(line)
+                session.flush()
+                session.add(
+                    ScriptLineRevisionAssociation(
+                        revision_id=self.revision_id, line_id=line.id
+                    )
+                )
+            session.commit()
+
+        ws, uuid = await self._connect_and_auth(self.admin_id)
+        await ws.write_message(json.dumps({"OP": "JOIN_SCRIPT_ROOM", "DATA": {}}))
+
+        response_data = json.loads(await ws.read_message())
+        self.assertEqual("COLLAB_ERROR", response_data["ACTION"])
+        self.assertEqual(
+            "The line order of this script is broken: 2 lines are marked as the "
+            "first line of the script (on pages: 1). Nothing has been changed, but "
+            "it can't be edited collaboratively until this is fixed.",
+            response_data["DATA"]["error"],
+        )
+
+        ws.close()
+
+    @gen_test
     async def test_join_script_room_viewer_when_not_editing(self):
         """Admin who hasn't entered edit mode joins room as viewer."""
         ws, uuid = await self._connect_and_auth(self.admin_id)
@@ -733,6 +769,169 @@ class TestWSControllerIntegration(_WSTestHelpers, DigiScriptTestCase):
         ]
         self.assertEqual(1, len(checkpoint_errors))
 
+        ws_viewer.close()
+
+    async def _edit_room(self, ws, room):
+        """Send an edit to the draft from *ws*, and wait for it to be applied."""
+        doc = pycrdt.Doc()
+        doc.apply_update(room.get_sync_state())
+        before = doc.get_state()
+        doc.get("meta", type=pycrdt.Map)["edited"] = "value"
+        update = base64.b64encode(doc.get_update(before)).decode()
+        await ws.write_message(
+            json.dumps({"OP": "YJS_UPDATE", "DATA": {"payload": update}})
+        )
+        state = base64.b64encode(doc.get_state()).decode()
+        await ws.write_message(
+            json.dumps({"OP": "YJS_SYNC", "DATA": {"step": 1, "payload": state}})
+        )
+        await self._read_until(ws, action="YJS_SYNC")
+
+    def _failing_checkpoints(self):
+        """Make every write of a draft file fail."""
+        return mock.patch(
+            "utils.script_room_manager._write_checkpoint_sync",
+            side_effect=OSError("No space left on device"),
+        )
+
+    @gen_test
+    async def test_editor_who_left_is_told_their_edits_were_lost(self):
+        """The room empties as the editor leaves it, so there is nobody in it to
+        tell by the time it closes (#1748)."""
+        ws, _ = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(self.admin_id)
+        await self._become_editor(ws, observer)
+        await self._join_room(ws)
+        await self._edit_room(ws, self._app.room_manager.get_active_room())
+
+        with self._failing_checkpoints():
+            await ws.write_message(json.dumps({"OP": "LEAVE_SCRIPT_ROOM", "DATA": {}}))
+            message, _ = await self._read_until(ws, action="DRAFT_EDITS_LOST")
+
+        self.assertIn("lost", message["DATA"]["error"])
+        ws.close()
+        observer.close()
+
+    @gen_test
+    async def test_editor_who_left_before_the_viewer_is_told_of_the_loss(self):
+        """The edits are only lost once the last viewer goes, after the editor."""
+        ws_editor, _, ws_viewer, _, room = await self._editor_viewer_in_room()
+        await self._edit_room(ws_editor, room)
+
+        with self._failing_checkpoints():
+            await ws_editor.write_message(
+                json.dumps({"OP": "LEAVE_SCRIPT_ROOM", "DATA": {}})
+            )
+            await self._read_until(ws_viewer, action="ROOM_MEMBERS")
+            await ws_viewer.write_message(
+                json.dumps({"OP": "LEAVE_SCRIPT_ROOM", "DATA": {}})
+            )
+            await self._read_until(ws_editor, action="DRAFT_EDITS_LOST")
+
+        ws_editor.close()
+        ws_viewer.close()
+
+    @gen_test
+    async def test_room_members_are_told_of_lost_edits_before_it_closes(self):
+        ws_editor, _, ws_viewer, _, room = await self._editor_viewer_in_room()
+        await self._edit_room(ws_editor, room)
+
+        with self._failing_checkpoints():
+            with self.assertLogs(get_logger(), level="ERROR") as logs:
+                await self._app.room_manager.close_active_room()
+
+        self.assertIn(f"edits by users [{self.admin_id}]", "\n".join(logs.output))
+        for ws in (ws_editor, ws_viewer):
+            _, skipped = await self._read_until(ws, action="ROOM_CLOSED")
+            actions = [message.get("ACTION") for message in skipped]
+            self.assertEqual(1, actions.count("DRAFT_EDITS_LOST"), actions)
+            ws.close()
+
+    async def _edit_around_logout(self, send, log_out_first=False) -> set:
+        """Send an edit while its author logs out.
+
+        :param send: Called with the editor's socket and the room to send the edit.
+        :param log_out_first: Log out before the edit is received, rather than while
+            it waits to be applied (as it does while a save holds the lock).
+        :returns: Who the room says has unsaved edits.
+        """
+        ws, uuid = await self._connect_and_auth(self.admin_id)
+        observer, _ = await self._connect_and_auth(self.admin_id)
+        await self._become_editor(ws, observer)
+        await self._join_room(ws)
+        room = self._app.room_manager.get_active_room()
+        handler = self._app.get_ws(uuid)
+        apply_update = room.apply_update
+        applied = asyncio.Event()
+
+        async def _log_out_meanwhile(update):
+            result = await apply_update(update)
+            handler.current_user_id = None
+            applied.set()
+            return result
+
+        if log_out_first:
+            handler.current_user_id = None
+        with mock.patch.object(room, "apply_update", _log_out_meanwhile):
+            await send(ws, room)
+            await asyncio.wait_for(applied.wait(), timeout=5)
+        await asyncio.sleep(0.05)
+
+        ws.close()
+        observer.close()
+        return set(room.unsaved_user_ids)
+
+    async def _send_sync_edit(self, ws, room):
+        doc = pycrdt.Doc()
+        doc.apply_update(room.get_sync_state())
+        state = doc.get_state()
+        doc.get("pages", type=pycrdt.Map)["99"] = pycrdt.Array([])
+        payload = base64.b64encode(doc.get_update(state)).decode()
+        ws.write_message(
+            json.dumps({"OP": "YJS_SYNC", "DATA": {"step": 2, "payload": payload}})
+        )
+
+    @gen_test
+    async def test_an_update_is_still_its_authors_after_a_logout_while_applying(self):
+        authors = await self._edit_around_logout(self._edit_room)
+        self.assertEqual({self.admin_id}, authors)
+
+    @gen_test
+    async def test_a_sync_edit_is_still_its_authors_after_a_logout_while_applying(self):
+        authors = await self._edit_around_logout(self._send_sync_edit)
+        self.assertEqual({self.admin_id}, authors)
+
+    @gen_test
+    async def test_an_edit_received_after_a_logout_records_no_author(self):
+        authors = await self._edit_around_logout(self._edit_room, log_out_first=True)
+        self.assertEqual(set(), authors)
+
+    @gen_test
+    async def test_edits_lost_at_shutdown_are_reported(self):
+        ws_editor, _, ws_viewer, _, room = await self._editor_viewer_in_room()
+        await self._edit_room(ws_editor, room)
+
+        with self._failing_checkpoints():
+            await self._app.room_manager.shutdown()
+
+        await self._read_until(ws_editor, action="DRAFT_EDITS_LOST")
+        self.assertIsNone(self._app.room_manager.get_active_room())
+        ws_editor.close()
+        ws_viewer.close()
+
+    @gen_test
+    async def test_no_loss_is_reported_when_the_edits_were_kept_or_discarded(self):
+        ws_editor, _, ws_viewer, _, room = await self._editor_viewer_in_room()
+        await self._edit_room(ws_editor, room)
+
+        with self._failing_checkpoints():
+            await ws_editor.write_message(
+                json.dumps({"OP": "DISCARD_SCRIPT_DRAFT", "DATA": {}})
+            )
+            _, skipped = await self._read_until(ws_viewer, action="ROOM_CLOSED")
+
+        self.assertNotIn("DRAFT_EDITS_LOST", [m.get("ACTION") for m in skipped])
+        ws_editor.close()
         ws_viewer.close()
 
     @gen_test
@@ -4601,6 +4800,11 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
     holding an uncommitted write on one connection while the release writes on a
     second one: on a file database that second write blocks the IOLoop for the
     busy timeout and then fails with "database is locked" (review round 4).
+
+    A release that fails doesn't raise: it only logs, and usually leaves the
+    client to its grace deadline. So these tests assert that nothing was logged
+    as an error and no deadline was needed, rather than timing the call, which
+    depends on how fast the runner is.
     """
 
     def get_app(self):
@@ -4613,15 +4817,6 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
             json.dump(settings, file_pointer)
         return super().get_app()
 
-    def tearDown(self):
-        # Creating a fresh file database defines an ``alembic_version`` model on
-        # the shared metadata (DigiScriptServer.__init__); drop it so the next
-        # file-database app in this worker can define it again.
-        table = models.db.metadata.tables.get("alembic_version")
-        if table is not None:
-            models.db.metadata.remove(table)
-        super().tearDown()
-
     async def _editor_leader(self, user_id):
         ws, uuid = await self._connect_and_auth(user_id)
         observer, _ = await self._connect_and_auth(self.admin2_id)
@@ -4629,22 +4824,30 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
         self._start_live_session(uuid, user_id)
         return ws, uuid, observer
 
+    def _spy_on_release_fallback(self):
+        return mock.patch(
+            "services.user_service.schedule_disconnect_deadline",
+            wraps=schedule_disconnect_deadline,
+        )
+
     @gen_test(timeout=30)
     async def test_password_change_releases_promptly_on_a_file_database(self):
-        """change_password (admin reset) must not stall the server on the
-        force-logout fan-out, and the release must actually happen.
+        """change_password (admin reset) must release straight away on the
+        force-logout fan-out, not fall back to the grace deadline.
         """
         ws, uuid, observer = await self._editor_leader(self.admin_id)
 
-        started = asyncio.get_running_loop().time()
-        with self._app.get_db().sessionmaker() as session:
+        with (
+            self._spy_on_release_fallback() as fallback,
+            self.assertNoLogs("DigiScript", level="ERROR"),
+            self._app.get_db().sessionmaker() as session,
+        ):
             user = session.get(User, self.admin_id)
             await self._app.user_service.change_password(
                 session, user, PasswordService.generate_temporary_password()
             )
-        elapsed = asyncio.get_running_loop().time() - started
 
-        self.assertLess(elapsed, 2.0, f"password change blocked for {elapsed:.1f}s")
+        fallback.assert_not_called()
         self.assertEqual((False, False, self.admin_id), self._session_row(uuid))
         self.assertEqual((None, uuid), self._live_session_state())
         await self._read_until(observer, action="NO_LEADER")
@@ -4665,14 +4868,18 @@ class TestFileDatabaseWrites(_ReconnectTestBase):
             session.commit()
         observer, _ = await self._connect_and_auth(self.admin2_id)
 
-        started = asyncio.get_running_loop().time()
-        response = await self._post(
-            "/api/v1/auth/delete", {"id": self.viewer_id}, self._token(self.admin_id)
-        )
-        elapsed = asyncio.get_running_loop().time() - started
+        with (
+            self._spy_on_release_fallback() as fallback,
+            self.assertNoLogs("DigiScript", level="ERROR"),
+        ):
+            response = await self._post(
+                "/api/v1/auth/delete",
+                {"id": self.viewer_id},
+                self._token(self.admin_id),
+            )
 
         self.assertEqual(200, response.code)
-        self.assertLess(elapsed, 2.0, f"user delete blocked for {elapsed:.1f}s")
+        fallback.assert_not_called()
         await self._read_until(observer, action="GET_SCRIPT_CONFIG_STATUS")
         row = self._session_row(uuid)
         self.assertFalse(row is not None and row[1])

@@ -162,7 +162,7 @@ describe('CueCountStats', () => {
 
     it('draws each type with its colour, honouring a person’s own override', async () => {
       setup();
-      useUserStore().cueColourOverrides = [{ cue_type_id: 2, colour: '#123456' }] as never;
+      useUserStore().cueColourOverrides = [{ id: 7, settings: { id: 2, colour: '#123456' } }];
       const w = await mountLoaded();
 
       const swatch = (i: number) => bodyRows(w)[i].find('.swatch').attributes('style');

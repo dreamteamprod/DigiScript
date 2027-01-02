@@ -58,6 +58,8 @@ Click the **New User** button (or **New Admin** to create an admin account direc
 - Username (must be unique across the entire system)
 - Password (8 to 72 characters)
 
+If a user cannot be created or edited, the dialog stays open with what you entered, and a message tells you why.
+
 Users are created at the system level and are not tied to individual shows. Their access to specific shows and resources is controlled through RBAC configuration.
 
 #### Resetting a User's Password

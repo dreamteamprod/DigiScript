@@ -6,6 +6,10 @@ Going to the **Sessions** tab in the Show Config page will show the history of p
 
 Click the **Start Session** button to begin a new live session. This will automatically navigate you, and all other connected clients, to the live show page.
 
+While a session is live, a different show can't be loaded. The **Shows** page in System Config disables **Load Show**, **Delete** and **Save and Load** until the session is stopped; a new show can still be set up with **Save**.
+
+A client which was disconnected when the session started or stopped catches up when it reconnects: it shows the session as running, or finished, without you reloading the page. It stays on the page it was on, so use the **Live** link to join a session which started while it was away. The live show page is the exception: if its session finished while the client was away, it returns to the home page, and if a new session had started by then, it reloads.
+
 ### Live Show Interface
 
 The live show page displays your script with cues, along with session information. The interface shows:
@@ -17,6 +21,16 @@ The live show page displays your script with cues, along with session informatio
 When script content is loaded, you'll see the lines and their associated cues:
 
 ![](../images/live_show/live_with_script.png)
+
+#### Damaged Pages
+
+If the stored line order of a page is broken, the live view shows a warning above it: **Page N is damaged: its lines may be incomplete or out of order.** The show can carry on, but check that page against another copy of the script. See [Broken Line Order](./script_config.md#broken-line-order).
+
+#### Pages Which Fail to Load
+
+If a page of the script can't be fetched, for example because the network dropped, the live view shows a warning where that page belongs: **Page N could not be loaded. Retrying…** It keeps trying by itself, first after 2 seconds and then less often, up to every 15 seconds, so there is nothing to click. When the page arrives it replaces the warning and the view stays where it was, unless it was waiting for a line on that page (where the show is, or the leader's line if you are following), in which case it moves there.
+
+In Leader Mode, the arrow keys, Page Up, Page Down and the mouse wheel stop at a missing page until it has loaded, in both directions, so followers are not taken past lines you have not seen.
 
 ### Script Display Modes
 
@@ -57,7 +71,7 @@ If the leader's client stays disconnected for longer than that, leadership passe
 
 A "Current Cues" footer bar at the bottom of the script area shows the last cue that has been passed for every cue type, updating automatically as the script scrolls. This gives a quick "where are we" reference without needing to keep the script's cue column in view. Cues are displayed using the same colours and labels as they appear in the script itself.
 
-The footer is shown by default, but it can be turned off independently by each user from the **Settings** tab of the User Settings page (**Show current cue footer in Live view**). The preference is saved to your account and persists across sessions and devices.
+The footer is shown by default, including to people watching without logging in. Each logged-in user can turn it off independently from the **Settings** tab of the User Settings page (**Show current cue footer in Live view**). The preference is saved to your account and persists across sessions and devices.
 
 ### Jumping to a Page
 

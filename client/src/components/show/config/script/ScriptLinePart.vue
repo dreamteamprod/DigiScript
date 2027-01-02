@@ -53,14 +53,14 @@
     </BCol>
 
     <BCol
-      v-if="lineType === LINE_TYPES.STAGE_DIRECTION && stageDirectionStyles.length > 0"
+      v-if="lineType === LINE_TYPES.STAGE_DIRECTION && (stageDirectionStyles?.length ?? 0) > 0"
       cols="2"
     >
       <BFormGroup label-size="sm" label="Style">
         <BFormSelect
           :model-value="stageDirectionStyleId"
           :options="stageDirectionStyleOptions"
-          @update:model-value="$emit('stage-direction-style-change', $event)"
+          @update:model-value="$emit('stage-direction-style-change', $event as number | null)"
         />
       </BFormGroup>
     </BCol>
@@ -157,7 +157,7 @@ const characterGroupOptions = computed(() => {
 
 const stageDirectionStyleOptions = computed<{ value: number | null; text: string }[]>(() => [
   { value: null, text: 'N/A' },
-  ...(props.stageDirectionStyles ?? []).map((s) => ({ value: s.id, text: s.description })),
+  ...(props.stageDirectionStyles ?? []).map((s) => ({ value: s.id, text: s.description ?? '' })),
 ]);
 
 const combinedOptions = computed<CombinedSelectOption[]>(() =>
@@ -249,7 +249,8 @@ function handleEnterPress(event: KeyboardEvent): void {
  * abandon the composition. */
 function handleArrowPress(event: KeyboardEvent, direction: 'navigate-up' | 'navigate-down'): void {
   if (event.isComposing) return;
-  emit(direction);
+  if (direction === 'navigate-up') emit('navigate-up');
+  else emit('navigate-down');
 }
 
 onMounted(() => {

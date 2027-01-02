@@ -4,6 +4,8 @@ import { toast } from '@/js/toast';
 import type { CueType } from '@/types/api/cues';
 import { useScriptStore } from './script';
 import { useShowStore } from './show';
+import { useSystemStore } from './system';
+import { loopedActs, loopedScenes } from '@/js/chainTestUtils';
 
 vi.mock('@/js/toast', () => ({
   toast: { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn() },
@@ -229,5 +231,96 @@ describe('show store cue types', () => {
 
       expect(loadCues).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('show store: updateSessionTags', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('says so, and rejects, when the server cannot be reached', async () => {
+    setActivePinia(createPinia());
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => ({ dismiss: () => {} }));
+
+    await expect(useShowStore().updateSessionTags({ sessionId: 1, tagIds: [] })).rejects.toThrow(
+      'offline'
+    );
+
+    expect(error).toHaveBeenCalledWith('Unable to update session tags');
+    error.mockRestore();
+  });
+});
+
+describe('show store: getShowSessionData', () => {
+  const reply = (current_session: unknown) =>
+    ok({ sessions: [], current_session, current_interval: null });
+
+  beforeEach(() => setActivePinia(createPinia()));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the newer answer when an older one arrives after it', async () => {
+    let answerFirst: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => (answerFirst = resolve)))
+        .mockResolvedValueOnce(reply(null))
+    );
+    const store = useShowStore();
+
+    const first = store.getShowSessionData();
+    await store.getShowSessionData();
+    answerFirst(reply({ id: 1 }));
+
+    expect(await first).toBe(true);
+    expect(store.currentSession).toBeNull();
+  });
+
+  it('takes "no show loaded" to mean that no session is running', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400 }));
+    const store = useShowStore();
+    store.currentSession = { id: 1 } as never;
+
+    expect(await store.getShowSessionData()).toBe(true);
+    expect(store.currentSession).toBeNull();
+  });
+});
+
+describe('show store revision change', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it.each([
+    ['the revisions load', () => Promise.resolve(true)],
+    ['the revisions cannot be fetched', () => Promise.reject(new TypeError('offline'))],
+  ])('reloads what belongs to the old revision when %s', async (_name, fetched) => {
+    const showStore = useShowStore();
+    vi.spyOn(showStore, 'getScriptRevisions').mockImplementation(fetched);
+    const reload = vi.spyOn(useScriptStore(), 'reloadRevisionData').mockResolvedValue();
+
+    await showStore.scriptRevisionChanged();
+
+    expect(reload).toHaveBeenCalled();
+  });
+});
+
+describe('show store orderedScenes', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it('lists each scene once when the act and scene chains loop', () => {
+    const acts = loopedActs();
+    acts[0].first_scene = 11;
+    const store = useShowStore();
+    useSystemStore().currentShow = { id: 1, first_act_id: 1 } as never;
+    store.actList = acts;
+    store.sceneList = loopedScenes();
+
+    expect(store.orderedScenes.map((s) => s.id)).toEqual([11, 12, 13]);
   });
 });

@@ -57,35 +57,36 @@
       id="new-act"
       ref="newActModal"
       title="Add New Act"
-      size="md"
       :ok-disabled="newV$.newFormState.$invalid || submittingNewAct"
       @show="resetNewForm"
       @hide="resetNewForm"
-      @ok="onSubmitNew"
+      @ok.prevent="onSubmitNew"
     >
       <BForm @submit.stop.prevent="onSubmitNew">
-        <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
-          <BFormInput
-            id="new-name-input"
-            v-model="newFormState.name"
-            :state="newFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Interval After" label-for="new-interval-input" label-cols="4">
-          <BFormCheckbox
-            id="new-interval-input"
-            v-model="newFormState.interval_after"
-            :unchecked-value="false"
-          />
-        </BFormGroup>
-        <BFormGroup label="Previous Act" label-for="new-previous-act-input" label-cols="4">
-          <BFormSelect
-            id="new-previous-act-input"
-            v-model="newFormState.previous_act_id"
-            :options="previousActOptions"
-          />
-        </BFormGroup>
+        <fieldset :disabled="lockedNewAct">
+          <BFormGroup label="Name" label-for="new-name-input" label-cols="4">
+            <BFormInput
+              id="new-name-input"
+              v-model="newFormState.name"
+              :state="newFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Interval After" label-for="new-interval-input" label-cols="4">
+            <BFormCheckbox
+              id="new-interval-input"
+              v-model="newFormState.interval_after"
+              :unchecked-value="false"
+            />
+          </BFormGroup>
+          <BFormGroup label="Previous Act" label-for="new-previous-act-input" label-cols="4">
+            <BFormSelect
+              id="new-previous-act-input"
+              v-model="newFormState.previous_act_id"
+              :options="previousActOptions"
+            />
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
 
@@ -93,38 +94,39 @@
       id="edit-act"
       ref="editActModal"
       title="Edit Act"
-      size="md"
       :ok-disabled="editV$.editFormState.$invalid || submittingEditAct"
       @hide="resetEditForm"
-      @ok="onSubmitEdit"
+      @ok.prevent="onSubmitEdit"
     >
       <BForm @submit.stop.prevent="onSubmitEdit">
-        <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
-          <BFormInput
-            id="edit-name-input"
-            v-model="editFormState.name"
-            :state="editFieldState('name')"
-          />
-          <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
-        </BFormGroup>
-        <BFormGroup label="Interval After" label-for="edit-interval-input" label-cols="4">
-          <BFormCheckbox
-            id="edit-interval-input"
-            v-model="editFormState.interval_after"
-            :unchecked-value="false"
-          />
-        </BFormGroup>
-        <BFormGroup label="Previous Act" label-for="edit-previous-act-input" label-cols="4">
-          <BFormSelect
-            id="edit-previous-act-input"
-            v-model="editFormState.previous_act_id"
-            :options="editFormActOptions"
-            :state="editFieldState('previous_act_id')"
-          />
-          <BFormInvalidFeedback
-            >This cannot form a circular dependency between acts.</BFormInvalidFeedback
-          >
-        </BFormGroup>
+        <fieldset :disabled="lockedEditAct">
+          <BFormGroup label="Name" label-for="edit-name-input" label-cols="4">
+            <BFormInput
+              id="edit-name-input"
+              v-model="editFormState.name"
+              :state="editFieldState('name')"
+            />
+            <BFormInvalidFeedback>This is a required field.</BFormInvalidFeedback>
+          </BFormGroup>
+          <BFormGroup label="Interval After" label-for="edit-interval-input" label-cols="4">
+            <BFormCheckbox
+              id="edit-interval-input"
+              v-model="editFormState.interval_after"
+              :unchecked-value="false"
+            />
+          </BFormGroup>
+          <BFormGroup label="Previous Act" label-for="edit-previous-act-input" label-cols="4">
+            <BFormSelect
+              id="edit-previous-act-input"
+              v-model="editFormState.previous_act_id"
+              :options="editFormActOptions"
+              :state="editFieldState('previous_act_id')"
+            />
+            <BFormInvalidFeedback
+              >This cannot form a circular dependency between acts.</BFormInvalidFeedback
+            >
+          </BFormGroup>
+        </fieldset>
       </BForm>
     </BModal>
   </div>
@@ -137,10 +139,13 @@
 import { ref, computed, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, helpers } from '@vuelidate/validators';
-import { BModal } from 'bootstrap-vue-next';
+import { BModal, type BvTriggerableEvent } from 'bootstrap-vue-next';
 import log from 'loglevel';
+import { toast } from '@/js/toast';
+import { isPreventedOk, useModalSave } from '@/composables/useModalSave';
 import { useSystemStore } from '@/stores/system';
 import { useShowStore } from '@/stores/show';
+import { walkChain } from '@/js/chainUtils';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePagination } from '@/composables/usePagination';
 import type { Act } from '@/types/api/show';
@@ -151,8 +156,18 @@ const { confirm } = useConfirm();
 
 const loading = ref(true);
 const { perPage, currentPage } = usePagination(15, 'config_acts');
-const submittingNewAct = ref(false);
-const submittingEditAct = ref(false);
+const {
+  saving: submittingNewAct,
+  locked: lockedNewAct,
+  save: saveNewAct,
+  dismiss: dismissNewAct,
+} = useModalSave('new act');
+const {
+  saving: submittingEditAct,
+  locked: lockedEditAct,
+  save: saveEditAct,
+  dismiss: dismissEditAct,
+} = useModalSave('act changes');
 const deletingAct = ref(false);
 
 const newActModal = ref<InstanceType<typeof BModal>>();
@@ -198,6 +213,7 @@ const noActLoops = helpers.withMessage(
     let current = showStore.actById(value);
     while (current?.previous_act != null) {
       if (visited.has(current.previous_act)) return false;
+      visited.add(current.previous_act);
       current = showStore.actById(current.previous_act);
     }
     return true;
@@ -216,15 +232,11 @@ const newV$ = useVuelidate(newRules, { newFormState });
 const editV$ = useVuelidate(editRules, { editFormState });
 
 const actTableItems = computed((): Act[] => {
-  const ret: Act[] = [];
-  const show = systemStore.currentShow;
-  if (show?.first_act_id != null && showStore.actList.length > 0) {
-    let act = showStore.actById(show.first_act_id);
-    while (act != null) {
-      ret.push(act);
-      act = showStore.actById(act.next_act);
-    }
-  }
+  const firstActId = systemStore.currentShow?.first_act_id;
+  const ret: Act[] =
+    firstActId != null && showStore.actList.length > 0
+      ? walkChain(showStore.actById(firstActId), (act) => showStore.actById(act.next_act))
+      : [];
   const linkedIds = new Set(ret.map((a) => a.id));
   for (const act of showStore.actList) {
     if (!linkedIds.has(act.id)) ret.push(act);
@@ -263,13 +275,15 @@ function editFieldState(key: keyof EditActForm): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function resetNewForm(): void {
+function resetNewForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   newFormState.value = { name: '', interval_after: false, previous_act_id: null };
-  submittingNewAct.value = false;
+  dismissNewAct();
   newV$.value.$reset();
 }
 
-function resetEditForm(): void {
+function resetEditForm(event?: BvTriggerableEvent): void {
+  if (isPreventedOk(event)) return;
   editFormState.value = {
     id: null,
     showID: null,
@@ -277,7 +291,7 @@ function resetEditForm(): void {
     interval_after: false,
     previous_act_id: null,
   };
-  submittingEditAct.value = false;
+  dismissEditAct();
   deletingAct.value = false;
   editV$.value.$reset();
 }
@@ -291,53 +305,42 @@ function openEditForm(act: Act): void {
   editActModal.value?.show();
 }
 
-async function onSubmitNew(event: Event): Promise<void> {
+async function onSubmitNew(): Promise<void> {
   newV$.value.newFormState.$touch();
-  if (newV$.value.newFormState.$invalid || submittingNewAct.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingNewAct.value = true;
-  try {
-    await showStore.addAct(newFormState.value);
-    newActModal.value?.hide();
-    resetNewForm();
-  } catch (error) {
-    log.error('Error submitting new act:', error);
-    event.preventDefault();
-  } finally {
-    submittingNewAct.value = false;
-  }
+  if (newV$.value.newFormState.$invalid) return;
+  await saveNewAct(
+    () => showStore.addAct(newFormState.value),
+    () => {
+      newActModal.value?.hide();
+      resetNewForm();
+    }
+  );
 }
 
-async function onSubmitEdit(event: Event): Promise<void> {
+async function onSubmitEdit(): Promise<void> {
   editV$.value.editFormState.$touch();
-  if (editV$.value.editFormState.$invalid || submittingEditAct.value) {
-    event.preventDefault();
-    return;
-  }
-  submittingEditAct.value = true;
-  try {
-    await showStore.updateAct(editFormState.value);
-    editActModal.value?.hide();
-    resetEditForm();
-  } catch (error) {
-    log.error('Error submitting edit act:', error);
-    event.preventDefault();
-  } finally {
-    submittingEditAct.value = false;
-  }
+  if (editV$.value.editFormState.$invalid) return;
+  await saveEditAct(
+    () => showStore.updateAct(editFormState.value),
+    () => {
+      editActModal.value?.hide();
+      resetEditForm();
+    }
+  );
 }
 
 async function deleteAct(act: Act): Promise<void> {
   if (deletingAct.value) return;
-  const ok = await confirm(`Are you sure you want to delete ${act.name}?`);
+  const ok = await confirm(
+    `Are you sure you want to delete ${act.name}? An act with script lines can't be deleted.`
+  );
   if (ok) {
     deletingAct.value = true;
     try {
       await showStore.deleteAct(act.id);
     } catch (error) {
       log.error('Error deleting act:', error);
+      toast.error('Unable to delete act');
     } finally {
       deletingAct.value = false;
     }

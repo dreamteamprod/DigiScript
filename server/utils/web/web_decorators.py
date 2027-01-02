@@ -7,6 +7,8 @@ from tornado.web import HTTPError
 
 from controllers.api.constants import (
     ERROR_COLLAB_EDITING_ENABLED,
+    ERROR_LIVE_SESSION,
+    ERROR_NO_SHOW_LOADED,
     ERROR_SCRIPT_DRAFT_ACTIVE,
 )
 from digi_server.settings import COLLAB_EDITING_SETTING
@@ -22,7 +24,9 @@ def requires_show(
     @functools.wraps(method)
     def wrapper(self: BaseController, *args, **kwargs):
         if not self.get_current_show():
-            raise HTTPError(400, log_message="No show loaded")
+            self.set_status(400)
+            self.finish({"message": ERROR_NO_SHOW_LOADED})
+            return None
         return method(self, *args, **kwargs)
 
     return wrapper
@@ -49,7 +53,9 @@ def no_live_session(
     def wrapper(self: BaseController, *args, **kwargs):
         current_show = self.get_current_show()
         if current_show and current_show["current_session_id"]:
-            raise HTTPError(409, log_message="Current session in progress")
+            self.set_status(409)
+            self.finish({"message": ERROR_LIVE_SESSION})
+            return None
         return method(self, *args, **kwargs)
 
     return wrapper
@@ -108,18 +114,46 @@ def no_active_script_draft(
                     )
                     room_manager = getattr(self.application, "room_manager", None)
                     room = room_manager.get_active_room() if room_manager else None
-                    # has_editors, not "not room.is_empty": Phase 4 Step A made a
+                    # is_in_use, not "not room.is_empty": Phase 4 Step A made a
                     # mere viewer join the room too (to watch the live draft),
                     # which would otherwise make *any* collaborative-mode page
-                    # view block every REST write this guards (cuts included) —
-                    # there's no actual draft/edit in progress to protect against
-                    # colliding with unless someone is actually editing.
-                    if active_draft or (room and room.has_editors):
+                    # view block every REST write this guards (cuts included).
+                    # There is only something to collide with while someone is
+                    # editing, or the room holds edits which aren't checkpointed.
+                    if active_draft or (room and room.is_in_use):
                         self.set_status(409)
                         self.finish({"message": ERROR_SCRIPT_DRAFT_ACTIVE})
                         return None
 
         return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def holds_script_lock(
+    method: Callable[..., Awaitable[None]],
+) -> Callable[..., Awaitable[None]]:
+    """Run a handler while no collaborative draft can be opened, saved or discarded.
+
+    For handlers which change something a draft refers to, and so must still be
+    true that there is no draft when they commit. Waiting for the lock takes time,
+    so a live session is checked for again once it is held: ``no_live_session``
+    only saw the show as it was when the request arrived.
+
+    :param method: The async request handler. Must be inside ``requires_show``.
+    :returns: The handler, run under the room manager's lock.
+    """
+
+    @functools.wraps(method)
+    async def wrapper(self: BaseController, *args, **kwargs):
+        async with self.application.room_manager.script_lock:
+            with self.make_session() as session:
+                show = session.get(Show, self.get_current_show()["id"])
+                if show and show.current_session_id:
+                    self.set_status(409)
+                    self.finish({"message": ERROR_LIVE_SESSION})
+                    return
+            await method(self, *args, **kwargs)
 
     return wrapper
 

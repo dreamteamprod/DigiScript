@@ -1,4 +1,5 @@
 import { onUnmounted } from 'vue';
+import { DEFAULT_USER_SETTINGS } from '@/constants/userSettings';
 
 /** Reads the auto-save user setting fields, shared by both editors' own
  * setupAutoSave (otherwise identical apart from which "is this an editor at
@@ -10,13 +11,17 @@ export function autoSaveSettings(userSettings: unknown): {
   enabled: boolean;
   intervalMinutes: number;
 } {
-  const settings = userSettings as {
-    enable_script_auto_save?: boolean;
-    script_auto_save_interval?: number;
+  const settings = {
+    ...DEFAULT_USER_SETTINGS,
+    ...(userSettings as {
+      enable_script_auto_save?: boolean;
+      script_auto_save_interval?: number;
+    }),
   };
   return {
     enabled: !!settings.enable_script_auto_save,
-    intervalMinutes: settings.script_auto_save_interval ?? 5,
+    intervalMinutes:
+      settings.script_auto_save_interval ?? DEFAULT_USER_SETTINGS.script_auto_save_interval,
   };
 }
 
@@ -29,6 +34,7 @@ export function autoSaveSettings(userSettings: unknown): {
  */
 export function useAutoSave(onTick: () => void | Promise<void>) {
   let timer: ReturnType<typeof setInterval> | null = null;
+  let unmounted = false;
 
   function stop(): void {
     if (timer !== null) {
@@ -39,18 +45,23 @@ export function useAutoSave(onTick: () => void | Promise<void>) {
 
   /**
    * (Re)start the timer at `intervalMinutes` (clamped to a 1-minute floor), or stop it
-   * if `enabled` is false. Always clears any previous timer first, so it's safe to call
-   * on every relevant change (editor status, settings) rather than tracking what
-   * changed.
+   * if `enabled` is false. Always clears any previous timer first, which also starts the
+   * interval again, so only call it when the editor status or an autosave setting has
+   * changed, or after a save or load: repeated calls can put off autosave indefinitely.
+   * Does nothing once the component has unmounted: callers re-arm after
+   * awaiting a save or load, which can outlast it, and nothing would stop that timer.
    */
   function restart(enabled: boolean, intervalMinutes: number): void {
     stop();
-    if (!enabled) return;
+    if (!enabled || unmounted) return;
     const ms = Math.max(intervalMinutes, 1) * 60_000;
     timer = setInterval(() => void onTick(), ms);
   }
 
-  onUnmounted(stop);
+  onUnmounted(() => {
+    unmounted = true;
+    stop();
+  });
 
   return { restart, stop };
 }

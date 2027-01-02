@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import BulkActSceneModal from './BulkActSceneModal.vue';
+import { loopedActs, loopedScenes } from '@/js/chainTestUtils';
 
 /** This component had no dedicated test before Design E retitled it "Move to
  * Scene" and gave it a new consumer (the selection bar). Same technique as the
@@ -67,5 +68,28 @@ describe('BulkActSceneModal (Move to Scene)', () => {
 
     expect(w.vm.selectedActId).toBeNull();
     expect(w.vm.selectedSceneId).toBeNull();
+  });
+});
+
+describe('BulkActSceneModal with looped act and scene chains', () => {
+  it('offers each act and scene once', async () => {
+    const w = mount(BulkActSceneModal, {
+      props: {
+        previousLineOfStart: null,
+        nextLineOfEnd: null,
+        acts: loopedActs(),
+        scenes: loopedScenes(),
+      },
+    });
+    const vm = w.vm as unknown as {
+      selectedActId: number | null;
+      actOptions: { value: number | null }[];
+      sceneOptions: { value: number | null }[];
+    };
+
+    vm.selectedActId = 1;
+
+    expect(vm.actOptions.map((o) => o.value)).toEqual([null, 1, 2, 3]);
+    expect(vm.sceneOptions.map((o) => o.value)).toEqual([null, 11, 12, 13]);
   });
 });

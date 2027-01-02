@@ -113,6 +113,8 @@ For example, if a chair is allocated to Scenes 1-3 with Alice assigned to SET (S
 
 ![](../../images/config_show/stage_allocation_warning.png)
 
+If a scene has no place in its act's scene order (see [Acts and Scenes](./acts_and_scenes.md)), crew assignments on it are kept but not shown. Once you give the scene a place in the order, check the assignments around it: any no longer on a block boundary are removed the next time that item's allocations change.
+
 ##### Assigning Crew to Items
 
 Below the Allocations card, the Stage Manager displays **SET** and **STRIKE** collapsible cards when the current scene has block boundary items:

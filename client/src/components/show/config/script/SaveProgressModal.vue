@@ -2,7 +2,6 @@
   <BModal
     ref="modal"
     title="Saving Script"
-    size="md"
     :no-header-close="inProgress"
     :no-footer="inProgress"
     :ok-disabled="inProgress"

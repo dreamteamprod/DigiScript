@@ -1,6 +1,6 @@
 /**
  * System config (/config): create + load show, user management, settings.
- * This spec creates and loads a show — all subsequent specs depend on that show being loaded.
+ * The show it creates and loads is used only within this spec.
  */
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import {
@@ -14,13 +14,15 @@ import {
   waitForModalClosed,
   confirmModal,
   confirmDialog,
+  expectRejectedToast,
+  waitForToastsToClear,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('admin');
 
 /** Created/last-login/last-seen times in the users table are wall-clock values of this run. */
 function userTableDates(page: Page) {
@@ -122,7 +124,7 @@ test('creates a second show to use as a deletion target', async () => {
     .catch(() => {});
   await page.selectOption('#show-script-mode-input', { index: 0 });
 
-  // Save only — do not load this show; the primary show must remain loaded for later specs.
+  // Save only — do not load this show; the primary show must remain loaded for the tests which follow.
   await page.locator('.modal.show').getByRole('button', { name: 'Save', exact: true }).click();
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("E2E Show to Delete")')).toBeVisible();
@@ -142,6 +144,20 @@ test('delete button is disabled for the currently loaded show', async () => {
     has: page.locator('td:has-text("E2E Test Show")'),
   });
   await expect(loadedRow.locator('button:has-text("Delete")')).toBeDisabled();
+});
+
+test('says why the server refused to load or delete a show', async () => {
+  const targetRow = page.locator('tr', {
+    has: page.locator('td:has-text("E2E Show to Delete")'),
+  });
+  await expectRejectedToast(page, '/api/v1/settings', 'PATCH', async () => {
+    await targetRow.locator('button:has-text("Load Show")').click();
+  });
+  await expectRejectedToast(page, '/api/v1/show?id=*', 'DELETE', async () => {
+    await targetRow.locator('button:has-text("Delete")').click();
+    await confirmDialog(page);
+  });
+  await expect(targetRow).toBeVisible();
 });
 
 test('can delete a show', async () => {
@@ -169,13 +185,32 @@ test('switches to the Users tab', async () => {
 test('opens New User modal', async () => {
   await page.click('button:has-text("New User")');
   await waitForModal(page, 'Add New User');
-  await expect(page.locator('.modal.show #username-input')).toBeVisible();
+  await expect(page.locator('.modal.show').getByLabel('Username')).toBeVisible();
+  // New User and New Admin both mount CreateUser, so their ids must not collide
+  await expect(page.locator('input[id$="-username-input"]')).toHaveCount(2);
+  const duplicateIds = await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll('[id]'), (el) => el.id);
+    return ids.filter((id, i) => /(username|password)/.test(id) && ids.indexOf(id) !== i);
+  });
+  expect(duplicateIds).toEqual([]);
+});
+
+test('a rejected user creation keeps the modal open with its values', async () => {
+  const modal = page.locator('.modal.show');
+  await modal.getByLabel('Username').fill('rejected-user');
+  await modal.getByLabel('Password', { exact: true }).fill('testpassword');
+  await modal.getByLabel('Confirm Password').fill('testpassword');
+  await expectRejectedToast(page, '/api/v2/users', 'POST', () =>
+    modal.locator('button:has-text("Save")').click()
+  );
+  await expect(modal.getByLabel('Username')).toHaveValue('rejected-user');
 });
 
 test('creates a non-admin user', async () => {
-  await page.fill('.modal.show #username-input', 'testuser');
-  await page.fill('.modal.show #password-input', 'testpassword');
-  await page.fill('.modal.show #confirm-password-input', 'testpassword');
+  const modal = page.locator('.modal.show');
+  await modal.getByLabel('Username').fill('testuser');
+  await modal.getByLabel('Password', { exact: true }).fill('testpassword');
+  await modal.getByLabel('Confirm Password').fill('testpassword');
   await page.click('.modal.show button:has-text("Save")');
   await waitForModalClosed(page);
   await expect(page.locator('td:has-text("testuser")')).toBeVisible();
@@ -201,14 +236,25 @@ test('can configure RBAC permissions for testuser', async () => {
     timeout: 5_000,
   });
 
-  // Wait for the "Revoked role from user" toast to clear before clicking the modal close button,
-  // otherwise it sits over .btn-close and intercepts pointer events. Wait on .v-toast__item (removed
-  // on dismiss), not .v-toast: the latter are two permanent containers, so it would be a strict-mode
-  // violation and could never detach. Don't move the mouse onto the toast while waiting - hovering
-  // pauses its auto-dismiss timer.
-  await expect(page.locator('.v-toast__item')).toHaveCount(0, { timeout: 10_000 });
+  // The "Revoked role from user" toast sits over .btn-close and intercepts pointer events
+  await waitForToastsToClear(page);
   await page.locator('.modal.show .modal-header .btn-close').click();
   await waitForModalClosed(page);
+});
+
+test('a rejected user edit keeps the modal open with its values', async () => {
+  const userRow = page.locator('tr', { has: page.locator('td:has-text("testuser")') });
+  await userRow.locator('button:has-text("Edit")').click();
+  await waitForModal(page, 'Edit User');
+  const adminSwitch = page.locator('.modal.show .form-check-input');
+  await adminSwitch.click();
+
+  await expectRejectedToast(page, '/api/v2/users?*', 'PATCH', () => confirmModal(page));
+
+  await expect(adminSwitch).toBeChecked();
+  await page.locator('.modal.show .modal-header .btn-close').click();
+  await waitForModalClosed(page);
+  await expect(userRow.locator('.badge:has-text("User")')).toBeVisible();
 });
 
 test('can edit a user to promote to admin', async () => {
@@ -267,13 +313,27 @@ test('logging in as a different user on this tab, without a reload, gives it a n
   const before = await readUUID();
   expect(before).toBeTruthy();
 
+  // Hold the server's reply, so Login is clicked while the logout is still in flight.
+  let releaseLogout = () => {};
+  const logoutHeld = new Promise<void>((resolve) => (releaseLogout = resolve));
+  await page.route('**/api/v1/auth/logout', async (route) => {
+    await logoutHeld;
+    await route.continue();
+  });
+
   await page.locator('nav').getByText(ADMIN_USERNAME).click();
   await page.click('button:has-text("Sign Out")');
   await expect(page.locator('a:has-text("Login")')).toBeVisible({ timeout: 5_000 });
   // No page load: follow the in-app Login link.
   await page.click('a:has-text("Login")');
-  await page.fill('#username-input', 'testuser');
-  await page.fill('#password-input', 'testpassword');
+  await page.waitForURL(`${UI_BASE}/login`);
+  releaseLogout();
+  // The toast shows once the app has handled the reply, so any late redirect has happened.
+  await expect(page.locator('.v-toast__item:has-text("Successfully logged out!")')).toBeVisible();
+  await expect(page).toHaveURL(`${UI_BASE}/login`);
+  await page.unroute('**/api/v1/auth/logout');
+  await page.fill('#login-username-input', 'testuser');
+  await page.fill('#login-password-input', 'testpassword');
   await page.click('button:has-text("Login")');
   await expect(page.locator('nav').getByText('testuser')).toBeVisible({ timeout: 10_000 });
 
@@ -393,15 +453,12 @@ test('Telemetry category is visible in the settings page', async () => {
   });
 });
 
-test('Telemetry category can be expanded, reflecting the choice saved during first-run', async () => {
+test('Telemetry category can be expanded, reflecting the saved choice', async () => {
   // Collapsed by default — click the header to expand
   await page.locator('.card-header:has-text("Telemetry")').click();
   const telemetryCheckbox = page.locator('#telemetry_enabled-input');
   await expect(telemetryCheckbox).toBeVisible({ timeout: 5_000 });
-  // 01-first-run.spec.ts deliberately unchecked this before submitting — off here proves
-  // the first-run checkbox's value actually reached the saved setting, not just local form
-  // state. Checking for the default (true) wouldn't prove anything, since that's also what
-  // the setting would read even if the save had silently done nothing at all.
+  // Off, unlike the default, so this shows the saved value rather than the form's own
   await expect(telemetryCheckbox).not.toBeChecked();
   await docShot(page, 'config_system/settings_telemetry_category', {
     fixText: settingsPaths(page),
@@ -443,9 +500,9 @@ test('can change JWT Token Lifetime and submit successfully', async () => {
     ).toBe(true);
   }).toPass({ timeout: 30_000 });
   // Let the toasts clear so nothing leaks into the next test.
-  await expect(page.locator('.v-toast__item')).toHaveCount(0, { timeout: 15_000 });
+  await waitForToastsToClear(page);
 
-  // The restore must really have been saved: later specs assume the default lifetime.
+  // The restore must really have been saved: the default lifetime must be back.
   await page.reload();
   await waitForAppReady(page);
   await page.click('.nav-link:has-text("Settings")');

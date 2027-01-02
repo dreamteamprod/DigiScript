@@ -14,6 +14,7 @@ import asyncio
 import base64
 import datetime
 import glob
+import math
 import os
 import tempfile
 import time
@@ -26,17 +27,22 @@ from tornado.ioloop import IOLoop
 from tornado.websocket import WebSocketClosedError
 
 from digi_server.logger import get_logger
-from models.script import CompiledScript, ScriptRevision
+from models.script import CompiledScript, Script, ScriptRevision
 from models.script_draft import ScriptDraft
 from models.session import Session
+from models.show import Scene
 from models.user import User
 from utils.database import DigiDBSession
+from utils.script.line_order import BrokenScriptError, check_revision
 from utils.script.line_to_ydoc import (
+    align_line_acts,
     backfill_uids,
     build_ydoc,
     ensure_trailing_page,
     fetch_script_line_data,
+    fold_unusable_pages,
     numeric_page_keys,
+    restore_missing_lines,
 )
 from utils.script.ydoc_to_lines import _save_script_page, extract_lines_from_ydoc
 from utils.script.yjs_debug import attach_trace_observers
@@ -48,8 +54,40 @@ if TYPE_CHECKING:
 
     from digi_server.app_server import DigiScriptServer
 
+DEFAULT_CHECKPOINT_INTERVAL = 30.0
+CHECKPOINT_INTERVAL_ENV = "DIGISCRIPT_CHECKPOINT_INTERVAL"
+
+
+def _checkpoint_interval() -> float:
+    """Seconds between draft checkpoints. The environment variable exists so that the E2E
+    suite does not have to wait out the default.
+
+    :returns: The override if it is a positive, finite number, else the default.
+    """
+    override = os.environ.get(CHECKPOINT_INTERVAL_ENV)
+    if override is None:
+        return DEFAULT_CHECKPOINT_INTERVAL
+    try:
+        interval = float(override)
+    except ValueError:
+        interval = math.nan
+    if not (math.isfinite(interval) and interval > 0):
+        get_logger().warning(
+            f"Ignoring {CHECKPOINT_INTERVAL_ENV}={override!r}, "
+            "which is not a positive number of seconds"
+        )
+        return DEFAULT_CHECKPOINT_INTERVAL
+    return interval
+
+
 # How often to checkpoint the Y.Doc to disk (seconds)
-CHECKPOINT_INTERVAL = 30
+CHECKPOINT_INTERVAL = _checkpoint_interval()
+# Most writes made while closing a room which clients are still editing
+CLOSE_CHECKPOINT_ATTEMPTS = 5
+ERROR_DRAFT_EDITS_LOST = (
+    "The latest changes to the collaborative script draft could not be saved, "
+    "and have been lost"
+)
 
 
 def _write_checkpoint_sync(state: bytes, draft_path: str, draft_dir: str) -> None:
@@ -97,6 +135,13 @@ def _read_draft_sync(path: str) -> bytes:
         return f.read()
 
 
+def _checkpoint_status_message(failing: bool, saved: bool = False) -> dict:
+    data = {"failing": failing}
+    if saved:
+        data["saved"] = True
+    return {"OP": "NOOP", "ACTION": "CHECKPOINT_STATUS", "DATA": data}
+
+
 async def _try_write(ws, message: dict, failure_message: str) -> None:
     """Send *message* to *ws*, logging (never raising) if the send fails."""
     try:
@@ -135,6 +180,13 @@ class ScriptRoom:
         self.last_activity = time.monotonic()
         self._last_checkpoint = time.monotonic()
         self._dirty = False
+        # Counts doc updates, so a checkpoint can tell whether one arrived mid-write
+        self._update_count = 0
+        # Users with edits which may not be in the draft file yet, to be told if
+        # those edits are lost. They may have left the room since (#1748)
+        self.unsaved_user_ids: set[int] = set()
+        # Whether clients have been told the draft cannot be checkpointed (#1765)
+        self.checkpoint_failing = False
         # Ids that saves have rewritten, {old: new}, so a deletion a lagging client
         # recorded against a stale id can be resolved (see save_draft). In memory only:
         # after the room closes a pending stale-id deletion resolves to itself and is
@@ -163,6 +215,7 @@ class ScriptRoom:
 
     def _on_doc_update(self, event):
         self._dirty = True
+        self._update_count += 1
         self.last_activity = time.monotonic()
 
     def add_client(self, ws: WebSocketHandler, role: str = "editor"):
@@ -245,6 +298,36 @@ class ScriptRoom:
                     f"in room {self.revision_id}",
                     exc_info=True,
                 )
+
+    async def set_checkpoint_failing(self, failing: bool, saved: bool = False) -> None:
+        """Set or clear the warning that the draft cannot be checkpointed.
+
+        Nothing is sent unless this changes what the room's clients were last told.
+
+        :param failing: Whether to warn that the draft is not being written.
+        :param saved: The warning is cleared because the script was saved, which
+            says nothing about whether checkpoints work again.
+        """
+        if failing == self.checkpoint_failing:
+            return
+        self.checkpoint_failing = failing
+        await _broadcast_to_room(
+            self,
+            _checkpoint_status_message(failing, saved),
+            "Failed to send checkpoint status to client",
+        )
+
+    async def send_checkpoint_status(self, ws: WebSocketHandler) -> None:
+        """Tell a client which has just joined if checkpoints are failing.
+
+        :param ws: The joining client.
+        """
+        if self.checkpoint_failing:
+            await _try_write(
+                ws,
+                _checkpoint_status_message(True),
+                "Failed to send checkpoint status to client",
+            )
 
     async def broadcast_members(self, session):
         """Broadcast the current room membership to all clients.
@@ -450,18 +533,48 @@ class ScriptRoom:
                 f"deleted_line_ids={deleted_line_ids}"
             )
 
-            new_line_id_map, new_part_id_map, changed_pages = await self._save_pages(
-                session, revision, show, lines_by_page, deleted_line_ids
-            )
+            # The caller may handle the error and leave its session block normally,
+            # which commits, so whatever was written has to be undone here
+            try:
+                (
+                    new_line_id_map,
+                    new_part_id_map,
+                    changed_pages,
+                ) = await self._save_pages(
+                    session, revision, show, lines_by_page, deleted_line_ids
+                )
+                # Better to refuse the save than to store lines which can't be read back
+                session.flush()
+                try:
+                    check_revision(session, revision.id)
+                except BrokenScriptError as exc:
+                    # The stored script is fine; it is the result which would not be
+                    raise BrokenScriptError(
+                        f"Not saved: saving this draft would break the line order "
+                        f"({exc.problem}). Your changes are still in the draft.",
+                        exc.problem,
+                    ) from exc
 
-            log.info(
-                f"save_draft: revision={self.revision_id} commit starting. "
-                f"new_line_id_map={new_line_id_map} "
-                f"new_part_ids={list(new_part_id_map.keys())}"
-            )
-            # Sorted before the commit so bookkeeping can never fail after it.
-            saved_pages = sorted(changed_pages)
-            session.commit()
+                log.info(
+                    f"save_draft: revision={self.revision_id} commit starting. "
+                    f"new_line_id_map={new_line_id_map} "
+                    f"new_part_ids={list(new_part_id_map.keys())}"
+                )
+                # Sorted before the commit so bookkeeping can never fail after it.
+                saved_pages = sorted(changed_pages)
+                # The row goes with the save: a draft which outlived it names lines
+                # by ids the save replaced, and loading it would add them again
+                draft = session.scalar(
+                    select(ScriptDraft).where(
+                        ScriptDraft.revision_id == self.revision_id
+                    )
+                )
+                if draft:
+                    session.delete(draft)
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
             log.info(f"save_draft: revision={self.revision_id} commit successful")
             self._record_id_aliases(new_line_id_map)
 
@@ -564,13 +677,38 @@ class ScriptRoom:
         return len(self.clients) == 0
 
     @property
+    def is_in_use(self) -> bool:
+        """Whether the script must not be changed from outside the room.
+
+        Edits not yet checkpointed count even with no editor left: a save removes
+        the draft record, so until the next checkpoint nothing else shows them.
+        """
+        return self.has_editors or self._dirty
+
+    @property
     def needs_checkpoint(self) -> bool:
         return self._dirty and (
             time.monotonic() - self._last_checkpoint > CHECKPOINT_INTERVAL
         )
 
-    def mark_checkpointed(self):
-        self._dirty = False
+    def note_unsaved_edit(self, user_id: int | None):
+        """Remember who to tell if an edit just applied never reaches the draft.
+
+        :param user_id: The edit's author, or None if they had already logged out.
+        """
+        if user_id is not None:
+            self.unsaved_user_ids.add(user_id)
+
+    def mark_checkpointed(self, update_count: int | None = None):
+        """Record that the doc's state has been written out, or is to be dropped.
+
+        :param update_count: ``_update_count`` when the written state was taken. The
+            room stays dirty if the doc has been updated since. None marks it clean
+            regardless.
+        """
+        if update_count is None or update_count == self._update_count:
+            self._dirty = False
+            self.unsaved_user_ids.clear()
         self._last_checkpoint = time.monotonic()
 
 
@@ -590,7 +728,8 @@ class RoomManager:
         # Serializes every operation that creates, saves, discards, checkpoints or
         # closes the active room: get_or_create_room, save_room, discard_room,
         # discard_active_room, close_active_room/_close_active_room_locked, and
-        # checkpoint_if_dirty. Without this, e.g. a discard's _delete_draft could
+        # checkpoint_if_dirty. The act and scene handlers which must not overlap a
+        # draft hold it too, through ``script_lock``. Without this, e.g. a discard's _delete_draft could
         # race a save's own _delete_draft, or a periodic maintenance checkpoint
         # could fire mid-discard and write the just-discarded content straight
         # back to a new draft file. `asyncio.Lock` is not reentrant: any method
@@ -598,12 +737,51 @@ class RoomManager:
         # never the public `close_active_room()`.
         self._room_lock: asyncio.Lock = asyncio.Lock()
         self._maintenance_handle = None
+        self._stopped = False
         app_metrics.register_room_manager(self)
+
+    @property
+    def script_lock(self) -> asyncio.Lock:
+        """The lock which stops drafts being opened, saved or discarded."""
+        return self._room_lock
+
+    def has_open_draft(self, session: DigiDBSession, show_id: int) -> bool:
+        """Whether a room has an editor or unsaved edits, or any revision of a show's
+        script has a stored draft.
+
+        :param session: Active SQLAlchemy session.
+        :param show_id: ID of the show.
+        :returns: True if there is a draft which a change could conflict with.
+        """
+        if self._room is not None and self._room.is_in_use:
+            return True
+        draft = session.scalar(
+            select(ScriptDraft)
+            .join(ScriptRevision, ScriptRevision.id == ScriptDraft.revision_id)
+            .join(Script, Script.id == ScriptRevision.script_id)
+            .where(Script.show_id == show_id)
+        )
+        return draft is not None
 
     def start(self):
         self._schedule_maintenance()
 
+    async def shutdown(self):
+        """Write any unsaved edits and stop, ready for the server to exit."""
+        async with self._room_lock:
+            room = self._room
+            if room is not None:
+                await self._checkpoint_until_clean(room)
+            # No await since the last write, so no edit can be missed here
+            self.stop()
+            if room is not None and room._dirty:
+                await self._report_lost_edits(room)
+
     def stop(self):
+        """Stop maintenance and drop the room without writing it, see
+        :meth:`shutdown`.
+        """
+        self._stopped = True
         if self._maintenance_handle is not None:
             IOLoop.current().remove_timeout(self._maintenance_handle)
             self._maintenance_handle = None
@@ -628,7 +806,9 @@ class RoomManager:
         except Exception:
             get_logger().exception("Error during room maintenance")
         finally:
-            self._schedule_maintenance()
+            # A tick which was running during stop() must not start another
+            if not self._stopped:
+                self._schedule_maintenance()
 
     async def get_or_create_room(self, revision_id: int) -> ScriptRoom:
         """Get the active room or create a new one for the given revision.
@@ -701,7 +881,7 @@ class RoomManager:
         4. Broadcast ``SCRIPT_SAVED`` to all clients.
         5. Broadcast ``SCRIPT_PAGE_CHANGED`` for each changed page, so clients
            caching script pages reload them.
-        6. Delete the draft file + DB record.
+        6. Delete the draft file (step 2 deleted its DB record).
         Script compilation is scheduled fire-and-forget after the lock is
         released — it doesn't touch any state the lock protects.
 
@@ -730,6 +910,9 @@ class RoomManager:
                         "Failed to notify client of save error",
                     )
                     return
+
+            # The draft is saved, so there is nothing left for a checkpoint to lose
+            await room.set_checkpoint_failing(False, saved=True)
 
             # Broadcast ID-patch update so all clients get real DB ids
             if id_update:
@@ -773,11 +956,9 @@ class RoomManager:
                         f"revision {room.revision_id}"
                     )
 
-            # Remove draft file and DB record (no longer needed after DB save). The
-            # ScriptLine changes above already committed, so a failure here does not
-            # undo the save — but it leaves the ScriptDraft row in place, which keeps
-            # the revision reporting as locked (see `_revision_is_locked`). Surface
-            # that to the requester rather than letting it propagate silently.
+            # Remove the draft file; the save removed its DB record. A failure here
+            # does not undo the save, and a file with no record is never loaded, but
+            # surface it to the requester rather than letting it propagate silently.
             try:
                 await self._delete_draft(room.revision_id)
             except Exception:
@@ -792,8 +973,8 @@ class RoomManager:
                         "ACTION": "COLLAB_ERROR",
                         "DATA": {
                             "error": (
-                                "Save succeeded but draft cleanup failed; the "
-                                "revision may still show as locked"
+                                "Save succeeded, but the old draft file could not "
+                                "be removed"
                             )
                         },
                     },
@@ -917,8 +1098,8 @@ class RoomManager:
             await self._close_active_room_locked()
 
     async def close_active_room(self):
-        """Checkpoint if dirty, demote every remaining editor/cutter, broadcast
-        ROOM_CLOSED, and tear down the active room — under ``_room_lock``.
+        """Write any unsaved edits, detach the active room, demote its editors and
+        cutters and broadcast ROOM_CLOSED — under ``_room_lock``.
 
         Safe to call when no room is active (no-op). Safe to call concurrently
         with itself, a save or a discard — they all serialize on the same lock
@@ -948,30 +1129,15 @@ class RoomManager:
         if room is None:
             return
 
+        await self._checkpoint_until_clean(room)
+        # Detached before anything else is awaited, so that no further update is
+        # applied to a doc which will not be written again
+        room.stop_observing()
+        self._room = None
+        self._demote_room_clients(room)
         if room._dirty:
-            await self._checkpoint_room(room)
-
-        try:
-            with self._application.get_db().sessionmaker() as session:
-                for ws in room.clients.keys():
-                    internal_id = getattr(ws, "internal_id", None)
-                    if internal_id is None:
-                        continue
-                    entry = session.get(Session, internal_id)
-                    if entry and (entry.is_editor or entry.is_cutting):
-                        entry.is_editor = False
-                        entry.is_cutting = False
-                session.commit()
-        except Exception:
-            # Must not prevent ROOM_CLOSED/teardown below — a client left marked as
-            # editor with no room or draft left to show for it (see the docstring
-            # above) is bad, but a room stuck in memory forever, never notifying
-            # anyone it closed, is worse (and for a discard, the draft is already
-            # gone by this point, so the caller would get no feedback at all).
-            get_logger().exception(
-                f"Failed to demote remaining editors/cutters while closing room "
-                f"{room.revision_id}"
-            )
+            # Before ROOM_CLOSED, which alone reads as a normal close
+            await self._report_lost_edits(room)
 
         message = {"OP": "NOOP", "ACTION": "ROOM_CLOSED", "DATA": {}}
         for ws in list(room.clients.keys()):
@@ -988,9 +1154,73 @@ class RoomManager:
                     exc_info=True,
                 )
 
-        room.stop_observing()
-        self._room = None
         get_logger().info(f"Closed active room for revision {room.revision_id}")
+
+    async def _checkpoint_until_clean(self, room: ScriptRoom) -> None:
+        """Write a closing room's draft until it holds every edit.
+
+        Clients can go on editing during a write. The caller must detach the room
+        without awaiting anything further, so that nothing lands after the last check.
+
+        :param room: The room being closed.
+        """
+        for _ in range(CLOSE_CHECKPOINT_ATTEMPTS):
+            if not room._dirty or not await self._checkpoint_room(room):
+                break
+        if room._dirty:
+            get_logger().error(
+                f"Closing the room for revision {room.revision_id} with edits "
+                f"by users {sorted(room.unsaved_user_ids)} which are not in its draft"
+            )
+
+    async def _report_lost_edits(self, room: ScriptRoom) -> None:
+        """Tell those affected that a closing room's last edits are not in its draft.
+
+        That is everyone still in the room, and every connection of a user who made
+        such an edit, as they may have left it already.
+
+        :param room: The room which could not be written.
+        """
+        recipients = dict.fromkeys(room.clients)
+        for user_id in room.unsaved_user_ids:
+            recipients.update(dict.fromkeys(self._application.get_all_ws(user_id)))
+        for ws in recipients:
+            await _try_write(
+                ws,
+                {
+                    "OP": "NOOP",
+                    "ACTION": "DRAFT_EDITS_LOST",
+                    "DATA": {"error": ERROR_DRAFT_EDITS_LOST},
+                },
+                "Failed to tell a client that draft edits were lost",
+            )
+
+    def _demote_room_clients(self, room: ScriptRoom) -> None:
+        """Clear the edit and cut flags of every client of a closing room.
+
+        A failure is logged and not raised, as the close must still be announced.
+
+        :param room: The room being closed.
+        """
+        try:
+            with self._application.get_db().sessionmaker() as session:
+                for ws in room.clients.keys():
+                    internal_id = getattr(ws, "internal_id", None)
+                    if internal_id is None:
+                        continue
+                    entry = session.get(Session, internal_id)
+                    if entry and (entry.is_editor or entry.is_cutting):
+                        entry.is_editor = False
+                        entry.is_cutting = False
+                session.commit()
+        except Exception:
+            # A client left marked as editor with no room or draft is bad, but a room
+            # which never tells anyone it closed is worse (and for a discard, the
+            # draft is already gone, so the caller would get no feedback at all).
+            get_logger().exception(
+                f"Failed to demote remaining editors/cutters while closing room "
+                f"{room.revision_id}"
+            )
 
     async def checkpoint_if_dirty(self, room: ScriptRoom) -> bool:
         """Checkpoint *room* under ``_room_lock`` if it is dirty and still the
@@ -1013,8 +1243,11 @@ class RoomManager:
         """
         async with self._room_lock:
             if self._room is room and room._dirty:
-                await self._checkpoint_room(room)
-                return True
+                written = await self._checkpoint_room(room)
+                # Here rather than in _checkpoint_room, which closing a room also
+                # calls: a failure there is reported as lost edits instead
+                await room.set_checkpoint_failing(not written)
+                return written
         return False
 
     async def close_room_if_empty(self, room: ScriptRoom) -> bool:
@@ -1040,30 +1273,18 @@ class RoomManager:
                 return True
         return False
 
-    async def close_room_if_stale_revision(
-        self, room: ScriptRoom, current_revision_id: int
-    ) -> bool:
-        """Close *room* under ``_room_lock`` if it is still active and no longer
-        for *current_revision_id*.
+    async def close_room_if_stale_revision(self, current_revision_id: int) -> bool:
+        """Close the active room if it is not for *current_revision_id*.
 
-        Same check-then-act race as :meth:`close_room_if_empty`: a caller that
-        reads ``room.revision_id`` and then calls ``close_active_room()`` as two
-        separate, unlocked steps can race a concurrent ``JOIN_SCRIPT_ROOM``
-        building the *new* revision's room (inside ``get_or_create_room``,
-        holding the lock) — by the time the close reaches the lock, it would
-        close that fresh, correct room instead of the stale one it meant to,
-        kicking every viewer who just joined it into a recovery cycle. Re-checks
-        both ``is`` identity and the revision mismatch after acquiring the lock,
-        same reasoning as :meth:`checkpoint_if_dirty`.
+        The room is looked for under ``_room_lock``, so one which a client's join
+        is still building is waited for rather than missed, and one already
+        built for the new revision is left open.
 
-        :param room: The room to close, as seen by the caller before it took
-            the lock.
-        :param current_revision_id: The revision that just became current —
-            *room* is closed only if it's for a different one.
-        :returns: Whether the room was actually closed.
+        :param current_revision_id: The revision which is now current.
+        :returns: Whether a room was closed.
         """
         async with self._room_lock:
-            if self._room is room and room.revision_id != current_revision_id:
+            if self._room and self._room.revision_id != current_revision_id:
                 await self._close_active_room_locked()
                 return True
         return False
@@ -1104,13 +1325,21 @@ class RoomManager:
 
         :param revision_id: The script revision ID.
         :returns: A pycrdt.Doc instance.
+        :raises BrokenScriptError: If the stored line order is broken. A draft
+            built from it would drop lines, so any stored draft is left alone.
         """
         with self._application.get_db().sessionmaker() as session:
+            check_revision(session, revision_id)
+
             draft: ScriptDraft | None = session.scalar(
                 select(ScriptDraft).where(ScriptDraft.revision_id == revision_id)
             )
 
             if draft and draft.data_path and os.path.exists(draft.data_path):
+                # Outside the try: a failed query says nothing about the draft file,
+                # which would otherwise be discarded as corrupt
+                stored_lines = fetch_script_line_data(session, revision_id)
+                scene_acts = dict(session.execute(select(Scene.id, Scene.act_id)).all())
                 # Load from existing draft file
                 try:
                     data = await IOLoop.current().run_in_executor(
@@ -1121,11 +1350,15 @@ class RoomManager:
                     doc.get("pages", type=pycrdt.Map)
                     doc.get("deleted_line_ids", type=pycrdt.Array)
                     doc.apply_update(data)
+                    # Before the trailing page check, as this can fill page 1
+                    fold_unusable_pages(doc, stored_lines, revision_id)
+                    restore_missing_lines(doc, stored_lines, revision_id)
                     # A draft checkpointed before the trailing-page rule existed may
                     # lack one. Done here so a malformed pages map takes the same
                     # corrupt-draft recovery as any other undecodable draft.
                     ensure_trailing_page(doc)
                     backfill_uids(doc)
+                    align_line_acts(doc, scene_acts)
                     get_logger().info(
                         f"Loaded draft for revision {revision_id} "
                         f"from {draft.data_path}"
@@ -1174,18 +1407,21 @@ class RoomManager:
         )
         return doc
 
-    async def _checkpoint_room(self, room: ScriptRoom):
+    async def _checkpoint_room(self, room: ScriptRoom) -> bool:
         """Checkpoint a room's Y.Doc to disk using atomic write.
 
         Uses the pattern: write to tmp → fsync → rename for crash safety.
 
         :param room: The ScriptRoom to checkpoint.
+        :returns: Whether the draft was written. The room is still dirty if the doc
+            was updated during the write.
         """
         draft_path = self._get_draft_path(room.revision_id)
         draft_dir = os.path.dirname(draft_path)
 
         try:
             # Get the full doc state
+            update_count = room._update_count
             state = room.get_sync_state()
 
             # Atomic write: tmp → fsync → rename (blocking I/O in thread pool)
@@ -1215,8 +1451,9 @@ class RoomManager:
                     )
                 session.commit()
 
-            room.mark_checkpointed()
+            room.mark_checkpointed(update_count)
             get_logger().debug(f"Checkpointed room {room.revision_id} to {draft_path}")
+            return True
         except Exception:
             # Advance the checkpoint clock (but NOT _dirty — the write failed, so
             # changes are still unsaved) so a persistent error (e.g. disk full)
@@ -1224,6 +1461,7 @@ class RoomManager:
             # the logs — on every maintenance tick.
             room._last_checkpoint = time.monotonic()
             get_logger().exception(f"Failed to checkpoint room {room.revision_id}")
+            return False
 
     def _get_draft_path(self, revision_id: int) -> str:
         """Get the filesystem path for a draft file.

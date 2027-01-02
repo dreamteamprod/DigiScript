@@ -2,7 +2,6 @@
   <BModal
     :model-value="modelValue"
     title="Delete Cue Type"
-    size="md"
     :no-close-on-esc="busy"
     :no-close-on-backdrop="busy"
     :no-header-close="busy"

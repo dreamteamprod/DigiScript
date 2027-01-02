@@ -8,9 +8,13 @@ The **Revisions** tab is where you can manage script revisions. The table shows 
 
 ![](../images/config_show/script_revisions.png)
 
+**With collaborative editing on**: when the current revision changes, anyone who is only viewing the script is moved to the new one.
+
 **With collaborative editing on**: if the current revision has an unsaved collaborative draft, loading, creating, or deleting revisions is blocked (with a tooltip explaining why) until the draft is saved or discarded. A banner at the top of this page offers a **Discard Draft** button for exactly this case — it warns if anyone is currently editing, since discarding reverts everyone's unsaved work, not just yours.
 
 ![](../images/config_show/script_collab_discard_draft_banner.png)
+
+**While anyone is editing or cutting the script**, in either editor, the current revision cannot be changed: loading another revision, creating one which becomes current, and deleting the current one are all refused with a message. This includes you, if you left the Script tab without clicking **Stop Editing** or **Stop Cutting**. Branching from another revision without making it current, and deleting a revision which is not current, do not change the current revision, so the server still allows them. The page nevertheless disables those buttons while another browser tab is editing in the classic editor, or while the current revision has a collaborative draft.
 
 #### Understanding Script Revisions
 
@@ -113,6 +117,8 @@ To begin editing, click the **Begin Editing** button. This requests exclusive ed
 
 Your edit access belongs to the browser tab you started editing in: each tab has its own connection identity, so another tab does not share it. (A tab created with the browser's **Duplicate tab** command is the exception: it starts as a copy of the original tab and shares its edit access.) If a different user logs in on a tab, that tab is given a new connection identity: the previous user's edit access never passes to them, and it is released after the usual grace period. Edit access survives a page reload: if you refresh the page, or your connection drops briefly, while editing, you come back still in edit mode, as long as you are still logged in as the same user. Unsaved changes in the script editor are lost on reload, so save before refreshing. If you close the browser, or it loses its connection for good, the lock is released a few seconds later and then other users can begin editing. Logging out normally releases it straight away. If your login had already expired, the lock is instead released once that page reloads or closes and its grace period ends, because an expired login can no longer use the lock.
 
+If the connection is lost for longer, the tab keeps your unsaved changes but no longer holds edit access, and a scene can be moved to another act in the meantime. When you click **Edit** again and save, lines in that scene are saved under its new act. If that would leave the script going back and forth between acts, the page is not saved and the message says which scene or page is the problem: tick the lines, use **Move to Scene** to put them in a scene of the right act, then save again. A save is also refused if a line you add, or move to another act, at the top of a page would start it in an earlier act than the page before ends.
+
 Once you have edit access, you'll see options to **Save** the script, along with a row of **Add Dialogue** / **Add Direction** / **Add Cue** / **Add Gap** buttons at the end of the page, and a **+ Add Line Here** divider between every pair of existing lines for inserting one in the middle.
 
 ##### Collaborative Editing
@@ -139,6 +145,12 @@ Once editing, you get the same add-line controls and line selection (tick line n
   ![](../images/config_show/script_collab_line_badge.png)
 - If your connection briefly drops a change and your editor notices (e.g. a garbled update from another session), it quietly asks the server for a fresh copy of the draft to recover, rather than needing you to rejoin by hand — you may still see a brief "Failed to apply an update" notice while this happens.
 - If one of your own edits ever leaves a page corrupted (extremely rare — e.g. a connection glitch mid-edit), you'll see a warning naming the affected page: that page has been reset to empty, and whatever content it held is lost. Everyone else only sees the page reset itself, with no warning, since it wasn't their change.
+
+The draft is written to disk every 30 seconds, when the last person leaves it, and when the server is shut down normally. A crash or power cut can lose the edits made since the last of these. If the draft cannot be written as it closes, for example because the disk is full, the people in it, and those who made the edits and are still connected, are told that the latest changes have been lost.
+
+While the server cannot write the draft to disk, everyone editing it sees a warning at the top of the editor, including anyone who joins in the meantime. **Save** the script straight away, as unsaved changes could otherwise be lost, and ask an administrator to check the server's disk space and logs. The **Stop Editing** dialog repeats the warning, since choosing **Keep Draft** then would leave your latest changes only in the server's memory, where they are lost when the last person leaves the script or the server restarts. The warning goes once the draft is written or saved again. Saving does not fix the cause, so if the server still cannot write the draft, the warning returns after further edits.
+
+![](../images/config_show/script_collab_checkpoint_warning.png)
 
 Cut mode (see below) is unavailable while a draft exists, and vice versa — editing and cutting are mutually exclusive in both modes.
 
@@ -225,7 +237,7 @@ The script cannot be saved while any line is still open for editing.
 
 #### Selecting Several Lines
 
-While editing, every line shows a checkbox beside its number. Ticking it selects that line; ticking another line extends the selection to cover both. The selection is always one contiguous block, so while hovering or keyboard-focusing a checkbox, any line whose selected state would flip if you clicked now is outlined to preview the change. Ticking either end of the current selection shrinks it by one from that end, keeping the rest selected; ticking a line in the middle of the selection instead collapses the whole thing down to just that line, since removing a middle line can't keep the rest in one contiguous block either way. The selection is confined to the current page, and clears when you change page or complete any of the actions below. A bar appears above the script showing how many lines are selected, with:
+While editing, every line shows a checkbox beside its number. Ticking it selects that line; ticking another line extends the selection to cover both. The selection is always one contiguous block, so while hovering or keyboard-focusing a checkbox, any line whose selected state would flip if you clicked now is outlined to preview the change. Ticking either end of the current selection shrinks it by one from that end, keeping the rest selected; ticking a line in the middle of the selection instead collapses the whole thing down to just that line, since removing a middle line can't keep the rest in one contiguous block either way. The selection is confined to the current page, and clears when you change page or complete any of the actions below. Saving, including autosave, keeps the same lines selected. A bar appears above the script showing how many lines are selected, with:
 
 - **Set Character or Group** — reassign the speaker (or character group) across every selected line that has a part at the chosen position, with a preview of what will change before you confirm. Choose which **Part** (1-4) the new assignment targets.
 - **Move to Scene** — move every selected line into a different act and scene.
@@ -250,17 +262,45 @@ Click the green plus button in the line editor to add additional line parts. The
 
 #### Page Navigation
 
-Use the **Prev Page** and **Next Page** buttons at the top of the editor to navigate between pages of your script as it grows.
+Use the **Prev Page** and **Next Page** buttons at the top of the editor to navigate between pages of your script as it grows, or **Go to Page** to jump straight to one. Page numbers are whole numbers starting at 1.
+
+In the classic editor, a page which cannot be loaded is not opened for editing: you stay on the page you were on. If it is the page the editor is opening on, or reloading after you save it or stop editing, you are shown **Unable to load page** with a **Retry** button instead.
 
 #### Cut Mode
 
 Instead of editing, you can click **Cuts** to mark line parts as cut for the live show, without changing the script content itself. Cut mode is exclusive with editing: it's blocked while anyone is editing or has an unsaved draft, and editing is blocked while someone is cutting. Saving cuts does not create a new script revision.
 
+Saving replaces the whole set of cuts, so DigiScript fetches the latest cuts each time you enter Cut Mode, and lines only become clickable once they have arrived. If they cannot be loaded, a message is shown and Cut Mode is closed; click **Cuts** to try again. Cut Mode is also closed, with a message, if the connection is interrupted for long enough that the server releases it, and any unsaved cuts are discarded. If DigiScript cannot confirm that you are cutting, for example because of a network problem, it tries again for a few seconds and then closes Cut Mode with a message. If the connection to the server is down at that point, you stay in Cut Mode and DigiScript checks again once it reconnects. The same applies to **Edit** in either editor: if DigiScript cannot confirm that you are editing, it releases the edit access and tells you to try again. In the collaborative editor, reloading the page while cutting brings you back into Cut Mode, though cuts you had not saved are lost. A tab created with **Duplicate tab** shares the original's cut access, so it opens in Cut Mode too, and the last save wins.
+
+The server only accepts cuts from the browser tab which holds the cut lock (in the classic editor, the edit lock). Cuts cannot be saved through the API using an [API token](user_settings.md#api-tokens) on its own.
+
+You cannot stop cutting while your cuts are still being saved.
+
+In both editors, DigiScript asks before you leave the page, reload it or close the tab while there are unsaved cuts or a cut save is still running. It does not ask when it has to move you itself, such as when a live show starts or the current show is changed.
+
 #### Saving Your Work
 
 **Classic editing**: when you're ready to save, ensure no lines are in edit mode, then click the green **Save Script** button. Your changes will be saved to the currently loaded revision.
 
+In the classic editor, if a page cannot be saved, the message says why, which pages were saved and which still have unsaved changes. Your changes stay in the editor. If the server rejected the page (for example, a live show has started, or you no longer have permission), autosave pauses until you save successfully, or stop editing and start again. Leaving the page and returning does not resume it. It also pauses if the connection is lost while a page is being saved, because the page may already have been saved: check the saved script (for example in a new tab) before saving again, or lines could be added twice. After a server error, autosave carries on trying.
+
+In the classic editor, a save carries on if you move to another page within DigiScript before it finishes. If you return while it is still running, editing is disabled until it completes. Reloading or closing the tab stops the save part way, so wait for it to finish first.
+
 **Collaborative editing**: click **Save** at any time while editing (see [Collaborative Editing](#collaborative-editing) above) — there's no separate "finish editing first" step, since a draft can be saved while other editors keep working on it.
+
+#### Broken Line Order
+
+DigiScript stores which line follows which across the whole script. Older versions could, in some cases, leave this order broken. When DigiScript is upgraded it repairs the revisions where the correct order can be worked out. Any it cannot work out are left unchanged, and each is named in the server log with its show, revision number and page numbers.
+
+A revision which is still broken cannot be edited collaboratively: clicking **Edit** shows **The line order of this script is broken**, with what is wrong and on which pages. With collaborative editing enabled, a saved draft can be discarded on the Revisions tab.
+
+A page is damaged if its lines do not form one unbroken run: some cannot be reached by following the line order, or the page has two first lines. A line with no page number in the middle of a page also breaks the run. For a damaged page:
+
+- The classic script editor and the cue editor do not load it, and show that it is damaged instead. Next and Previous still move past it. Collaborative editing can still open a page whose only fault is a line with no page number.
+- The script cannot be compiled. Any compiled copy made earlier is removed, so that an out of date script is never shown, including when DigiScript starts. Generating it on the **Compiled Scripts** tab, under Revisions, reports which page is broken.
+- The live view still shows the lines of the page, with a warning. See [Damaged Pages](./live_show.md#damaged-pages).
+
+The classic editor also refuses to save a page which was changed since you loaded it, and shows **Unable to save script**. Reload the page and make your changes again.
 
 #### View Mode
 

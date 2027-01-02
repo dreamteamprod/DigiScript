@@ -63,11 +63,12 @@
                     <BFormInput
                       v-else-if="setting.type !== 'bool'"
                       :id="`${key}-input`"
-                      v-model="editSettings[String(key)]"
+                      :model-value="editSettings[String(key)] as InputValue"
                       :name="`${key}-input`"
                       :type="inputType(setting.type)"
                       :state="fieldState(String(key))"
                       :readonly="!setting.can_edit"
+                      @update:model-value="editSettings[String(key)] = $event"
                     />
                     <BFormCheckbox
                       v-else
@@ -82,7 +83,7 @@
                 </BCardBody>
               </BCollapse>
             </BCard>
-            <BButtonGroup size="md" style="float: right; padding-top: 1rem; padding-bottom: 0.5rem">
+            <BButtonGroup style="float: right; padding-top: 1rem; padding-bottom: 0.5rem">
               <BButton type="reset" variant="danger" :disabled="!hasChanges">Reset</BButton>
               <BButton type="submit" variant="primary" :disabled="!hasChanges">Submit</BButton>
             </BButtonGroup>
@@ -97,6 +98,7 @@
 </template>
 
 <script setup lang="ts">
+import type { InputType } from 'bootstrap-vue-next';
 import { ref, computed, watch, onMounted } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required, integer } from '@vuelidate/validators';
@@ -106,11 +108,15 @@ import { makeURL } from '@/js/utils';
 import { useSystemStore } from '@/stores/system';
 import { toast } from '@/js/toast';
 
+// Aliased because a union's "|" in a template binding reads to ESLint as a Vue 2 filter
+type InputValue = string | number | null;
+
 const systemStore = useSystemStore();
 const { rawSettings, settingsCategories } = storeToRefs(systemStore);
 
 const loaded = ref(false);
-const editSettings = ref<Record<string, unknown>>({});
+// The server only stores scalar setting values
+const editSettings = ref<Record<string, string | number | boolean | null>>({});
 const expandedState = ref<Record<string, boolean>>({ General: true });
 
 const visibleSettings = computed(() => {
@@ -167,7 +173,7 @@ function fieldState(key: string): boolean | null {
   return field.$dirty ? !field.$error : null;
 }
 
-function inputType(fieldType: string): string {
+function inputType(fieldType: string): InputType {
   return fieldType === 'int' ? 'number' : 'text';
 }
 
@@ -215,11 +221,18 @@ async function handleSubmit(): Promise<void> {
   const valid = await v$.value.$validate();
   if (!valid) return;
 
-  const response = await fetch(makeURL('/api/v1/settings'), {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(editSettings.value),
-  });
+  let response: Response;
+  try {
+    response = await fetch(makeURL('/api/v1/settings'), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(editSettings.value),
+    });
+  } catch (error) {
+    log.error('Unable to save settings', error);
+    toast.error('Unable to save settings');
+    return;
+  }
   if (response.ok) {
     toast.success('Saved settings');
     v$.value.$reset();

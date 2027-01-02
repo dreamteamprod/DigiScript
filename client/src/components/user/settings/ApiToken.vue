@@ -14,7 +14,19 @@
     <BRow class="mt-3">
       <BCol>
         <BCard>
-          <template v-if="!hasToken">
+          <template v-if="statusUnknown">
+            <BCardText>
+              <BAlert :model-value="true" variant="warning">
+                Unable to check whether you have an API token.
+              </BAlert>
+            </BCardText>
+            <BButton variant="primary" :disabled="loading" @click="checkTokenStatus">
+              <BSpinner v-if="loading" small />
+              Retry
+            </BButton>
+          </template>
+
+          <template v-else-if="!hasToken">
             <BCardText>
               <BAlert :model-value="true" variant="info">
                 You do not have an API token. Generate one to access the DigiScript API from
@@ -114,6 +126,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
+import log from 'loglevel';
 import { useUserStore } from '@/stores/user';
 import { baseURL } from '@/js/utils';
 import { toast } from '@/js/toast';
@@ -123,6 +136,8 @@ const userStore = useUserStore();
 const hasToken = ref(false);
 const newlyGeneratedToken = ref<string | null>(null);
 const loading = ref(false);
+/** Set when it isn't known whether there is a token, so that none is replaced unawares. */
+const statusUnknown = ref(false);
 const showRegenerateConfirm = ref(false);
 const showRevokeConfirm = ref(false);
 
@@ -136,9 +151,12 @@ async function checkTokenStatus(): Promise<void> {
   loading.value = true;
   try {
     const data = await userStore.getApiToken();
-    if (data) {
-      hasToken.value = data.has_token as boolean;
-    }
+    statusUnknown.value = !data;
+    if (data) hasToken.value = data.has_token as boolean;
+  } catch (error) {
+    log.error('Unable to get API token:', error);
+    toast.error('Unable to get API token!');
+    statusUnknown.value = true;
   } finally {
     loading.value = false;
   }
@@ -152,6 +170,13 @@ async function generateToken(): Promise<void> {
       hasToken.value = true;
       newlyGeneratedToken.value = data.api_token as string;
     }
+  } catch (error) {
+    log.error('Unable to generate API token:', error);
+    // The server may have replaced the key before the reply was lost
+    toast.error("Couldn't confirm whether the token was generated. Any old token may not work.");
+    // One shown earlier may be dead, and must not come back as the new one after a retry
+    newlyGeneratedToken.value = null;
+    statusUnknown.value = true;
   } finally {
     loading.value = false;
   }
@@ -166,6 +191,13 @@ async function regenerateToken(): Promise<void> {
       hasToken.value = true;
       newlyGeneratedToken.value = data.api_token as string;
     }
+  } catch (error) {
+    log.error('Unable to generate API token:', error);
+    // The server may have replaced the key before the reply was lost
+    toast.error("Couldn't confirm whether the token was generated. Any old token may not work.");
+    // One shown earlier may be dead, and must not come back as the new one after a retry
+    newlyGeneratedToken.value = null;
+    statusUnknown.value = true;
   } finally {
     loading.value = false;
   }
@@ -180,6 +212,11 @@ async function revokeToken(): Promise<void> {
       hasToken.value = false;
       newlyGeneratedToken.value = null;
     }
+  } catch (error) {
+    log.error('Unable to revoke API token:', error);
+    toast.error("Couldn't confirm whether the token was revoked. Check before relying on it.");
+    newlyGeneratedToken.value = null;
+    statusUnknown.value = true;
   } finally {
     loading.value = false;
   }

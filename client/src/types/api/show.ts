@@ -55,3 +55,52 @@ export interface Scene {
   next_scene: number | null;
   previous_scene: number | null;
 }
+
+// Request bodies. The API reads different keys from the ones it serialises, so these are
+// deliberately not derived from the response types above. `id` is optional because creating
+// (POST) and updating (PATCH) share one type; the server rejects an update without it.
+
+export interface CastPayload {
+  id?: number | null;
+  firstName: string;
+  lastName: string;
+}
+
+export interface CharacterPayload {
+  id?: number | null;
+  name: string;
+  description: string;
+  played_by: number | null;
+}
+
+export interface CharacterGroupPayload {
+  id?: number | null;
+  name: string;
+  description: string;
+  characters: number[];
+}
+
+export interface ActPayload {
+  id?: number | null;
+  name: string;
+  interval_after: boolean;
+  previous_act_id: number | null;
+}
+
+export interface ScenePayload {
+  scene_id?: number | null;
+  name: string;
+  act_id: number;
+  previous_scene_id: number | null;
+}
+
+export interface FirstScenePayload {
+  act_id: number;
+  scene_id: number | null;
+}
+
+export interface SessionTagPayload {
+  id?: number | null;
+  tag: string;
+  colour: string;
+}

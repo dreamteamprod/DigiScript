@@ -1,10 +1,47 @@
 name: Labeler
 on: [pull_request]
 
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   labeller:
+    # Fork PRs get a read-only token, so they cannot be labelled.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-    - uses: srvaroa/labeler@master
-      env:
-        GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+    # Both steps avoid downloading the PR diff, which GitHub refuses for large PRs.
+    - name: Label by changed files
+      uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+      with:
+        sync-labels: true
+
+    - name: Label by size
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          const { number, additions, deletions } = context.payload.pull_request;
+          const total = additions + deletions;
+          // [exclusive upper bound, label], smallest first
+          const sizes = [
+            [10, 'xsmall-diff'],
+            [100, 'small-diff'],
+            [500, 'medium-diff'],
+            [1000, 'large-diff'],
+            [Infinity, 'xlarge-diff'],
+          ];
+          const [, wanted] = sizes.find(([below]) => total < below);
+          const issue = { ...context.repo, issue_number: number };
+
+          const current = await github.paginate(github.rest.issues.listLabelsOnIssue, issue);
+          for (const { name } of current) {
+            if (name !== wanted && sizes.some(([, size]) => size === name)) {
+              await github.rest.issues.removeLabel({ ...issue, name });
+            }
+          }
+          await github.rest.issues.addLabels({ ...issue, labels: [wanted] });

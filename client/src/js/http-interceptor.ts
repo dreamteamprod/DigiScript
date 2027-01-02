@@ -1,17 +1,24 @@
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
-import type { useUserStore } from '@/stores/user';
+import type { RefreshResult, useUserStore } from '@/stores/user';
 
 type UserStore = ReturnType<typeof useUserStore>;
 
+/** Names this tab's WebSocket session, which holds any script locks the tab has. */
+export const CLIENT_SESSION_HEADER = 'X-Client-Session-ID';
+
 function buildAuthenticatedOptions(
   options: RequestInit,
-  token: string | null
+  token: string | null,
+  clientId: string | null
 ): RequestInit & { headers: Record<string, string> } {
   const headers = { ...(options.headers as Record<string, string>) };
   if (token && !Object.keys(headers).includes('Authorization')) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (clientId) {
+    headers[CLIENT_SESSION_HEADER] = clientId;
   }
   if (!headers['Content-Type'] && (options.method === 'POST' || options.method === 'PUT')) {
     headers['Content-Type'] = 'application/json';
@@ -30,19 +37,24 @@ export default function setupHttpInterceptor(): void {
   const originalFetch = window.fetch;
   const refreshState = { isRefreshing: false, queue: [] as QueueEntry[] };
 
-  function flushQueue(newToken: string | null): void {
-    const entries = refreshState.queue.splice(0);
-    entries.forEach(({ resolve, reject, resource, options }) => {
-      if (newToken) {
-        originalFetch(resource, {
-          ...options,
-          headers: { ...options.headers, Authorization: `Bearer ${newToken}` },
-        }).then(resolve, reject);
-      } else {
-        resolve(new Response(JSON.stringify({ message: 'Session expired' }), { status: 401 }));
-      }
+  /** Give every request waiting on the refresh the outcome that `settle` produces for it. */
+  function flushQueue(settle: (entry: QueueEntry) => Promise<Response>): void {
+    refreshState.queue.splice(0).forEach((entry) => {
+      settle(entry).then(entry.resolve, entry.reject);
     });
   }
+
+  const sessionExpired: () => Promise<Response> = async () =>
+    new Response(JSON.stringify({ message: 'Session expired' }), { status: 401 });
+
+  const retryWithToken = (
+    { resource, options }: Pick<QueueEntry, 'resource' | 'options'>,
+    token: string | null
+  ): Promise<Response> =>
+    originalFetch(resource, {
+      ...options,
+      headers: { ...options.headers, Authorization: `Bearer ${token}` },
+    });
 
   async function handle401Response(
     resource: string,
@@ -51,9 +63,14 @@ export default function setupHttpInterceptor(): void {
     isRefreshRequest: boolean,
     response: Response
   ): Promise<Response> {
+    // The one place a rejected refresh ends the session, whoever asked for the refresh
     if (isRefreshRequest) {
+      // A refusal of a token which has since gone says nothing about the current session.
+      // Whoever asked for this refresh decides what becomes of the requests waiting on it.
+      if (newOptions.headers.Authorization !== `Bearer ${userStore.authToken}`) return response;
+
       log.warn('Token refresh request received 401, logging out');
-      flushQueue(null);
+      flushQueue(sessionExpired);
       toast.warning('Your session has expired. Please log in again.');
       await userStore.logout();
       return response;
@@ -68,38 +85,41 @@ export default function setupHttpInterceptor(): void {
     log.info('Attempting token refresh');
     if (!userStore.authToken) {
       log.warn('401 received with no token present');
-      flushQueue(null);
+      flushQueue(sessionExpired);
       await userStore.logout();
       return response;
     }
 
+    let result: RefreshResult;
     try {
       refreshState.isRefreshing = true;
-      const refreshSuccess = await userStore.refreshToken();
+      result = await userStore.refreshToken();
+    } catch (error) {
+      result = { status: 'failed', error };
+    } finally {
       refreshState.isRefreshing = false;
+    }
 
-      if (!refreshSuccess) {
-        log.warn('Token refresh failed, logging out');
-        flushQueue(null);
-        toast.warning('Your session has expired. Please log in again.');
-        await userStore.logout();
-        return response;
-      }
-
-      log.info('Token refresh successful, retrying original request');
-      flushQueue(userStore.authToken);
-      return await originalFetch(resource, {
-        ...newOptions,
-        headers: { ...newOptions.headers, Authorization: `Bearer ${userStore.authToken}` },
-      });
-    } catch (refreshError) {
-      refreshState.isRefreshing = false;
-      flushQueue(null);
-      log.error('Error during token refresh:', refreshError);
-      toast.error('Authentication error - please log in again');
-      await userStore.logout();
+    if (result.status === 'unauthorised') {
+      flushQueue(sessionExpired);
       return response;
     }
+
+    if (result.status === 'failed') {
+      // The session may well still be valid, so the requests fail but the user stays logged in
+      const failure = result;
+      const fail: () => Promise<Response> = async () => {
+        if ('response' in failure) return failure.response.clone();
+        throw failure.error;
+      };
+      flushQueue(fail);
+      return fail();
+    }
+
+    log.info('Token refresh successful, retrying original request');
+    const token = userStore.authToken;
+    flushQueue((entry) => retryWithToken(entry, token));
+    return retryWithToken({ resource, options: newOptions }, token);
   }
 
   window.fetch = async (resource, options = {}) => {
@@ -109,9 +129,14 @@ export default function setupHttpInterceptor(): void {
 
     // Import store inside the override — Pinia context isn't active at module load time
     const { useUserStore } = await import('@/stores/user');
+    const { useWebSocketStore } = await import('@/stores/websocket');
     const userStore = useUserStore();
 
-    const newOptions = buildAuthenticatedOptions(options, userStore.authToken);
+    const newOptions = buildAuthenticatedOptions(
+      options,
+      userStore.authToken,
+      useWebSocketStore().internalUUID
+    );
     const isLogoutRequest = resource.includes('/api/v1/auth/logout');
     const isLoginRequest = resource.includes('/api/v1/auth/login');
     const isRefreshRequest = resource.includes('/api/v1/auth/refresh-token');
@@ -121,7 +146,7 @@ export default function setupHttpInterceptor(): void {
 
       if (response.status === 401 && !isLogoutRequest && !isLoginRequest) {
         log.warn('Received 401 Unauthorized response');
-        return handle401Response(resource, newOptions, userStore, isRefreshRequest, response);
+        return await handle401Response(resource, newOptions, userStore, isRefreshRequest, response);
       }
 
       return response;

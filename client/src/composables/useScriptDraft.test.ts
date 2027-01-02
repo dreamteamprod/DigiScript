@@ -46,7 +46,7 @@ describe('useScriptDraft', () => {
     useScriptDraftStore()._teardown();
   });
 
-  function mountOne(): VueWrapper {
+  function mountOne(): VueWrapper<InstanceType<typeof TestComponent>> {
     const wrapper = mount(TestComponent);
     wrappers.push(wrapper);
     return wrapper;
@@ -153,11 +153,13 @@ describe('useScriptDraft', () => {
     // bind them in a <template> (auto-unwrapped there) or read `.value` in script.
     expect(wrapper.vm.draft.isDraftSynced.value).toBe(false);
 
-    store.roomMembers({ members: [{ user_id: 1, username: 'tim', role: 'editor' }] });
+    store.roomMembers({
+      members: [{ user_id: 1, username: 'tim', role: 'editor', client_id: 'client-a' }],
+    });
     await wrapper.vm.$nextTick();
 
     expect(wrapper.vm.draft.members.value).toEqual([
-      { user_id: 1, username: 'tim', role: 'editor' },
+      { user_id: 1, username: 'tim', role: 'editor', client_id: 'client-a' },
     ]);
   });
 });

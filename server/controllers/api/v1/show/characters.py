@@ -133,11 +133,8 @@ class CharacterController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-                    entry.name = name
 
                     description = data.get("description", None)
-                    entry.description = description
-
                     played_by = data.get("played_by", None)
                     if played_by:
                         cast_member = session.get(Cast, played_by)
@@ -145,6 +142,11 @@ class CharacterController(BaseAPIController):
                             self.set_status(404)
                             await self.finish({"message": ERROR_CAST_MEMBER_NOT_FOUND})
                             return
+
+                    # Nothing is assigned until everything is valid, as leaving the
+                    # session saves whatever has changed
+                    entry.name = name
+                    entry.description = description
                     entry.played_by = played_by
 
                     session.commit()
@@ -507,9 +509,6 @@ class CharacterGroupController(BaseAPIController):
                         self.set_status(400)
                         await self.finish({"message": ERROR_NAME_MISSING})
                         return
-                    entry.name = name
-
-                    entry.description = data.get("description", None)
 
                     character_list = data.get("characters", [])
                     character_model_list = []
@@ -522,6 +521,11 @@ class CharacterGroupController(BaseAPIController):
                             )
                             return
                         character_model_list.append(character)
+
+                    # Nothing is assigned until everything is valid, as leaving the
+                    # session saves whatever has changed
+                    entry.name = name
+                    entry.description = data.get("description", None)
                     entry.characters = character_model_list
 
                     session.commit()

@@ -16,6 +16,7 @@ import {
 } from './draftWriter';
 import { ydocPagesToPlain, ydocDeletedLineIds } from './yjsSnapshot';
 import { snapshotPagesToScriptLines } from './draftAdapter';
+import { asLineUid, asPartUid } from '@/js/yjs/testUids';
 
 /** A doc shaped like the server's build_ydoc output: pages 1-2 with DB-id lines, empty page 3. */
 function makeServerDoc(): Y.Doc {
@@ -248,7 +249,7 @@ describe('deleteLine', () => {
   it('removes a saved line and records its DB id for the server to delete', () => {
     const doc = makeServerDoc();
 
-    deleteLine(doc, 1, '2');
+    deleteLine(doc, 1, asLineUid('2'));
 
     expect(ids(doc, 1)).toEqual(['1']);
     expect(ydocDeletedLineIds(doc)).toEqual([2]);
@@ -272,7 +273,7 @@ describe('deleteLine', () => {
     const line = (doc.getMap('pages').get('1') as Y.Array<Y.Map<unknown>>).get(0);
     line.delete('_id'); // still addressable by its _uid
 
-    expect(deleteLine(doc, 1, '1')).toBe(true);
+    expect(deleteLine(doc, 1, asLineUid('1'))).toBe(true);
 
     expect(doc.getArray('deleted_line_ids')).toHaveLength(0);
   });
@@ -281,7 +282,7 @@ describe('deleteLine', () => {
     const doc = makeServerDoc();
     const origins = recordUpdates(doc);
 
-    deleteLine(doc, 1, '1');
+    deleteLine(doc, 1, asLineUid('1'));
 
     expect(origins).toEqual([LOCAL_EDIT_ORIGIN]);
   });
@@ -290,7 +291,7 @@ describe('deleteLine', () => {
     const doc = makeServerDoc();
     addLine(doc, 1, { lineType: 1, index: 0 }, { newId: counter() });
 
-    deleteLine(doc, 1, '2');
+    deleteLine(doc, 1, asLineUid('2'));
 
     expect(ids(doc, 1)).toEqual(['new-1', '1']);
   });
@@ -299,14 +300,14 @@ describe('deleteLine', () => {
     const doc = makeServerDoc();
     const before = Y.encodeStateVector(doc);
 
-    expect(deleteLine(doc, 1, 'nope')).toBe(false);
+    expect(deleteLine(doc, 1, asLineUid('nope'))).toBe(false);
 
     expect(Y.encodeStateVector(doc)).toEqual(before);
     expect(doc.getArray('deleted_line_ids')).toHaveLength(0);
   });
 
   it('throws for a page that does not exist', () => {
-    expect(() => deleteLine(makeServerDoc(), 9, '1')).toThrow(DraftWriteError);
+    expect(() => deleteLine(makeServerDoc(), 9, asLineUid('1'))).toThrow(DraftWriteError);
   });
 });
 
@@ -314,8 +315,8 @@ describe('line fields', () => {
   it('sets a field, storing null as 0', () => {
     const doc = makeServerDoc();
 
-    setLineField(doc, 1, '1', 'stage_direction_style_id', 5);
-    setLineField(doc, 1, '1', 'act_id', null);
+    setLineField(doc, 1, asLineUid('1'), 'stage_direction_style_id', 5);
+    setLineField(doc, 1, asLineUid('1'), 'act_id', null);
 
     const line = ydocPagesToPlain(doc)['1'][0];
     expect(line.stage_direction_style_id).toBe(5);
@@ -326,7 +327,7 @@ describe('line fields', () => {
     const doc = makeServerDoc();
     const origins = recordUpdates(doc);
 
-    setLineActScene(doc, 2, '3', 7, 8);
+    setLineActScene(doc, 2, asLineUid('3'), 7, 8);
 
     const line = ydocPagesToPlain(doc)['2'][0];
     expect([line.act_id, line.scene_id]).toEqual([7, 8]);
@@ -338,7 +339,7 @@ describe('parts', () => {
   it('appends a part with the next part_index, character, and empty text', () => {
     const doc = makeServerDoc();
 
-    const partUid = addPart(doc, 1, '1', { characterId: 4 }, { newId: counter('p') });
+    const partUid = addPart(doc, 1, asLineUid('1'), { characterId: 4 }, { newId: counter('p') });
 
     const parts = ydocPagesToPlain(doc)['1'][0].parts;
     expect(partUid).toBe('p-1');
@@ -353,22 +354,22 @@ describe('parts', () => {
 
   it("stores a new part's text as a Y.Text", () => {
     const doc = makeServerDoc();
-    const partUid = addPart(doc, 1, '1')!;
+    const partUid = addPart(doc, 1, asLineUid('1'))!;
 
-    expect(getPartText(doc, 1, '1', partUid)).toBeInstanceOf(Y.Text);
+    expect(getPartText(doc, 1, asLineUid('1'), partUid)).toBeInstanceOf(Y.Text);
   });
 
   it('removes a part; the rest read back as 0..n-1 by position without being rewritten', () => {
     const doc = makeServerDoc();
-    const p1 = addPart(doc, 1, '1', {}, { newId: counter('p') });
-    addPart(doc, 1, '1', {}, { newId: counter('q') });
+    const p1 = addPart(doc, 1, asLineUid('1'), {}, { newId: counter('p') });
+    addPart(doc, 1, asLineUid('1'), {}, { newId: counter('q') });
     const line = (doc.getMap('pages').get('1') as Y.Array<Y.Map<unknown>>).get(0);
     const stored = () =>
       (line.get('parts') as Y.Array<Y.Map<unknown>>).toArray().map((p) => p.get('part_index'));
     expect(stored()).toEqual([0, 1, 2]);
     const origins = recordUpdates(doc);
 
-    expect(removePart(doc, 1, '1', '10')).toBe(true);
+    expect(removePart(doc, 1, asLineUid('1'), asPartUid('10'))).toBe(true);
 
     const parts = ydocPagesToPlain(doc)['1'][0].parts;
     expect(parts.map((p) => [p._uid, p.part_index])).toEqual([
@@ -385,8 +386,8 @@ describe('parts', () => {
     const a = replica(server);
     const b = replica(server);
 
-    addPart(a, 1, '1', {}, { newId: counter('a') });
-    addPart(b, 1, '1', {}, { newId: counter('b') });
+    addPart(a, 1, asLineUid('1'), {}, { newId: counter('a') });
+    addPart(b, 1, asLineUid('1'), {}, { newId: counter('b') });
     sync(a, b);
 
     const stored = (doc: Y.Doc) =>
@@ -411,18 +412,18 @@ describe('parts', () => {
   it('sets character and group together, and either alone; null becomes 0', () => {
     const doc = makeServerDoc();
 
-    setPartCharacter(doc, 1, '1', '10', null, 6);
+    setPartCharacter(doc, 1, asLineUid('1'), asPartUid('10'), null, 6);
     expect(ydocPagesToPlain(doc)['1'][0].parts[0]).toMatchObject({
       character_id: null,
       character_group_id: 6,
     });
 
-    setPartField(doc, 1, '1', '10', 'character_id', 2);
+    setPartField(doc, 1, asLineUid('1'), asPartUid('10'), 'character_id', 2);
     expect(ydocPagesToPlain(doc)['1'][0].parts[0]).toMatchObject({
       character_id: 2,
       character_group_id: null, // setting one clears the other
     });
-    setPartField(doc, 1, '1', '10', 'character_id', null);
+    setPartField(doc, 1, asLineUid('1'), asPartUid('10'), 'character_id', null);
     expect(ydocPagesToPlain(doc)['1'][0].parts[0]).toMatchObject({
       character_id: null,
       character_group_id: null,
@@ -432,15 +433,17 @@ describe('parts', () => {
   it('never leaves a part with both a character and a group', () => {
     const doc = makeServerDoc(); // the seeded part has character 3
 
-    setPartField(doc, 1, '1', '10', 'character_group_id', 8);
+    setPartField(doc, 1, asLineUid('1'), asPartUid('10'), 'character_group_id', 8);
     expect(ydocPagesToPlain(doc)['1'][0].parts[0]).toMatchObject({
       character_id: null,
       character_group_id: 8,
     });
 
     const before = Y.encodeStateVector(doc);
-    expect(() => setPartCharacter(doc, 1, '1', '10', 1, 2)).toThrow(/both/);
-    expect(() => addPart(doc, 1, '1', { characterId: 1, characterGroupId: 2 })).toThrow(/both/);
+    expect(() => setPartCharacter(doc, 1, asLineUid('1'), asPartUid('10'), 1, 2)).toThrow(/both/);
+    expect(() => addPart(doc, 1, asLineUid('1'), { characterId: 1, characterGroupId: 2 })).toThrow(
+      /both/
+    );
     expect(Y.encodeStateVector(doc)).toEqual(before);
   });
 
@@ -448,14 +451,14 @@ describe('parts', () => {
     const doc = makeServerDoc();
     const before = Y.encodeStateVector(doc);
 
-    expect(removePart(doc, 1, '1', 'nope')).toBe(false);
-    expect(setPartField(doc, 1, '1', 'nope', 'character_id', 1)).toBe(false);
-    expect(setPartCharacter(doc, 1, 'nope', '10', 1, null)).toBe(false);
-    expect(setLineField(doc, 1, 'nope', 'act_id', 1)).toBe(false);
-    expect(setLineActScene(doc, 1, 'nope', 1, 2)).toBe(false);
-    expect(addPart(doc, 1, 'nope')).toBeNull();
-    expect(getPartText(doc, 1, '1', 'nope')).toBeNull();
-    expect(setPartText(doc, 1, '1', 'nope', 'x')).toBe('gone');
+    expect(removePart(doc, 1, asLineUid('1'), asPartUid('nope'))).toBe(false);
+    expect(setPartField(doc, 1, asLineUid('1'), asPartUid('nope'), 'character_id', 1)).toBe(false);
+    expect(setPartCharacter(doc, 1, asLineUid('nope'), asPartUid('10'), 1, null)).toBe(false);
+    expect(setLineField(doc, 1, asLineUid('nope'), 'act_id', 1)).toBe(false);
+    expect(setLineActScene(doc, 1, asLineUid('nope'), 1, 2)).toBe(false);
+    expect(addPart(doc, 1, asLineUid('nope'))).toBeNull();
+    expect(getPartText(doc, 1, asLineUid('1'), asPartUid('nope'))).toBeNull();
+    expect(setPartText(doc, 1, asLineUid('1'), asPartUid('nope'), 'x')).toBe('gone');
 
     expect(Y.encodeStateVector(doc)).toEqual(before);
   });
@@ -466,9 +469,11 @@ describe('setPartText', () => {
     const doc = makeServerDoc();
     const origins = recordUpdates(doc);
     const deltas: unknown[] = [];
-    getPartText(doc, 1, '1', '10').observe((event) => deltas.push(event.delta));
+    getPartText(doc, 1, asLineUid('1'), asPartUid('10'))!.observe((event) =>
+      deltas.push(event.delta)
+    );
 
-    const changed = setPartText(doc, 1, '1', '10', 'Hello brave world');
+    const changed = setPartText(doc, 1, asLineUid('1'), asPartUid('10'), 'Hello brave world');
 
     expect(changed).toBe('changed');
     expect(deltas).toEqual([[{ retain: 6 }, { insert: 'brave ' }]]);
@@ -479,7 +484,7 @@ describe('setPartText', () => {
     const doc = makeServerDoc();
     const origins = recordUpdates(doc);
 
-    expect(setPartText(doc, 1, '1', '10', 'Hello world')).toBe('unchanged');
+    expect(setPartText(doc, 1, asLineUid('1'), asPartUid('10'), 'Hello world')).toBe('unchanged');
     expect(origins).toEqual([]);
   });
 });
@@ -505,7 +510,7 @@ describe('two editors', () => {
 
     addLine(a, 1, { lineType: 1, index: 0 }, { newId: counter('a') }); // shifts every index
     sync(a, b);
-    setPartText(b, 1, '2', '20', 'Edited by B');
+    setPartText(b, 1, asLineUid('2'), asPartUid('20'), 'Edited by B');
     sync(a, b);
 
     expect(ydocPagesToPlain(a)['1'].find((l) => l._uid === '2')!.parts[0].line_text).toBe(
@@ -518,8 +523,8 @@ describe('two editors', () => {
     const a = replica(server);
     const b = replica(server);
 
-    setPartText(a, 1, '1', '10', 'Oh, Hello world');
-    setPartText(b, 1, '1', '10', 'Hello world!');
+    setPartText(a, 1, asLineUid('1'), asPartUid('10'), 'Oh, Hello world');
+    setPartText(b, 1, asLineUid('1'), asPartUid('10'), 'Hello world!');
     sync(a, b);
 
     expect(ydocPagesToPlain(a)['1'][0].parts[0].line_text).toBe('Oh, Hello world!');
@@ -531,8 +536,8 @@ describe('two editors', () => {
     const a = replica(server);
     const b = replica(server);
 
-    deleteLine(a, 1, '1');
-    setPartText(b, 1, '1', '10', 'Edited');
+    deleteLine(a, 1, asLineUid('1'));
+    setPartText(b, 1, asLineUid('1'), asPartUid('10'), 'Edited');
     sync(a, b);
 
     expect(ids(a, 1)).toEqual(ids(b, 1));
@@ -614,12 +619,12 @@ describe('after a save has rewritten the ids', () => {
   it('keeps writing to the line and part it was already holding', () => {
     const doc = makeServerDoc();
     const { lineUid, partUid } = addLine(doc, 1, { lineType: 1 }, { newId: counter() });
-    setPartText(doc, 1, lineUid, partUid, 'before');
+    setPartText(doc, 1, lineUid, partUid!, 'before');
 
     simulateSavePatch(doc, lineUid, '501', '601');
 
     expect(setPartText(doc, 1, lineUid, partUid!, 'before and after')).toBe('changed');
-    expect(setPartField(doc, 1, lineUid, partUid, 'character_id', 3)).toBe(true);
+    expect(setPartField(doc, 1, lineUid, partUid!, 'character_id', 3)).toBe(true);
     expect(setLineField(doc, 1, lineUid, 'act_id', 2)).toBe(true);
     const line = ydocPagesToPlain(doc)['1'].find((l) => l._uid === lineUid)!;
     expect(line._id).toBe('501');
@@ -642,7 +647,7 @@ describe('after a save has rewritten the ids', () => {
       line.delete('_uid');
     }
 
-    expect(deleteLine(doc, 1, '2')).toBe(true);
+    expect(deleteLine(doc, 1, asLineUid('2'))).toBe(true);
     expect(ids(doc, 1)).toEqual(['1']);
   });
 });

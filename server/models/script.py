@@ -353,7 +353,7 @@ class StageDirectionStyle(db.Model, DeleteMixin):
             UserOverridesRegistry,
         )
 
-        UserOverridesRegistry.cleanup_overrides(session, self.__tablename__)
+        UserOverridesRegistry.cleanup_overrides(session, self.__tablename__, self.id)
 
     def post_delete(self, session):
         pass
@@ -379,6 +379,21 @@ class CompiledScript(db.Model):
 
     @classmethod
     async def compile_script(cls, application: DigiScriptServer, revision_id):
+        """Store a compiled copy of a revision's script.
+
+        If a page can't be read, any copy stored earlier is removed, since it may
+        no longer match the script.
+
+        :returns: The ``LineOrderError`` which stopped the compile, otherwise None.
+            It is returned rather than raised, as most callers have already saved
+            their own change by now.
+        """
+        # Imported here because line_order imports this module
+        from utils.script.line_order import (  # noqa: PLC0415
+            LineOrderError,
+            load_page,
+        )
+
         line_schema = get_registry().get_schema_by_model(ScriptLine)()
         with application.get_db().sessionmaker() as session:
             revision: ScriptRevision = session.get(ScriptRevision, revision_id)
@@ -398,41 +413,30 @@ class CompiledScript(db.Model):
                 max_page = 0
 
             page_info = {}
-            current_page = 0
-            while current_page != max_page:
-                current_page += 1
-                revision_lines: List[ScriptLineRevisionAssociation] = session.scalars(
-                    select(ScriptLineRevisionAssociation).where(
-                        ScriptLineRevisionAssociation.revision_id == revision.id,
-                        ScriptLineRevisionAssociation.line.has(page=current_page),
+            # Stored data may hold negative page numbers (#1691). If every line
+            # is below page 1 the range is empty
+            for current_page in range(1, max_page + 1):
+                try:
+                    associations = load_page(session, revision.id, current_page)
+                except LineOrderError as exc:
+                    get_logger().error(
+                        f"Not compiling revision {revision.id}, page {current_page}: "
+                        f"{exc}"
                     )
-                ).all()
-
-                first_line = None
-                for line in revision_lines:
-                    if (
-                        current_page == 1
-                        and line.previous_line is None
-                        or line.previous_line.page == current_page - 1
-                    ):
-                        if first_line:
-                            get_logger().error("Failed to establish page line order")
-                            return
-
-                        first_line = line
-
-                lines = []
-                line_revision = first_line
-                while line_revision:
-                    if line_revision.line.page != current_page:
-                        break
-
-                    lines.append(line_schema.dump(line_revision.line))
-                    line_revision = session.get(
-                        ScriptLineRevisionAssociation,
-                        (revision.id, line_revision.next_line_id),
-                    )
+                    await cls._remove_compiled_script(application, session, revision.id)
+                    return exc
+                lines = [line_schema.dump(a.line) for a in associations]
                 page_info[current_page] = lines
+
+            line_count = session.scalar(
+                select(func.count()).select_from(line_ids_stmt.subquery())
+            )
+            compiled_count = sum(len(lines) for lines in page_info.values())
+            if compiled_count != line_count:
+                get_logger().warning(
+                    f"Compiled {compiled_count} of {line_count} lines for script "
+                    f"revision {revision.id}; the rest could not be placed on a page"
+                )
 
             # Save compiled script to disk
             file_name = f"script_{revision.script.show_id}_{revision.script_id}_{revision.id}.ds"
@@ -454,6 +458,21 @@ class CompiledScript(db.Model):
             session.commit()
 
             await application.ws_send_to_all("NOOP", "GET_COMPILED_SCRIPTS", {})
+
+    @classmethod
+    async def _remove_compiled_script(cls, application, session, revision_id):
+        entry = session.get(cls, revision_id)
+        if not entry:
+            return
+        try:
+            os.remove(entry.data_path)
+        except OSError:
+            get_logger().exception(
+                f"Failed to remove compiled script file: {entry.data_path}"
+            )
+        session.delete(entry)
+        session.commit()
+        await application.ws_send_to_all("NOOP", "GET_COMPILED_SCRIPTS", {})
 
     @classmethod
     def load_compiled_script(cls, application, revision_id):

@@ -155,6 +155,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
 import { diff } from 'deep-object-diff';
+import log from 'loglevel';
+import { toast } from '@/js/toast';
 import { useShowStore } from '@/stores/show';
 import { useSystemStore } from '@/stores/system';
 import { useStatsTable } from '@/composables/useStatsTable';
@@ -249,6 +251,10 @@ const allocationByCharacter = computed((): Record<number, Record<number, string 
 
 async function resetToStoredAlloc(): Promise<void> {
   await showStore.getMicAllocations();
+  loadStoredAlloc();
+}
+
+function loadStoredAlloc(): void {
   const state: Record<string, Record<string, number | null>> = {};
   showStore.microphones.forEach((mic) => {
     const micData: Record<string, number | null> = {};
@@ -336,9 +342,19 @@ function toggleAllocation(micId: number, sceneId: number, characterId: number): 
 
 async function saveAllocations(): Promise<void> {
   saving.value = true;
-  await showStore.updateMicAllocations(changes.value);
-  await resetToStoredAlloc();
-  saving.value = false;
+  try {
+    const before = showStore.micAllocations;
+    // A rejected save keeps the edits, so that they can be saved again.
+    if (!(await showStore.updateMicAllocations(changes.value))) return;
+    // Only rebuild if the store fetched the saved allocations: rebuilding from the old ones
+    // would make the edits look lost. The store has already warned if it couldn't.
+    if (showStore.micAllocations !== before) loadStoredAlloc();
+  } catch (error) {
+    log.error('Error saving microphone allocations:', error);
+    toast.error('Unable to edit microphone allocations');
+  } finally {
+    saving.value = false;
+  }
 }
 
 function getConflictsForCell(characterId: number, sceneId: number): MicConflict[] {

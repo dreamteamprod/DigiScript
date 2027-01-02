@@ -779,6 +779,10 @@ class TestSceneryController(DigiScriptTestCase):
 
     # PATCH tests
 
+    def _assert_name(self, entry_id, name):
+        with self._app.get_db().sessionmaker() as session:
+            self.assertEqual(name, session.get(Scenery, entry_id).name)
+
     def test_update_scenery_success(self):
         """Test PATCH updates an existing scenery."""
         # Create a scenery first
@@ -896,6 +900,7 @@ class TestSceneryController(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Scenery type ID missing", response_body["message"])
+        self._assert_name(scenery_id, "Castle Wall")
 
     def test_update_scenery_invalid_scenery_type_id(self):
         """Test PATCH returns 400 for non-integer scenery_type_id."""
@@ -923,6 +928,7 @@ class TestSceneryController(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Invalid scenery type ID", response_body["message"])
+        self._assert_name(scenery_id, "Castle Wall")
 
     def test_update_scenery_scenery_type_not_found(self):
         """Test PATCH returns 404 for non-existent scenery type."""
@@ -950,6 +956,7 @@ class TestSceneryController(DigiScriptTestCase):
         self.assertEqual(404, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Scenery type not found", response_body["message"])
+        self._assert_name(scenery_id, "Castle Wall")
 
     def test_update_scenery_scenery_type_wrong_show(self):
         """Test PATCH returns 400 for scenery type from different show."""
@@ -993,6 +1000,7 @@ class TestSceneryController(DigiScriptTestCase):
         self.assertEqual(400, response.code)
         response_body = tornado.escape.json_decode(response.body)
         self.assertIn("Invalid scenery type for show", response_body["message"])
+        self._assert_name(scenery_id, "Castle Wall")
 
     def test_update_scenery_no_show(self):
         """Test PATCH returns 400 when no show is loaded."""

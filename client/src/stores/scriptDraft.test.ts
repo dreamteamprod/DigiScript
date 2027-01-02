@@ -8,7 +8,7 @@ import { useWebSocketStore } from './websocket';
 import { bytesToBase64 } from '@/js/yjs/base64';
 import { toast } from '@/js/toast';
 
-const sendObj = vi.fn((_data: object) => true);
+const sendObj = vi.fn((_data: { OP: string; DATA: Record<string, unknown> }) => true);
 vi.mock('@/composables/useWebSocket', () => ({
   useWebSocket: () => ({ sendObj, connect: vi.fn() }),
 }));
@@ -482,7 +482,9 @@ describe('scriptDraft store', () => {
     const store = useScriptDraftStore();
     store.joinScriptRoom();
 
-    store.roomMembers({ members: [{ user_id: 1, username: 'tim', role: 'editor' }] });
+    store.roomMembers({
+      members: [{ user_id: 1, username: 'tim', role: 'editor', client_id: 'client-a' }],
+    });
 
     expect(store.members).toHaveLength(1);
     expect(store.members[0].username).toBe('tim');
@@ -998,6 +1000,72 @@ describe('scriptDraft store', () => {
 
       expect(store.isDraftDirty).toBe(false);
       expect(store.canSaveDraft).toBe(true);
+    });
+  });
+
+  describe('checkpointStatus (#1765)', () => {
+    function joinAs(editors: string[]) {
+      useWebSocketStore().internalUUID = 'me';
+      useScriptConfigStore().editors = editors.map((id) => ({ internal_id: id, username: id }));
+      const store = useScriptDraftStore();
+      store.joinScriptRoom();
+      store.yjsSync({ step: 0, payload: makeRemoteUpdate(() => {}) });
+      return store;
+    }
+
+    it('records that checkpoints are failing', () => {
+      const store = joinAs(['me']);
+
+      store.checkpointStatus({ failing: true });
+
+      expect(store.checkpointFailing).toBe(true);
+    });
+
+    it('tells an editor when the draft is being written again', () => {
+      const success = vi.spyOn(toast, 'success');
+      const store = joinAs(['me']);
+      store.checkpointStatus({ failing: true });
+
+      store.checkpointStatus({ failing: false });
+
+      expect(store.checkpointFailing).toBe(false);
+      expect(success).toHaveBeenCalledExactlyOnceWith('The draft is being backed up again');
+    });
+
+    it('does not claim a recovery when a save cleared the warning', () => {
+      const success = vi.spyOn(toast, 'success');
+      const info = vi.spyOn(toast, 'info');
+      const store = joinAs(['me']);
+      store.checkpointStatus({ failing: true });
+
+      store.checkpointStatus({ failing: false, saved: true });
+
+      expect(store.checkpointFailing).toBe(false);
+      expect(success).not.toHaveBeenCalled();
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        'Draft saved. The warning will return if the server still cannot back it up.'
+      );
+    });
+
+    it('does not tell a viewer about recovery', () => {
+      const success = vi.spyOn(toast, 'success');
+      const store = joinAs(['someone-else']);
+      store.checkpointStatus({ failing: true });
+
+      store.checkpointStatus({ failing: false });
+
+      expect(success).not.toHaveBeenCalled();
+    });
+
+    it('forgets the failure with the room, without claiming a recovery', () => {
+      const success = vi.spyOn(toast, 'success');
+      const store = joinAs(['me']);
+      store.checkpointStatus({ failing: true });
+
+      store.roomClosed();
+
+      expect(store.checkpointFailing).toBe(false);
+      expect(success).not.toHaveBeenCalled();
     });
   });
 

@@ -2,10 +2,14 @@ import { defineStore } from 'pinia';
 import log from 'loglevel';
 import { makeURL } from '@/js/utils';
 import { toast } from '@/js/toast';
+import { errorMessage, sendWrite } from '@/js/sendWrite';
 import { useScriptConfigStore } from '@/stores/scriptConfig';
+import { useWebSocketStore } from '@/stores/websocket';
+import { saveFailureFallback } from '@/js/scriptSaveFailure';
 import type {
   ScriptLine,
   StageDirectionStyle,
+  StageDirectionStylePayload,
   CompiledScript,
   ScriptCut,
 } from '@/types/api/script';
@@ -53,6 +57,14 @@ function followIdMap(map: Record<number, number>, id: number): number {
   return current;
 }
 
+export type SavePageResult = { ok: true } | { ok: false; status: number; message: string };
+
+async function savePageResult(response: Response): Promise<SavePageResult> {
+  if (response.ok) return { ok: true };
+  const { status } = response;
+  return { ok: false, status, message: await errorMessage(response, saveFailureFallback(status)) };
+}
+
 /** Name of the numbered-event channel the cue endpoints and `LOAD_CUES` messages belong to. */
 const CUES_CHANNEL = 'cues';
 
@@ -65,9 +77,22 @@ let cueSubscription: { owner: unknown; off: () => void } | null = null;
 let cueLoadsIssued = 0;
 let cueLoadApplied = 0;
 
+// Outlives the editor which started the save. Not state: nothing renders from it.
+let pendingCutSave: { promise: Promise<unknown> } | null = null;
+
+// Numbers the cuts requests, so that a slow one cannot overwrite the result of a later one
+let cutsRequest = 0;
+let appliedCutsRequest = 0;
+
 export const useScriptStore = defineStore('script', {
   state: () => ({
     script: {} as Record<string, ScriptLine[]>,
+    // Pages whose lines were loaded despite a broken line order
+    incompletePages: [] as number[],
+    // Pages the server refused to load because their line order is broken
+    damagedPages: [] as number[],
+    // Pages asked for, but not held because the load failed (damaged pages among them)
+    failedPages: [] as number[],
     stageDirectionStyles: [] as StageDirectionStyle[],
     compiledScripts: [] as CompiledScript[],
     cuts: [] as ScriptCut[],
@@ -209,20 +234,48 @@ export const useScriptStore = defineStore('script', {
   },
 
   actions: {
-    /** Load one page of the script. Resolves `false` (never rejects) when it could not be loaded. */
-    async loadScriptPage(page: number | string): Promise<boolean> {
+    /**
+     * Load one page of the script. Resolves `false` (never rejects) when it could not be loaded.
+     *
+     * A page with a broken line order is refused, unless `partial` is set: then whatever
+     * lines it has are loaded, and it is listed in `incompletePages`. Only for showing a
+     * running show: never edit or save a page loaded that way. A refused page is dropped, and
+     * listed in `damagedPages` if its line order is why.
+     */
+    async loadScriptPage(
+      page: number | string,
+      { partial = false }: { partial?: boolean } = {}
+    ): Promise<boolean> {
       const params = new URLSearchParams({ page: String(page) });
+      if (partial) params.set('partial', 'true');
+      // Lines loaded for the live view must not be left for an editor to show, however this fails
+      if (!partial && this.incompletePages.includes(Number(page))) {
+        delete this.script[String(page)];
+        this.markPageComplete(Number(page));
+      }
       try {
         const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`);
         if (!response.ok) {
           log.error('Unable to load script page');
+          // A refusal means any lines held are out of date. Other failures say nothing
+          if (response.status === 400) {
+            delete this.script[String(page)];
+            const body = await response.json();
+            if (body.broken_page !== undefined && !this.damagedPages.includes(Number(page))) {
+              this.damagedPages.push(Number(page));
+            }
+          }
+          this.markPageIfNotHeld(Number(page));
           return false;
         }
         const data = await response.json();
         this.script[String(data.page)] = data.lines;
+        this.markPageComplete(data.page);
+        if (data.incomplete) this.incompletePages.push(data.page);
         return true;
       } catch (error) {
         log.error('Unable to load script page', error);
+        this.markPageIfNotHeld(Number(page));
         return false;
       }
     },
@@ -232,36 +285,58 @@ export const useScriptStore = defineStore('script', {
       // Only once cues have been loaded, so views that never show cues don't pay for it.
       if (this.cuesLoaded) await this.loadCues();
       const pageStr = String(data.page);
-      if (Object.hasOwn(this.script, pageStr)) {
-        await this.loadScriptPage(data.page);
+      // A page which failed to load is asked for again too: it may have been repaired
+      if (Object.hasOwn(this.script, pageStr) || this.failedPages.includes(data.page)) {
+        const before = JSON.stringify(this.getScriptPage(data.page));
+        const loaded = await this.loadScriptPage(data.page, {
+          partial: this.incompletePages.includes(data.page),
+        });
         const scriptConfigStore = useScriptConfigStore();
+        if (!loaded) {
+          // A failed load must not empty the editor's copy. Only a damaged page is dropped,
+          // and never from under unsaved changes
+          if (this.damagedPages.includes(data.page) && !this.isOwnEditSession()) {
+            scriptConfigStore.removePage(data.page);
+          }
+          return;
+        }
         if (Object.hasOwn(scriptConfigStore.tmpScript, pageStr)) {
-          scriptConfigStore.addPage(data.page, this.getScriptPage(data.page));
+          // The editor's own save sends this message too, and it can be handled after
+          // the page has been edited again. Never replace the editor's unsaved changes
+          const hasOwnChanges =
+            this.isOwnEditSession() &&
+            (scriptConfigStore.getDeletedLines(pageStr).length > 0 ||
+              scriptConfigStore.getInsertedLines(pageStr).length > 0 ||
+              JSON.stringify(scriptConfigStore.getTmpPage(pageStr)) !== before);
+          if (!hasOwnChanges) {
+            scriptConfigStore.addPage(data.page, this.getScriptPage(data.page));
+          }
         }
       }
     },
 
-    async saveNewPage(page: number, lines: ScriptLine[]): Promise<boolean> {
+    /** Rejects if the server cannot be reached, so the page may or may not have been saved. */
+    async saveNewPage(page: number, lines: ScriptLine[]): Promise<SavePageResult> {
       const params = new URLSearchParams({ page: String(page) });
       const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(lines),
       });
-      return response.ok;
+      return savePageResult(response);
     },
 
     async saveChangedPage(
       page: number,
       payload: { page: ScriptLine[]; status: unknown }
-    ): Promise<boolean> {
+    ): Promise<SavePageResult> {
       const params = new URLSearchParams({ page: String(page) });
       const response = await fetch(`${makeURL('/api/v1/show/script')}?${params}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      return response.ok;
+      return savePageResult(response);
     },
 
     async getMaxPage(): Promise<boolean> {
@@ -275,56 +350,59 @@ export const useScriptStore = defineStore('script', {
       return false;
     },
 
-    async getStageDirectionStyles(): Promise<void> {
+    async getStageDirectionStyles(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'));
       if (response.ok) {
         const data = await response.json();
         this.stageDirectionStyles = data.styles;
-      } else {
-        log.error('Unable to load stage direction styles');
+        return true;
       }
+      log.error('Unable to load stage direction styles');
+      return false;
     },
 
-    async addStageDirectionStyle(style: Partial<StageDirectionStyle>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(style),
-      });
-      if (response.ok) {
-        await this.getStageDirectionStyles();
-        toast.success('Added new stage direction style!');
-      } else {
-        toast.error('Unable to add new stage direction style');
-      }
-    },
-
-    async updateStageDirectionStyle(style: Partial<StageDirectionStyle>): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/stage_direction_styles'), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(style),
-      });
-      if (response.ok) {
-        await this.getStageDirectionStyles();
-        toast.success('Updated stage direction style!');
-      } else {
-        toast.error('Unable to edit stage direction style');
-      }
-    },
-
-    async deleteStageDirectionStyle(id: number): Promise<void> {
-      const params = new URLSearchParams({ id: String(id) });
-      const response = await fetch(
-        `${makeURL('/api/v1/show/script/stage_direction_styles')}?${params}`,
-        { method: 'DELETE' }
+    async addStageDirectionStyle(
+      style: StageDirectionStylePayload,
+      success = 'Added new stage direction style!'
+    ): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/stage_direction_styles'),
+          method: 'POST',
+          body: style,
+          success,
+          failure: 'Unable to add new stage direction style',
+        },
+        () => this.getStageDirectionStyles()
       );
-      if (response.ok) {
-        await this.getStageDirectionStyles();
-        toast.success('Deleted stage direction style!');
-      } else {
-        toast.error('Unable to delete stage direction style');
-      }
+    },
+
+    async updateStageDirectionStyle(
+      style: StageDirectionStylePayload & { id: number }
+    ): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/stage_direction_styles'),
+          method: 'PATCH',
+          body: style,
+          success: 'Updated stage direction style!',
+          failure: 'Unable to edit stage direction style',
+        },
+        () => this.getStageDirectionStyles()
+      );
+    },
+
+    async deleteStageDirectionStyle(id: number): Promise<boolean> {
+      const params = new URLSearchParams({ id: String(id) });
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/script/stage_direction_styles')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted stage direction style!',
+          failure: 'Unable to delete stage direction style',
+        },
+        () => this.getStageDirectionStyles()
+      );
     },
 
     async getImportableStyles(): Promise<unknown> {
@@ -333,50 +411,57 @@ export const useScriptStore = defineStore('script', {
       return response.json();
     },
 
-    async getCompiledScripts(): Promise<void> {
+    async getCompiledScripts(): Promise<boolean> {
       const response = await fetch(makeURL('/api/v1/show/script/compiled_scripts'));
       if (response.ok) {
         const data = await response.json();
         this.compiledScripts = data.scripts;
-      } else {
-        log.error('Unable to load compiled scripts');
+        return true;
       }
+      log.error('Unable to load compiled scripts');
+      return false;
     },
 
-    async generateCompiledScript(revisionId: number): Promise<void> {
-      const response = await fetch(makeURL('/api/v1/show/script/compiled_scripts'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision_id: revisionId }),
-      });
-      if (response.ok) {
-        await this.getCompiledScripts();
-        toast.success('Generated compiled script!');
-      } else {
-        toast.error('Unable to generate compiled script');
-      }
+    async generateCompiledScript(revisionId: number): Promise<boolean> {
+      return sendWrite(
+        {
+          url: makeURL('/api/v1/show/script/compiled_scripts'),
+          method: 'POST',
+          body: { revision_id: revisionId },
+          success: 'Generated compiled script!',
+          failure: 'Unable to generate compiled script',
+        },
+        () => this.getCompiledScripts()
+      );
     },
 
-    async deleteCompiledScript(revisionId: number): Promise<void> {
+    async deleteCompiledScript(revisionId: number): Promise<boolean> {
       const params = new URLSearchParams({ revision_id: String(revisionId) });
-      const response = await fetch(`${makeURL('/api/v1/show/script/compiled_scripts')}?${params}`, {
-        method: 'DELETE',
-      });
-      if (response.ok) {
-        await this.getCompiledScripts();
-        toast.success('Deleted compiled script!');
-      } else {
-        toast.error('Unable to delete compiled script');
-      }
+      return sendWrite(
+        {
+          url: `${makeURL('/api/v1/show/script/compiled_scripts')}?${params}`,
+          method: 'DELETE',
+          success: 'Deleted compiled script!',
+          failure: 'Unable to delete compiled script',
+        },
+        () => this.getCompiledScripts()
+      );
     },
 
-    async getCuts(): Promise<void> {
+    async getCuts(): Promise<boolean> {
+      cutsRequest += 1;
+      const request = cutsRequest;
       const response = await fetch(makeURL('/api/v1/show/script/cuts'));
       if (response.ok) {
         const data = await response.json();
-        this.cuts = data.cuts;
+        if (request > appliedCutsRequest) {
+          appliedCutsRequest = request;
+          this.cuts = data.cuts;
+        }
+        return true;
       } else {
         log.error('Unable to load script cuts');
+        return false;
       }
     },
 
@@ -387,11 +472,33 @@ export const useScriptStore = defineStore('script', {
      * @returns true if the cuts were saved, false if the save failed.
      */
     async saveCuts(cuts: ScriptCut[]): Promise<boolean> {
+      const save = { promise: this.sendCuts(cuts) };
+      pendingCutSave = save;
+      try {
+        return await save.promise;
+      } finally {
+        if (pendingCutSave === save) pendingCutSave = null;
+      }
+    },
+
+    // An action, as a getter would cache a value read from outside the state
+    isCutSavePending(): boolean {
+      return pendingCutSave !== null;
+    },
+
+    /** Resolves once any cut save in flight has finished, whether or not it succeeded. */
+    async waitForCutSave(): Promise<void> {
+      await pendingCutSave?.promise;
+    },
+
+    async sendCuts(cuts: ScriptCut[]): Promise<boolean> {
+      // The caller's array can change while the save is in flight
+      const sent = [...cuts];
       try {
         const response = await fetch(makeURL('/api/v1/show/script/cuts'), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cuts }),
+          body: JSON.stringify({ cuts: sent }),
         });
         if (!response.ok) {
           toast.error('Unable to save script cuts');
@@ -404,10 +511,16 @@ export const useScriptStore = defineStore('script', {
       }
       // The PUT alone decides success: a failed refresh below must not report a
       // saved save as failed, which would leave callers holding stale pending cuts.
-      try {
-        await this.getCuts();
-      } catch (error) {
-        log.error('Script cuts saved, but could not be refreshed', error);
+      const refreshed = await this.getCuts().catch((error) => {
+        log.error('Unable to load script cuts', error);
+        return false;
+      });
+      if (!refreshed) {
+        // The PUT replaces the whole list, so what was sent is what the server now has. Keeping
+        // the old list would let the next save remove these cuts again.
+        cutsRequest += 1;
+        appliedCutsRequest = cutsRequest;
+        this.cuts = sent;
         toast.warning('Script cuts saved, but could not be refreshed');
         return true;
       }
@@ -415,8 +528,73 @@ export const useScriptStore = defineStore('script', {
       return true;
     },
 
+    markPageComplete(page: number): void {
+      this.incompletePages = this.incompletePages.filter((p) => p !== page);
+      this.damagedPages = this.damagedPages.filter((p) => p !== page);
+      this.failedPages = this.failedPages.filter((p) => p !== page);
+    },
+
+    markPageIfNotHeld(page: number): void {
+      if (!Object.hasOwn(this.script, String(page)) && !this.failedPages.includes(page)) {
+        this.failedPages.push(page);
+      }
+    },
+
+    /** Whether this tab holds the edit, so that its copy of a page may have unsaved changes. */
+    isOwnEditSession(): boolean {
+      const { currentEditor } = useScriptConfigStore().editStatus;
+      return currentEditor !== null && currentEditor === useWebSocketStore().internalUUID;
+    },
+
+    /** Fetch again everything held which belongs to a revision, after the current one changed. */
+    async reloadRevisionData(): Promise<void> {
+      // Each on its own, so that one failing doesn't stop the rest. Pages say so themselves
+      const [, ...refreshed] = await Promise.allSettled([
+        this.reloadPages(),
+        this.cuesLoaded ? this.loadCues() : Promise.resolve(true),
+        this.getCuts(),
+        this.getMaxPage(),
+      ]);
+      for (const result of refreshed) {
+        if (result.status === 'rejected') log.error('Unable to refresh the script', result.reason);
+      }
+      if (refreshed.some((result) => result.status === 'rejected' || !result.value)) {
+        toast.error(
+          'The script revision changed, but not everything could be loaded. Please reload the page.'
+        );
+      }
+    },
+
+    /**
+     * Fetch every page held again, after the current revision has changed. Pages are keyed by
+     * number alone, so nothing from the old revision may be kept if its reload fails.
+     */
+    async reloadPages(): Promise<void> {
+      const scriptConfigStore = useScriptConfigStore();
+      // The editor's own unsaved pages are left alone
+      const editorPages = this.isOwnEditSession() ? [] : Object.keys(scriptConfigStore.tmpScript);
+      // Pages which failed before are asked for again, as they may load from this revision
+      const pages = new Set([
+        ...Object.keys(this.script),
+        ...this.failedPages.map(String),
+        ...editorPages,
+      ]);
+      this.clearScript();
+      await Promise.all(
+        [...pages].map(async (page) => {
+          const loaded = await this.loadScriptPage(page);
+          if (!editorPages.includes(page)) return;
+          if (loaded) scriptConfigStore.addPage(Number(page), this.getScriptPage(Number(page)));
+          else scriptConfigStore.removePage(Number(page));
+        })
+      );
+    },
+
     clearScript(): void {
       this.script = {};
+      this.incompletePages = [];
+      this.damagedPages = [];
+      this.failedPages = [];
     },
 
     /** Remember which cues and groups were replaced by a fork (see `replacedCueIds`). */

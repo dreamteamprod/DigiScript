@@ -61,7 +61,7 @@
     </BCol>
 
     <BCol
-      v-if="lineType === LINE_TYPES.STAGE_DIRECTION && stageDirectionStyles.length > 0"
+      v-if="lineType === LINE_TYPES.STAGE_DIRECTION && (stageDirectionStyles?.length ?? 0) > 0"
       cols="2"
     >
       <BFormGroup label-size="sm" label="Style">
@@ -86,6 +86,7 @@
 </template>
 
 <script setup lang="ts">
+import type { LineUid } from '@/js/yjs/yjsSnapshot';
 import { ref, computed, onMounted, nextTick } from 'vue';
 import { useVuelidate } from '@vuelidate/core';
 import { required } from '@vuelidate/validators';
@@ -116,7 +117,7 @@ import type { Character, CharacterGroup } from '@/types/api/show';
 
 const props = defineProps<{
   page: number;
-  lineUid: string;
+  lineUid: LineUid;
   part: DraftScriptLinePart;
   focusInput: boolean;
   characters: Character[];
@@ -288,7 +289,8 @@ function handleEnterPress(event: KeyboardEvent): void {
  * abandon the composition. */
 function handleArrowPress(event: KeyboardEvent, direction: 'navigate-up' | 'navigate-down'): void {
   if (event.isComposing) return;
-  emit(direction);
+  if (direction === 'navigate-up') emit('navigate-up');
+  else emit('navigate-down');
 }
 
 defineExpose({ focus: () => textInputEl.value?.focus() });

@@ -31,6 +31,7 @@ from models.session import Interval, Session, ShowSession
 from models.show import Act, Show
 from models.user import User
 from rbac.role import Role
+from utils.script.line_order import BrokenScriptError
 from utils.web import app_metrics
 from utils.web.base_controller import DatabaseMixin
 from utils.web.jwt_service import (
@@ -1372,6 +1373,16 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
 
         try:
             room = await room_manager.get_or_create_room(revision_id)
+        except BrokenScriptError as exc:
+            get_logger().error(f"Not opening revision {revision_id}: {exc}")
+            await self.write_message(
+                {
+                    "OP": "NOOP",
+                    "ACTION": "COLLAB_ERROR",
+                    "DATA": {"error": str(exc)},
+                }
+            )
+            return
         except Exception:
             get_logger().exception(
                 f"Failed to build/load Y.Doc for revision {revision_id}"
@@ -1398,6 +1409,8 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 },
             }
         )
+
+        await room.send_checkpoint_status(self)
 
         # Broadcast updated member list to all room clients
         with self.make_session() as session:
@@ -1511,8 +1524,11 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
                 f"YJS_SYNC step=2 rev={room.revision_id} "
                 f"applying {len(decoded)}B update from {self.request.remote_ip}"
             )
+            # Read now, as a logout can land while the update waits to be applied
+            author = self.current_user_id
             try:
                 follow_up, repaired_pages = await room.apply_update(decoded)
+                room.note_unsaved_edit(author)
             except Exception:
                 get_logger().exception(
                     f"YJS_SYNC step=2: Failed to apply update for "
@@ -1568,8 +1584,11 @@ class WebSocketController(WSMessageSizeMetricsMixin, DatabaseMixin, WebSocketHan
             f"YJS_UPDATE rev={room.revision_id} "
             f"applying {len(decoded)}B update from {self.request.remote_ip}"
         )
+        # Read now, as a logout can land while the update waits to be applied
+        author = self.current_user_id
         try:
             follow_up, repaired_pages = await room.apply_update(decoded)
+            room.note_unsaved_edit(author)
         except Exception:
             get_logger().exception(
                 f"YJS_UPDATE: Failed to apply update for revision "

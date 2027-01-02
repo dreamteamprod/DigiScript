@@ -7,16 +7,17 @@ import {
   loginAsAdmin,
   waitForAppReady,
   waitForModal,
+  waitForModalFocus,
   confirmModal,
   waitForModalClosed,
   confirmDialog,
 } from '../helpers.js';
-import { registerRetryHooks } from '../db-snapshot.js';
+import { useBaseline } from '../baselines.js';
 import { newContext, docShot } from '../docs-shots.js';
 
 test.describe.configure({ mode: 'serial' });
 
-registerRetryHooks();
+useBaseline('script');
 
 /** Created/edited times in the revisions table are wall-clock values of this run. */
 function revisionDates(page: Page) {
@@ -94,6 +95,37 @@ test('loads revision 1', async () => {
   // If disabled, revision 1 is already the loaded revision — no action needed
 });
 
+test('refuses to load a revision while cutting', async () => {
+  await page.goto(`${UI_BASE}/show-config/script`);
+  await waitForAppReady(page);
+  await page.click('button:has-text("Cuts")');
+  await expect(page.locator('button:has-text("Stop Editing")')).toBeVisible({ timeout: 10_000 });
+
+  // The lock is kept when the tab moves on
+  await page.goto(`${UI_BASE}/show-config/script-revisions`);
+  await waitForAppReady(page);
+  const testRevRow = page.locator('tr', {
+    has: page.locator('td:has-text("Revision for e2e test")'),
+  });
+  await testRevRow.locator('button:has-text("Load")').click();
+  await confirmDialog(page);
+  await expect(
+    page.locator('.v-toast__text').filter({ hasText: 'someone is editing or cutting' })
+  ).toBeVisible({ timeout: 5_000 });
+
+  await page.goto(`${UI_BASE}/show-config/script`);
+  await waitForAppReady(page);
+  await page.click('button:has-text("Stop Editing")');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
+  await page.goto(`${UI_BASE}/show-config/script-revisions`);
+  await waitForAppReady(page);
+  // Left open by the graph test, which the browser remembers
+  const revisionGraph = page.locator('.revision-graph');
+  await expect(revisionGraph).toBeVisible({ timeout: 5_000 });
+});
+
 test('a graph node opens the revision detail modal', async () => {
   // Revision 1 is current again, so revision 2 shows both Load and Create Branch actions.
   // dispatchEvent: the current revision's node pulses forever, so it is never "stable" to
@@ -129,16 +161,10 @@ test('creates a branch from the current revision, giving the graph two branches'
   await waitForModal(page, 'Revision 1');
   await page.locator('.modal.show button:has-text("Create Branch From Here")').click();
   await waitForModal(page, 'Create Revision Branch');
-  // Observed on Firefox in CI: the description can be reset right after it is filled while the
-  // modal is still opening, leaving OK disabled. Refill until the description has stuck and OK
-  // is enabled (the loop asserts that end state, so it can't hide a description that never
-  // sticks).
-  await expect(async () => {
-    await page.fill('.modal.show #branch-description', 'Alternative ending');
-    await expect(page.locator('.modal.show .modal-footer button.btn-primary')).toBeEnabled({
-      timeout: 1_000,
-    });
-  }).toPass({ timeout: 15_000 });
+  await waitForModalFocus(page, 'Create Revision Branch');
+  await page.fill('.modal.show #branch-description', 'Alternative ending');
+  await expect(page.locator('.modal.show .modal-footer button.btn-primary')).toBeEnabled();
+  await expect(page.locator('.modal.show #branch-description')).toBeFocused();
   await docShot(page, 'config_show/script_create_branch_modal', {
     fixText: [
       { locator: page.locator('.modal.show dd').nth(2), text: '06/01/2025, 09:41:57' },
