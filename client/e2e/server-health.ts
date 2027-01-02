@@ -65,7 +65,6 @@ export async function startServer(
     }
     await sleep(200);
   }
-  throw new Error(
-    `DigiScript test server ${failure ?? `did not become healthy within ${timeoutMs}ms`}`
-  );
+  const reason = failure ?? `did not become healthy within ${timeoutMs}ms`;
+  throw new Error(`DigiScript test server ${reason}`);
 }

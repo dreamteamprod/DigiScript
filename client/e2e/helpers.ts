@@ -123,32 +123,6 @@ export async function createUser(
   }
 }
 
-/** Delete a user by username via the admin-only auth/delete endpoint (looked up via auth/users). */
-export async function deleteUserByUsername(
-  request: APIRequestContext,
-  adminToken: string,
-  username: string
-): Promise<void> {
-  const listResponse = await request.get(`${UI_BASE}/api/v1/auth/users`, {
-    headers: { Authorization: `Bearer ${adminToken}` },
-  });
-  if (!listResponse.ok()) {
-    throw new Error(`deleteUserByUsername: listing users failed: ${listResponse.status()}`);
-  }
-  const { users } = (await listResponse.json()) as { users: { id: number; username: string }[] };
-  const match = users.find((u) => u.username === username);
-  if (!match) return;
-  const deleteResponse = await request.post(`${UI_BASE}/api/v1/auth/delete`, {
-    headers: { Authorization: `Bearer ${adminToken}` },
-    data: { id: match.id },
-  });
-  if (!deleteResponse.ok()) {
-    throw new Error(
-      `deleteUserByUsername failed for ${username}: ${deleteResponse.status()} ${await deleteResponse.text()}`
-    );
-  }
-}
-
 /** Wait for a Bootstrap modal with the given title to be visible. */
 export async function waitForModal(page: Page, title: string | RegExp): Promise<void> {
   await page

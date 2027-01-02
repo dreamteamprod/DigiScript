@@ -168,8 +168,8 @@ pnpm run docs:shots:check
   `docShot()` already waits for toasts to clear.
 - **Seeding.** States that are slow to build through the UI are created over REST using
   `ShowApi` from `e2e/seed.ts` (the stage plan via `seedStagePlan`; the mic-allocation conflicts
-  inline in spec 09), photographed through the UI, then removed so later tests in the spec see the
-  database they expect.
+  inline in spec 09), photographed through the UI. A spec removes it again only if its own later tests
+  need it gone.
 
 ## Debugging
 

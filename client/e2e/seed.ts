@@ -2,7 +2,8 @@
  * REST seeding for states that are slow or fiddly to build through the UI (currently a
  * populated stage plan; the mic-allocation scenario seeds inline in its spec using `ShowApi`).
  * The UI is still what gets exercised and photographed, but the data behind it is created
- * here, and removed again afterwards so later tests see the database they expect.
+ * here. A spec removes it again only if its own later tests need it gone, as the next spec
+ * restores its own starting state.
  *
  * `idByName` matches the first item with that name, so seed only into a database where the
  * names it uses (Chair, Table, Castle Wall, Alice, Bob, ...) don't already exist.
