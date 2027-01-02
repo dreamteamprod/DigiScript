@@ -302,7 +302,8 @@ test('the broken page is put in order on the repair page', async () => {
   await expect(problems).toContainText("The script doesn't record the full order of page 3");
   await expect(problems).toBeVisible();
   await docShot(page, 'config_show/script_revision_problems');
-  await page.keyboard.press('Escape');
+  // Not Escape, which is lost if pressed before the dialog has taken the focus
+  await page.locator('.modal.show .modal-header .btn-close').click();
   await expect(problems).toBeHidden();
 
   await page.getByTestId('revision-fix').click();
