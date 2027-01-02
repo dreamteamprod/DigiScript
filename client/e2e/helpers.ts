@@ -53,11 +53,18 @@ export async function networkSwitch(
 }
 
 /**
- * Wait for every toast on screen to go. A toast stays for a few seconds, so one from an earlier
- * step can still be there and satisfy (or, in strict mode, collide with) a check on the next.
+ * Dismiss every toast on screen and wait for them to go. A toast stays for a few seconds, so one
+ * from an earlier step can still be there and satisfy (or, in strict mode, collide with) a check
+ * on the next. Dismissing rather than waiting out the timer keeps the suite fast.
  */
 export async function waitForToastsToClear(page: Page): Promise<void> {
-  await expect(page.locator('.v-toast__item')).toHaveCount(0, { timeout: 10_000 });
+  const toasts = page.locator('.v-toast__item');
+  // Retried, as another toast can arrive while the last ones are leaving
+  await expect(async () => {
+    // Handled in src/js/toast.ts
+    await page.evaluate(() => window.dispatchEvent(new Event('digiscript:clear-toasts')));
+    await expect(toasts).toHaveCount(0, { timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
 }
 
 /** Navigate to the login page, fill the given credentials, and wait for redirect to home. */

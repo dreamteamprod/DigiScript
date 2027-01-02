@@ -1023,8 +1023,9 @@ test('a stalled save surfaces an error, not a stuck spinner (#1522)', async ({ b
 });
 
 test('warns editors while the draft cannot be backed up, until it is saved (#1765)', async () => {
-  // The server checkpoints every 30s, so the first failure can take up to a minute
-  test.setTimeout(150_000);
+  // The E2E server checkpoints every 5s (see server-process.ts), so the first failure can take
+  // up to 10s
+  test.setTimeout(60_000);
   const warning = page.locator('.checkpoint-warning');
   const restore = breakDraftFolder();
   try {
@@ -1035,7 +1036,7 @@ test('warns editors while the draft cannot be backed up, until it is saved (#176
       text: 'A line which cannot be backed up',
     });
     // Visibility first: the closed alert is already in the page, text and all
-    await expect(warning).toBeVisible({ timeout: 75_000 });
+    await expect(warning).toBeVisible({ timeout: 20_000 });
     await expect(warning).toContainText('The server cannot back up this draft');
     await docShot(page, 'config_show/script_collab_checkpoint_warning');
 

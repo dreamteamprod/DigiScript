@@ -14,6 +14,7 @@ import asyncio
 import base64
 import datetime
 import glob
+import math
 import os
 import tempfile
 import time
@@ -56,8 +57,34 @@ if TYPE_CHECKING:
 
     from digi_server.app_server import DigiScriptServer
 
+DEFAULT_CHECKPOINT_INTERVAL = 30.0
+CHECKPOINT_INTERVAL_ENV = "DIGISCRIPT_CHECKPOINT_INTERVAL"
+
+
+def _checkpoint_interval() -> float:
+    """Seconds between draft checkpoints. The environment variable exists so that the E2E
+    suite does not have to wait out the default.
+
+    :returns: The override if it is a positive, finite number, else the default.
+    """
+    override = os.environ.get(CHECKPOINT_INTERVAL_ENV)
+    if override is None:
+        return DEFAULT_CHECKPOINT_INTERVAL
+    try:
+        interval = float(override)
+    except ValueError:
+        interval = math.nan
+    if not (math.isfinite(interval) and interval > 0):
+        get_logger().warning(
+            f"Ignoring {CHECKPOINT_INTERVAL_ENV}={override!r}, "
+            "which is not a positive number of seconds"
+        )
+        return DEFAULT_CHECKPOINT_INTERVAL
+    return interval
+
+
 # How often to checkpoint the Y.Doc to disk (seconds)
-CHECKPOINT_INTERVAL = 30
+CHECKPOINT_INTERVAL = _checkpoint_interval()
 # Most writes made while closing a room which clients are still editing
 CLOSE_CHECKPOINT_ATTEMPTS = 5
 ERROR_DRAFT_EDITS_LOST = (
