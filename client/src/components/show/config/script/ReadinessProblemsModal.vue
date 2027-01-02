@@ -10,21 +10,25 @@
       <BAlert v-if="unfixable" variant="danger" :model-value="true">
         This revision can't be repaired here.
       </BAlert>
-      <section v-for="group in groups" :key="group.key" class="mb-3" data-testid="problem-group">
-        <div class="d-flex justify-content-between align-items-center mb-1">
-          <h6 class="mb-0">{{ group.heading }}</h6>
-          <BButton
-            v-if="canGo && group.page !== null"
-            size="sm"
-            variant="outline-light"
-            @click="goTo(group.page)"
-          >
-            Go to page
-          </BButton>
-        </div>
-        <ul class="text-start mb-0">
+      <section
+        v-for="group in groups"
+        :key="group.key"
+        class="problem-row d-flex align-items-center gap-3 py-2"
+        data-testid="problem-group"
+      >
+        <h6 class="problem-page flex-shrink-0 text-start mb-0">{{ group.heading }}</h6>
+        <ul class="list-unstyled flex-grow-1 text-start mb-0">
           <li v-for="(problem, index) in group.problems" :key="index">{{ problem.message }}</li>
         </ul>
+        <BButton
+          v-if="canGo && group.page !== null"
+          size="sm"
+          variant="outline-light"
+          class="flex-shrink-0"
+          @click="goTo(group.page)"
+        >
+          Go to page
+        </BButton>
       </section>
     </div>
     <template #footer>
@@ -77,3 +81,13 @@ function goTo(page: number): void {
   emit('goto', page);
 }
 </script>
+
+<style scoped>
+/* Wide enough for the heading of a problem between two pages, so that the text lines up */
+.problem-page {
+  width: 7rem;
+}
+.problem-row + .problem-row {
+  border-top: 1px solid var(--bs-gray-700);
+}
+</style>
