@@ -154,7 +154,7 @@ pnpm run docs:shots:check
   `docs:shots:check` fails. It cannot be combined with `DOCS_UPDATE=all`. If an image you did not
   expect shows up, open it before reverting it: the screen has usually really changed. Commit it
   if so. If it is different again on the next run, usually the spec is capturing before the UI has
-  settled (for a modal form, see `waitForModalFocus`) or some per-run text is not neutralised (see
+  settled (for a modal form, open it with `waitForModal`) or some per-run text is not neutralised (see
   below).
 - **Why Docker.** Chromium renders text a little differently on macOS, Windows and Linux. The
   container (`e2e/docker/Dockerfile`) pins one environment so everyone produces the same pixels.

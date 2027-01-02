@@ -585,6 +585,7 @@ test('asks before leaving with unsaved cuts', async () => {
 });
 
 test('saves cuts', async () => {
+  await waitForToastsToClear(page);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.v-toast__text').filter({ hasText: /saved/i })).toBeVisible({
     timeout: 5_000,
@@ -653,6 +654,7 @@ test('cut styling persists after re-entering cut mode', async () => {
     page.locator('.cut-line-part').filter({ hasText: 'To be or not to be' })
   ).toBeVisible({ timeout: 5_000 });
   // Clean up: un-cut the line so later tests start from a known state
+  await waitForToastsToClear(page);
   await page.locator('a.viewable-line-cut').filter({ hasText: 'To be or not to be' }).click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.locator('.v-toast__text').filter({ hasText: /saved/i })).toBeVisible({

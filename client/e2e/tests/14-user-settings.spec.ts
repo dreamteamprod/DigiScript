@@ -43,6 +43,7 @@ async function submitRejectedSave(url: string, method: string): Promise<void> {
       : route.continue()
   );
   try {
+    await waitForToastsToClear(page);
     await confirmModal(page);
     await expect(page.locator('.v-toast__item', { hasText: message })).toBeVisible();
     await expect(page.locator('.modal.show')).toBeVisible();
@@ -110,6 +111,7 @@ test('current cue footer setting defaults on and persists after being toggled of
 
   await checkbox.click();
   await expect(checkbox).not.toBeChecked();
+  await waitForToastsToClear(page);
   await page.click('button:has-text("Submit")');
   // Not the button, which is also disabled while the save is in flight
   await expect(page.locator('.v-toast__item', { hasText: 'Saved settings' })).toBeVisible();

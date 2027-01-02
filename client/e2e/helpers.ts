@@ -124,20 +124,12 @@ export async function createUser(
   }
 }
 
-/** Wait for a Bootstrap modal with the given title to be visible. */
-export async function waitForModal(page: Page, title: string | RegExp): Promise<void> {
-  await page
-    .locator('.modal.show .modal-title')
-    .filter({ hasText: title })
-    .waitFor({ timeout: 5_000 });
-}
-
 /**
- * Wait until a modal has taken focus, which BootstrapVueNext does once its open transition ends.
- * Use before filling a field that is then captured with `docShot()`: filling earlier lets the
- * modal take focus back, so the field's focus ring is in the screenshot on some runs only.
+ * Wait until a modal is open and has taken focus, which BootstrapVueNext does once its open
+ * transition ends. Filling a field before then can lose what was typed, as the modal takes
+ * the focus from it.
  */
-export async function waitForModalFocus(page: Page, title: string | RegExp): Promise<void> {
+export async function waitForModal(page: Page, title: string | RegExp): Promise<void> {
   await expect(
     page.locator('.modal.show', { has: page.locator('.modal-title', { hasText: title }) })
   ).toBeFocused();

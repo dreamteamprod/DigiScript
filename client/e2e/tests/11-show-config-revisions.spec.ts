@@ -7,7 +7,6 @@ import {
   loginAsAdmin,
   waitForAppReady,
   waitForModal,
-  waitForModalFocus,
   confirmModal,
   waitForModalClosed,
   confirmDialog,
@@ -161,7 +160,6 @@ test('creates a branch from the current revision, giving the graph two branches'
   await waitForModal(page, 'Revision 1');
   await page.locator('.modal.show button:has-text("Create Branch From Here")').click();
   await waitForModal(page, 'Create Revision Branch');
-  await waitForModalFocus(page, 'Create Revision Branch');
   await page.fill('.modal.show #branch-description', 'Alternative ending');
   await expect(page.locator('.modal.show .modal-footer button.btn-primary')).toBeEnabled();
   await expect(page.locator('.modal.show #branch-description')).toBeFocused();
